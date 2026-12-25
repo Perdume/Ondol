@@ -37,7 +37,7 @@ CRASHES = {
     "debug": "debug ",
     # Error code: 1 present, 2 write, 16 instruction.
     "write-text": "page fault (err 0x3, cr2 0xffffffff80200000)",
-    "write-rodata": "page fault (err 0x3, cr2 0xffffffff802",
+    "write-rodata": "page fault (err 0x3, cr2 0x",      # the address is looked at as well
     "run-data": "page fault (err 0x11, cr2 0xffff8000",
     "read-user": "page fault (err 0x1, cr2 0x400000)",
     "run-user": "page fault (err 0x11, cr2 0x400000)",
@@ -131,6 +131,14 @@ def run_all(work, image):
         return "%d tests" % len(re.findall(r"^selftest: .*: ok in", m.text(), re.M))
 
 
+def section(kernel, name):
+    """Where a section of the kernel lies: its first address and the one after its last."""
+    text = subprocess.run(["readelf", "-SW", kernel], check=True, capture_output=True, text=True).stdout
+    m = re.search(r"\s%s\s+\S+\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)\s" % re.escape(name), text)
+    check(m, "the kernel has no section " + name)
+    return int(m[1], 16), int(m[1], 16) + int(m[2], 16)
+
+
 def run_crash(how):
     def run(work, image):
         words = CRASHES[how.split("@")[0]]
@@ -140,6 +148,10 @@ def run_crash(how):
                 time.sleep(0.05)
             check(m.last_words(), "no panic: " + m.text()[-300:])
             check(m.last_words().startswith(words) or words in m.last_words(), "died of: " + m.last_words())
+            if how == "write-rodata":
+                start, end = section(Machine.kernel, ".rodata")
+                at = int(re.search(r"cr2 0x([0-9a-f]+)", m.last_words())[1], 16)
+                check(start <= at < end, "%#x is not in .rodata, %#x to %#x" % (at, start, end))
             time.sleep(0.4)     # it must stay stopped, not reset
             check(m.p.poll() is None, "did not stay halted")
             check(m.text().count("KERNEL PANIC") == 1, "panicked while panicking")
@@ -211,7 +223,7 @@ def main():
         cases = {k: v for k, v in cases.items() if any(n in k for n in args.names)}
     with tempfile.TemporaryDirectory(prefix="ondol-kernel-") as work:
         image = os.path.join(work, "kernel.img")
-        kernel = os.path.abspath(args.kernel) if args.kernel else build(work)
+        kernel = Machine.kernel = os.path.abspath(args.kernel) if args.kernel else build(work)
         subprocess.run([os.path.join(ONDOL, "mkimage"), "--no-fs", "--kernel", kernel, image, "64"],
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         failed = 0
