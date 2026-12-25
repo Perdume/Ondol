@@ -40,6 +40,8 @@ struct Ends {
     left: bool,
     /// Nobody may open it yet (`unlockpt`).
     locked: bool,
+    /// The master is gone, and nobody will ever read or type here again.
+    over: bool,
 }
 
 /// Every pair whose master is open.
@@ -70,7 +72,7 @@ impl Pair {
     /// A program opens its end.
     pub(super) fn entered(&self) -> Res<()> {
         self.ends.with(|e| {
-            if e.locked {
+            if e.locked || e.over {
                 return Err(Errno::EIO);
             }
             e.programs += 1;
@@ -117,7 +119,7 @@ pub(super) fn open_master(flags: u32) -> Res<Arc<dyn File>> {
             number,
             uid: cred.euid,
             gid: cred.egid,
-            ends: KCell::new(Ends { programs: 0, left: false, locked: true }),
+            ends: KCell::new(Ends { programs: 0, left: false, locked: true, over: false }),
             for_output: WaitQueue::new(),
             for_room: WaitQueue::new(),
         };
@@ -304,6 +306,7 @@ impl File for Master {
 impl Drop for Master {
     fn drop(&mut self) {
         PAIRS.with(|p| p.remove(&self.pair().number));
+        self.pair().ends.with(|e| e.over = true); // before the hang-up, see `Terminal::open`
         let (session, foreground) = self.term.t.with(|t| {
             t.hang_up();
             (t.session.take(), core::mem::take(&mut t.foreground))

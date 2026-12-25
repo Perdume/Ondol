@@ -505,13 +505,13 @@ fn tty_hang_ups(n: usize, t: Duration) {
         if i == 0 {
             while others.load(SeqCst) > 0 {
                 let f = tty::open(4, 64, O_RDWR).ok().unwrap();
-                if tty::controls(&me) {
-                    assert!(tty::foreground() == me.pid);
+                if let Some(term) = tty::of(&me) {
+                    assert!(term.foreground() == me.pid);
                     if rng.below(2) == 0 {
                         tty::uart_input(b"\x13");
                     }
                     tty::session_ended(me.pid);
-                    assert!(!tty::controls(&me) && write(&f, b"x") == Err(Errno::EIO));
+                    assert!(tty::of(&me).is_none() && write(&f, b"x") == Err(Errno::EIO));
                     assert!(me.seen(signal::SIGHUP) == 1 && me.seen(signal::SIGCONT) == 1);
                 }
                 std::thread::yield_now();
@@ -520,9 +520,9 @@ fn tty_hang_ups(n: usize, t: Duration) {
         }
         while go() {
             let f = tty::open(4, 64, O_RDWR | if rng.below(2) == 0 { O_NOCTTY } else { 0 }).ok().unwrap();
-            if tty::controls(&me) {
+            if let Some(term) = tty::of(&me) {
                 // Won it: then nobody else has it until the end.
-                assert!(tty::foreground() == me.pid);
+                assert!(term.foreground() == me.pid);
                 tty::session_ended(me.pid);
                 assert!(me.seen(signal::SIGHUP) == 1);
             } else if rng.below(2) == 0 {
@@ -537,6 +537,180 @@ fn tty_hang_ups(n: usize, t: Duration) {
     });
     arch::LINE.lock().unwrap().clear();
     assert!(hung.load(Relaxed) > 20);
+}
+
+/// Both ends of a new pair.
+fn pair() -> (Shared, impl Fn(u32) -> Res<Shared>) {
+    let master = tty::open(5, 2, O_RDWR | O_NOCTTY).ok().unwrap();
+    let (mut number, unlock) = (0u32, 0i32);
+    assert!(master.ioctl(0x8004_5430, &raw mut number as u64).is_ok());
+    assert!(tty::open(136, number, O_RDWR | O_NOCTTY).err() == Some(Errno::EIO), "locked, but it opens");
+    assert!(master.ioctl(0x4004_5431, &raw const unlock as u64).is_ok());
+    (master, move |flags| tty::open(136, number, O_RDWR | flags))
+}
+
+/// What is typed at one end of a pair arrives at the other, and what is printed there comes back: every
+/// byte once and in order, though both directions are full most of the time.
+fn pty_echo(n: usize, t: Duration) {
+    let pairs = n.div_ceil(4);
+    let ends: Vec<_> = (0..pairs)
+        .map(|_| {
+            let (master, open) = pair();
+            let program = open(O_NOCTTY).ok().unwrap();
+            mode(&program, |o, l, min| {
+                *o &= !1;
+                *l &= !(ECHO | ICANON);
+                *min = 1;
+            });
+            (Slot::new(master), Slot::new(program), AtomicU64::new(0), AtomicU64::new(0))
+        })
+        .collect();
+    let byte = |at: u64| (at.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8;
+    let moved = AtomicU64::new(0);
+    on_cpus(4 * pairs, t, |i, rng, go| {
+        let (master, program, typed, printed) = &ends[i / 4];
+        let (from, total, polls) = (if i % 4 < 2 { master } else { program }, if i % 4 < 2 { typed } else { printed }, rng.below(2) == 0);
+        if i % 2 == 0 {
+            // Writers: the one at the master types, the other prints. A zero says that it is over.
+            let f = from.get();
+            let mut at = 0;
+            while go() {
+                let b: Vec<u8> = (at..at + size(rng, 20_000, 300) as u64).map(|x| byte(x) | 0x80).collect();
+                if polls {
+                    poll_for(&f, POLLOUT);
+                }
+                assert!(write(&f, &b) == Ok(b.len()));
+                at += b.len() as u64;
+            }
+            total.store(at, SeqCst);
+            assert!(write(&f, &[1]) == Ok(1));
+            return;
+        }
+        let f = if i % 4 == 1 { program.get() } else { master.get() };
+        let (mut at, mut b) = (0, vec![0; 10_000]);
+        loop {
+            if polls {
+                poll_for(&f, POLLIN);
+            }
+            let max = size(rng, 10_000, 500);
+            let k = read(&f, &mut b[..max]).ok().unwrap();
+            assert!(k > 0);
+            let over = b[k - 1] == 1;
+            for &x in &b[..k - over as usize] {
+                assert!(x == byte(at) | 0x80, "byte {at} is wrong");
+                at += 1;
+            }
+            if over {
+                break;
+            }
+        }
+        while total.load(SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        assert!(at == total.load(SeqCst));
+        moved.fetch_add(at, Relaxed);
+    });
+    assert!(moved.load(Relaxed) > 100_000);
+}
+
+/// The end for programs is opened and closed all the time, and the master goes away in the middle: nobody
+/// waits for ever, and the number is free again at once.
+fn pty_hang_ups(n: usize, t: Duration) {
+    let n = n.max(2);
+    let current: Mutex<Option<u32>> = Mutex::new(None);
+    let (others, ended) = (AtomicUsize::new(n - 1), AtomicU64::new(0));
+    on_cpus(n, t, |i, rng, go| {
+        if i == 0 {
+            while others.load(SeqCst) > 0 {
+                let master = tty::open(5, 2, O_RDWR | O_NOCTTY | O_NONBLOCK).ok().unwrap();
+                let (mut number, unlock) = (0u32, 0i32);
+                assert!(master.ioctl(0x8004_5430, &raw mut number as u64).is_ok());
+                assert!(number == 0, "pair {number}, though there is no other");
+                assert!(master.ioctl(0x4004_5431, &raw const unlock as u64).is_ok());
+                *current.lock().unwrap() = Some(number);
+                let mut b = [0; 5000];
+                for _ in 0..rng.below(200) {
+                    match rng.below(3) {
+                        0 => _ = write(&master, b"hello\n"),
+                        _ => match read(&master, &mut b) {
+                            Ok(k) => assert!(k > 0),
+                            Err(e) => assert!(e == Errno::EAGAIN || e == Errno::EIO),
+                        },
+                    }
+                    core::hint::spin_loop();
+                }
+                *current.lock().unwrap() = None;
+                drop(master);
+            }
+            return;
+        }
+        while go() {
+            let Some(number) = *current.lock().unwrap() else { continue };
+            let Ok(f) = tty::open(136, number, O_RDWR | O_NOCTTY) else { continue };
+            loop {
+                // An end of file or an error means that the master is gone.
+                let gone = if rng.below(2) == 0 {
+                    matches!(read(&f, &mut [0; 10]), Ok(0) | Err(_))
+                } else {
+                    write(&f, &[b'x'; 700]).is_err()
+                };
+                if gone {
+                    ended.fetch_add(1, Relaxed);
+                    break;
+                }
+                if rng.below(8) == 0 {
+                    break;
+                }
+            }
+        }
+        others.fetch_sub(1, SeqCst);
+    });
+    assert!(ended.load(Relaxed) > 20 && tty::pty::list().is_empty());
+}
+
+/// Bells ring once at their time, or not at all when they are set to another, whichever CPU looks.
+fn bells(n: usize, t: Duration) {
+    struct Clock {
+        bell: sync::KCell<alarm::Bell>,
+        rings: AtomicU64,
+    }
+    impl alarm::Alarm for Clock {
+        fn ring(&self) {
+            self.bell.with(|b| b.rung());
+            self.rings.fetch_add(1, SeqCst);
+        }
+    }
+    let rung = AtomicU64::new(0);
+    on_cpus(n, t, |_, rng, go| {
+        let me = alloc::sync::Arc::new(Clock { bell: KCell::new(alarm::Bell::new()), rings: AtomicU64::new(0) });
+        let set = |at: u64| {
+            let who = alloc::sync::Arc::downgrade(&me);
+            me.bell.with(|b| b.set(at, who as alloc::sync::Weak<dyn alarm::Alarm>));
+        };
+        while go() {
+            let before = me.rings.load(SeqCst);
+            set(arch::now_ns() + 1 + rng.below(40_000) as u64);
+            if rng.below(4) == 0 {
+                // Never mind. If another CPU has taken it out already, it still rings.
+                set(0);
+                let start = arch::now_ns();
+                while arch::now_ns() < start + 50_000 {
+                    alarm::tick(arch::now_ns());
+                }
+                assert!(me.rings.load(SeqCst) - before <= 1);
+                continue;
+            }
+            let start = arch::now_ns();
+            while me.rings.load(SeqCst) == before {
+                alarm::tick(arch::now_ns());
+                assert!(arch::now_ns() - start < 20_000_000_000, "a bell was lost");
+            }
+            alarm::tick(arch::now_ns());
+            assert!(me.rings.load(SeqCst) == before + 1, "a bell rang twice");
+            rung.fetch_add(1, Relaxed);
+        }
+    });
+    assert!(rung.load(Relaxed) > 50);
 }
 
 /// An alarm rings once, on whichever CPU: never twice, never not at all.
@@ -632,6 +806,7 @@ fn log(n: usize, t: Duration) {
 }
 
 fn main() {
+    tty::init();
     run_all(&[
         ("pipe records", pipe_records),
         ("pipe polled", pipe_polled),
@@ -644,6 +819,9 @@ fn main() {
         ("tty raw", tty_raw),
         ("tty writes", tty_writes),
         ("tty hang-ups", tty_hang_ups),
+        ("pty echo", pty_echo),
+        ("pty hang-ups", pty_hang_ups),
+        ("bells", bells),
         ("alarms", alarms),
         ("log", log),
     ]);

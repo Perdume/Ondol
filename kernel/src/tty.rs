@@ -6,6 +6,7 @@
 //! never comes while its CPU holds a lock.  Signals and wake-ups go out after the lock is
 //! released: finding out who is meant needs the process tables, whose lock comes first.
 
+#[path = "tty/pty.rs"] // tests/sync includes this file from elsewhere
 pub mod pty;
 
 use alloc::boxed::Box;
@@ -827,10 +828,12 @@ impl Terminal {
     /// Opens the side for programs. The first terminal that the leader of a session opens becomes
     /// that of the session.
     fn open(self: Arc<Self>, flags: u32, console: bool) -> Res<Arc<dyn File>> {
+        // In this order: if the master goes away meanwhile, the file is dead from the start, instead of waiting
+        // for somebody who is not there any more.
+        let generation = self.t.with(|t| t.generation);
         if let Some(pair) = &self.pair {
             pair.entered()?;
         }
-        let generation = self.t.with(|t| t.generation);
         let file = Arc::new(TtyFile { term: self, status: Status::new(flags), console, generation });
         let p = current();
         if !console && flags & O_NOCTTY == 0 && p.is_session_leader() && of_session(p.sid()).is_none() {

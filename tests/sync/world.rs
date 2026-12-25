@@ -7,6 +7,9 @@ mod sync;
 #[path = "../../kernel/src/errno.rs"]
 mod errno;
 
+#[path = "../../kernel/src/alarm.rs"]
+mod alarm;
+
 mod arch {
     use std::time::Instant;
     /// What went out on the serial line. Two CPUs at once would garble it.
@@ -352,6 +355,14 @@ mod proc {
         pub uid: u32,
         pub gid: u32,
         pub euid: u32,
+        pub egid: u32,
+    }
+    /// Nobody here has a table of open files.
+    pub struct Files;
+    impl Files {
+        pub fn install(&self, _: Arc<dyn crate::vfs::File>, _: bool) -> Res<i32> {
+            Err(Errno::EMFILE)
+        }
     }
     pub struct Thread {
         pub deadline: AtomicU64,
@@ -360,6 +371,7 @@ mod proc {
     pub struct Process {
         pub pid: u32,
         pub no_tty: AtomicBool,
+        pub files: KCell<Arc<Files>>,
         itimers: KCell<[timer::Itimer; 3]>,
         cpu_warned: AtomicU64,
         /// Signals that have come, one bit each, and how many.
@@ -377,7 +389,7 @@ mod proc {
             true
         }
         pub fn cred(&self) -> Cred {
-            Cred { uid: 0, gid: 0, euid: 0 }
+            Cred { uid: 0, gid: 0, euid: 0, egid: 0 }
         }
         pub fn times(&self) -> Times {
             Times::default()
@@ -396,6 +408,7 @@ mod proc {
             Arc::new(Process {
                 pid,
                 no_tty: AtomicBool::new(false),
+                files: KCell::new(Arc::new(Files)),
                 itimers: KCell::new(Default::default()),
                 cpu_warned: AtomicU64::new(0),
                 signals: Mutex::default(),
@@ -524,8 +537,16 @@ mod vfs {
         fn read(&self, u: &mut Uio) -> Res;
         fn write(&self, u: &mut Uio) -> Res;
         fn poll(&self) -> u32;
+        fn news(&self) -> u64 {
+            0
+        }
+        fn pipe_size(&self, _: Option<usize>) -> Res {
+            Err(Errno::EBADF)
+        }
         fn ioctl(&self, cmd: u32, arg: u64) -> Res;
-        fn reopen(&self, flags: u32) -> Res<Arc<dyn File>>;
+        fn reopen(&self, _: u32) -> Res<Arc<dyn File>> {
+            Err(Errno::ENXIO)
+        }
         fn label(&self) -> String;
     }
 }

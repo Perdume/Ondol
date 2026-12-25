@@ -6,11 +6,11 @@
 
 ## 지금
 
-- **멈춤 (2026-12-25, 사용자가 잠시 멈추고 커밋하라고 함).** 사용자가 다시 시작하라고 할 때까지 이어가지 않는다. 커널은 경고 없이 빌드되고 부팅된다. 잠금 파일 v1, v2, v3의 해시는 모두 맞다.
+- 2026-12-26 01:08 KST에 다시 시작함. 사용자가 올린 번들은 "기존 v3에 골라 합치기"로 정해짐(아래 "번들").
 - 마일스톤: **1 (v3), 구현은 다 있고 확인하는 중.** 새 기준의 검증기는 잠갔다(Phase 1C). 이 단계의 끝이 `v3-pass`.
 - 확인한 것: G10 PASS(521초, 03204c7에서 RTC 초 맞추기만 빠진 커널), G11 PASS(275초)와 G12 PASS(164초)는 03204c7. `verify_os.py` PASS, `verify_os_v2.py` PASS(G6 배율 2.39)도 03204c7. 게이트를 따로 돌린 것이라 v3의 판정은 아니다.
-- 커널 자체 시험(`tests/kernel/run.py`): 25개 가운데 24개 통과. 남은 하나는 아래 "풀리지 않은 문제".
-- 다시 시작할 때의 차례: `crash:write-rodata` → 저장소의 다른 시험(`tests/abi`, `tests/disk`, `tests/smp`, `tests/crash` 등) → `verify_os_v3.py` 전체 한 번 → `v3-pass`.
+- 커널 자체 시험(`tests/kernel/run.py`): 25개 모두 통과. `tests/abi` 231개가 리눅스와 같음.
+- 차례: 저장소의 다른 시험 → `verify_os_v3.py` 전체 한 번 → `v3-pass` → v4의 Phase 1A.
 - v3가 통과해 표식을 찍기 전에는 v4, v5의 검증기도 구현도 한 줄 쓰지 않는다.
 
 ## 표식
@@ -57,10 +57,27 @@
 - 디코더는 Alpine v3.25의 `mupdf-tools`(PDF, JPEG, PNG)와 `libwebp-tools`. 받을 수 있고 서명이 맞는 것은 `tests/cdr_packages.py`로 확인했다.
 - 보고: `verification_report_commercial_rev3_1.log`, 마지막 답에 Windows에서 칠 명령 3줄.
 
+## 번들 `ondol-v3.bundle`
+
+사용자가 올린 것으로, main의 0c0b4a7에서 따로 갈라진 코드다(브랜치 9개, 대표는 `claude/v3-theory`). 프로젝트 파일의 `bundles/ondol-v3.bundle`에 있다.
+푸는 법: `git init --bare repo.git` 뒤 이 저장소의 main과 번들의 `refs/heads/*`를 `fetch`한다. 작업 브랜치에 통째로 합치지 않는다.
+**시험 없이 `cargo check`까지만 한 코드다.** 그래서 v3가 통과한 뒤 조각별로 가져오고, 잠근 검증기와 이 저장소의 시험을 거치기 전에는 된다고 적지 않는다.
+
+| 조각 | 브랜치 | 쓸 곳 |
+|---|---|---|
+| `mm/{swap,reclaim,memcg}.rs`와 `reserve`, `space`, `frame`의 고침 | wip-mem | v4 G13, G14 |
+| PVH 진입, 커널 명령줄, 디스크 여러 개 | theory | v4 G15, v5 G16 |
+| `shared/bootmeta`, `product/crates/ota`(Ed25519, 설치 순서), `shared/epoch` | theory | v4 G15, `ondol snap`/`rewind` |
+| `product/crates/{core,cli,ipc}` | wip-core | v5 실행기 |
+| `product/crates/hostfs` | wip-hostfs | v5 `/mnt/host` |
+| `product/crates/{drop,guest-cdr}`, `shared/proto` | wip-drop | v5 Ondol Drop |
+| 네트워크, 마운트, epoll류 | wip-net, wip-vfs, wip-abi | 안 씀. v3에 이미 시험을 거친 것이 있음 |
+| 내장 VMM | wip-vmm | 안 씀. Revision 3.1이 자체 KVM/WHP 하이퍼바이저를 만들지 말라고 함 |
+| 게이트웨이, 금고 | theory | Revision 3.1의 게이트에 없음. 게이트를 모두 통과한 뒤에 더할지 정함 |
+
 ## 풀리지 않은 문제와 가설
 
 - 자기 자신을 담은 소켓을 SCM_RIGHTS로 보내면 아무도 못 닫는 고리가 남는다. 리눅스는 쓰레기 수거로 푼다. 지금은 한계로 둔다.
-- `tests/kernel/run.py`의 `crash:write-rodata`가 떨어진다. 시험은 주소가 `0xffffffff802…`이기를 바라는데 `0xffffffff803808e0`에서 났다. 쓰기는 바라던 대로 막혔다(err 0x3). 커널이 커져 읽기 전용 데이터의 자리가 밀린 것으로 보이지만 아직 확인하지 않았다.
 
 ## 개발할 때 쓰는 명령
 
