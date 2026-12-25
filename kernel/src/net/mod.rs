@@ -30,6 +30,7 @@ pub use options::LARGEST_BUFFER;
 pub use show::{NetFile, PORTS, text};
 pub use socket::{Message, SockFile, socket, socketpair};
 pub use tcp::MOST_WAITING;
+pub use udp::card_moved;
 pub use unix::UnixSlot;
 
 use crate::arch::now_ns;

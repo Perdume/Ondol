@@ -61,11 +61,6 @@ impl Ip {
         if self.is_v4() { self.as_v4() >> 28 == 14 } else { self.0 >> 120 == 0xff }
     }
 
-    /// The unspecified address of the same family.
-    pub fn any_like(self) -> Ip {
-        if self.is_v4() { Ip::ANY4 } else { Ip::ANY6 }
-    }
-
     /// In the notation of /proc/net: words in the byte order of this machine.
     pub fn hex(self, wide: bool) -> String {
         if wide {
@@ -136,10 +131,6 @@ impl End {
             v.extend([0; 8]);
         }
         v
-    }
-
-    pub fn is_nowhere(&self) -> bool {
-        self.port == 0 && self.ip.is_any()
     }
 }
 

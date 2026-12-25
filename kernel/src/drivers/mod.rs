@@ -1,9 +1,11 @@
-//! The disk: a virtio-blk device on the PCI bus and the partition with the root filesystem.
+//! Drivers, and the partition of the disk with the root filesystem.
 
 mod pci;
 #[cfg(feature = "selftest")]
 mod test;
+mod virtio;
 mod virtio_blk;
+mod virtio_net;
 
 #[cfg(feature = "selftest")]
 pub use test::disk as selftest;
@@ -12,6 +14,7 @@ use crate::mm::Frame;
 use crate::sync::Once;
 use ondol_fs::{Disk, Io};
 use virtio_blk::{Op, device};
+pub use virtio_net::network_card;
 
 /// Marks our partition in the partition table (docs/BOOT.md).
 const PARTITION_TYPE: u8 = 0x7f;
@@ -88,9 +91,4 @@ fn partition(block: &[u8; 4096], disk_blocks: u64) -> Result<Partition, &'static
         return Err("it does not fit on the disk");
     }
     Ok(p)
-}
-
-/// The network card, if there is one.
-pub fn network_card() -> Option<alloc::sync::Arc<dyn crate::net::Nic>> {
-    None
 }

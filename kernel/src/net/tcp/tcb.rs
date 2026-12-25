@@ -154,7 +154,6 @@ pub enum Verdict {
 
 pub struct Tcb {
     pub ns: Arc<NetNs>,
-    pub v6: bool,
     pub local: End,
     pub remote: End,
     pub path: Option<Path>,
@@ -269,7 +268,6 @@ pub struct Tcb {
     pub listen: Option<Listen>,
     pub after: After,
     pub total_again: u32,
-    pub born: u64,
 }
 
 /// What a listening socket has.
@@ -286,7 +284,6 @@ impl Tcb {
         let nowhere = crate::net::addr::nowhere(v6);
         Tcb {
             ns,
-            v6,
             local: nowhere,
             remote: nowhere,
             path: None,
@@ -372,7 +369,6 @@ impl Tcb {
             listen: None,
             after: After::default(),
             total_again: 0,
-            born: now,
         }
     }
 
