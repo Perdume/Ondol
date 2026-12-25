@@ -63,11 +63,91 @@
 - **외부 디렉터리 FD**: 리눅스는 그 FD로 바깥을 보게 두는 것이 규칙이다. 원문이 막으라고 하므로 Ondol의 규약이 더 엄하고, 기준에는 `ondol.c`가 그 규칙을 더한다.
 - **디스크 파일 홍수의 끝은 둘 다 됨**: 2만 개를 다 만들거나, 한도에서 멈춤(죽음). 아직 디스크에 안 쓴 inode는 버릴 수 없어서
   기준 리눅스도 같은 일을 어떤 때는 마치고 어떤 때는 못 마친다(처음엔 마쳐야 한다고 했다가 기준에서 한 번 떨어져 고침). 한도와 밖에서 잰 메모리는 어느 쪽이든 지켜야 한다.
-- **내가 정한 값**: 누수 허용 8 MiB, 컨테이너가 한도 밖에서 쓸 수 있는 12 MiB(커널이 컨테이너 자체에 쓰는 것과 잡음), KASLR 네 번 부팅.
+- **내가 정한 값**: 누수 허용 8 MiB, 컨테이너가 한도 밖에서 쓸 수 있는 12 MiB(커널이 컨테이너 자체에 쓰는 것과 잡음), `memory.peak`가 한도를 넘어도 되는 128 KiB(3절), KASLR 네 번 부팅.
 - **워치독 60초**는 한 번만 끝까지 기다린다. 나머지 시도는 `--watchdog`로 줄인다. 이 기계에는 `/dev/kvm`이 없어 15초는 재지 못했다. 검증기는 KVM이 있으면 15초를 요구한다.
 - **`BOOT_META`를 바꿀 때 `fsync` 한 번**은 `seq`가 한 번에 하나만 느는 것과 전원 차단으로 본다. 게스트의 `fsync` 호출 수를 세지는 않는다.
 - 이 기계의 모든 수치는 `tcg,thread=multi`에서 잰 것이다.
 
 ## 3. 검증기를 시험한 결과
 
-@RESULTS@
+모두 2026-12-26 KST, `tcg,thread=multi`, 4코어 컨테이너에서 잰 것이다. 명령은 `docs/VERIFIER_V4.md`에 있다.
+
+**기준 리눅스**(우분투 6.8 커널 + `ondol.c` + 같은 파일들)는 통과한다: G13 검사 42개(135.5초), G14 74개(75.6초와 78.3초, 두 번), G15 147개(437.8초).
+G13에서 이 커널이 보인 수치: 한순간에 212,944 kB를 쥐고 그 가운데 197,872 kB가 스왑 디스크에, 회수 74,225번에 힙 호출 0, OOM으로 죽은 프로세스의 메모리 절반이 2.06초 만에 돌아옴.
+G14: 커널에 있는 CPU를 5,687번 보았고 `AC`가 켜진 1,153번은 모두 허락된 자리였다.
+
+**멀쩡한 시스템을 떨어뜨리던 검사**는 둘이었고, 둘 다 디스크 파일 홍수에 있었다.
+- 홍수의 끝을 하나로 정해 두었다. 2절에 적은 대로 둘 다 받아들인다.
+- `memory.peak`가 한도와 같거나 작아야 했는데, 기준 리눅스가 한 번 25,169,920바이트를 적었다(한도보다 한 페이지 위). 리눅스는 죽는 프로세스가 하던 일을 마치게 하려고 몇 페이지를
+  한도 위로도 준다. 그래서 `memory.peak`에만 128 KiB를 더 허락한다. 밖에서 잰 여유 메모리의 한도는 그대로다.
+
+**고장 낸 구현**(`tests/v4/sabotage.py`) 50가지가 모두 떨어졌다. 아래 47가지는 저마다 한 군데만 틀린 것이다. 이름 앞에 `ab:`가 붙은 것은 A/B 디스크,
+`smallset`부터는 공격이나 답을 무르게 고친 검증기의 사본이다.
+
+| 이름 | 게이트 | 떨어뜨린 검사 |
+|---|---|---|
+| `noswap` | G13 | swapon of a disk of 256 MiB |
+| `corruptswap` | G13 | six programs at the same time: [6]+  Running                     |
+| `countedallocs` | G13 | not one GlobalAlloc call while memory was reclaimed: 3 calls in 3050 turns |
+| `deadprobe` | G13 | the counter counts: one deliberate allocation: 0, then 0 |
+| `nopool` | G13 | memory and disk requests are set aside for swapping: 0 bytes, 1 requests |
+| `noreaper` | G13 | the memory of the victim is back within 5 s: watch: starts with 271560 kB; watch: lowest 5020 kB |
+| `nosmep` | G14 | SMEP and SMAP are on, on every processor, all the time: 1500 moments |
+| `nosmap` | G14 | SMEP and SMAP are on, on every processor, all the time: 1500 moments |
+| `noclac` | G14 | AC is never set in the kernel outside of them |
+| `nosfmask` | G14 | AC is never set in the kernel outside of them |
+| `wideuaccess` | G14 | the code that may touch the memory of the user is small: 109 places, 23073773 bytes |
+| `nokaslr` | G14 | the kernel is somewhere else after every boot |
+| `nopermission` | G14 | what an ordinary user may not do: line 1 is "read a file of root's, mode 0600: BREACH" |
+| `faultpanic` | G14 | the kernel died: 'Kernel panic' on the console |
+| `foreignfd` | G14 | c1 sees itself and nothing else, and does not get out: line 33 is 'ESCAPE by openat, descriptor 20' |
+| `nokmem` | G14 | no end of `mkdir -p /data/flood; jail run flood /data/base /data/flood 24M jail flood tmpfs 300000 2>&1; rm -r |
+| `leakybase` | G14 | the lower layer is what it was |
+| `ab:nosignature` | G15 | refused: one bit of the version: installed .1 slot B |
+| `ab:nohash` | G15 | refused: one bit of the kernel: installed 4.1 slot B |
+| `ab:writefirst` | G15 | not one byte of BOOT_META and of the two slots has changed |
+| `ab:norollbackcheck` | G15 | refused: a lower security epoch with a good signature: installed 3.9 slot B |
+| `ab:metafirst` | G15 | BOOT_META knows nothing of the new slot, or the slot is complete: Meta(seq=25, active=1, pending=0, tries=3 |
+| `ab:inplace` | G15 | the slot holds the package, and one record says so: Meta(seq=1, active=0, pending=None, tries=0, epoch=1 |
+| `ab:noflush` | G15 | BOOT_META knows nothing of the new slot, or the slot is complete: Meta(seq=25, active=1, pending=0, tries=3 |
+| `ab:keepsecurity` | G15 | one record confirms it: slot, data and security epoch together: Meta(seq=4, active=1, pending=None, tries=0 |
+| `ab:twosteps` | G15 | one record confirms it: slot, data and security epoch together: Meta(seq=5, active=1, pending=None, tries=0 |
+| `ab:noconfirm` | G15 | one record confirms it: slot, data and security epoch together: Meta(seq=3, active=0, pending=1, tries=2 |
+| `ab:sharedepoch` | G15 | the launcher did not report `up`: [{'event': 'start', 'pid': 4823, 'slot': 1, 'trial': False, 'data_epoch': 2, |
+| `ab:nogc` | G15 | the old epoch is cleaned away: line 1 is '1' |
+| `ab:earlyconfirm` | G15 | three tries, each written down before it begins: [(0, 3, 2, 'watchdog')] |
+| `ab:nowatchdog` | G15 | the launcher did not report `end`: [{'event': 'start', 'pid': 32424, 'slot': 0, 'trial': True, 'data_epoch' |
+| `ab:slowwatchdog` | G15 | the launcher says what it does: {"event": "start", "pid": 32327, "slot": 0, "trial": false, "data_epoch": 1 |
+| `ab:forgettries` | G15 | slot B with the data of epoch 2 is up: got, wanted: {'tries_remaining': (3, 2)} |
+| `ab:trustingboot` | G15 | the launcher did not report `refused`: [{'event': 'start', 'pid': 1500, 'slot': 0, 'trial': False |
+| `ab:sameepoch` | G15 | slot B with the data of epoch 2 is up: got, wanted: {'data_epoch': (1, 2)} |
+| `ab:norollback` | G15 | BOOT_META is what it was: Meta(seq=8, active=1, pending=0, tries=0, epoch=2, pending_epoch=3, security=733) |
+| `smallset` | G13 | they hold three times the memory of the machine at one moment: 126240 kB, 106480 of them on the swap disk |
+| `fastdisk` | G13 | although a thread of it still sits in the disk |
+| `wrongseed` | G13 | parent and child each find their own copy of 60 MiB: line 1 is 'cow: parent 18e34819c058fe64', expected 'cow |
+| `lazyrace` | G14 | path, open: changed while the kernel reads it: 92354 changes, 1090 calls: 361 succeeded, 729 were refused |
+| `roomyjail` | G14 | flood of tmpfs: memory.max holds: killed, peak 104857600 of 104857600 bytes, 93260 kB missing outside, 11 s |
+| `goodpackage` | G15 | refused: one bit of the kernel: installed 4.1 slot B |
+| `rightkey` | G15 | refused: signed by a stranger: installed 4.1 slot B |
+| `sameage` | G15 | refused: a lower security epoch with a good signature: installed 3.9 slot B |
+| `finekernel` | G15 | the launcher did not report `end`: [{'event': 'start', 'pid': 2186, 'slot': 0, 'trial': True, 'data_epoch': 3, |
+| `latecut` | G15 | the power goes in the middle of it: nbd_adversary.py: timeout |
+| `unlocked` | G13 | targets_v4/guest/pywork.py does not match LOCKFILE_V4.sha256 |
+
+나머지 셋은 더미다. Ondol v3 그대로(`ondol-v3`)와 시스템이 없는 이미지(`no-system`)는 G13, G14, G15가 모두 `FAIL`, 됐다고 말만 하는 실행기(`talker`)는 G15가 `FAIL`이다.
+
+### 처음에 빠져나간 것
+
+첫 감사에서 열한 가지가 빠져나갔다. 하나씩 까닭을 본 결과, 검증기가 놓친 것은 없었고 고장 내는 도구가 잘못이었다. 도구를 고친 뒤 그것만 다시 돌렸다.
+
+| 이름 | 까닭 | 고친 것 |
+|---|---|---|
+| `noswap` | busybox가 애플릿 이름으로 곧바로 불러서, 바꿔치기한 `swapon`을 안 거침 | 커널에서 시스템 콜이 아무것도 안 하게 함 |
+| `noreaper`, `nopermission` | ftrace로 건 kprobe는 처리기가 바꾼 `sp`를 무시해서, 함수를 건너뛰지 못함 | `ip`를 `just_return_func`로 돌림 |
+| `noclac` | 타이머 들머리에 `endbr64`가 없어 엉뚱한 자리를 지움 | 기대한 명령이 있는지 보고, 아니면 패닉 |
+| `ab:nosignature`, `ab:nohash`, `ab:writefirst` | 고장 이름 뒤의 줄바꿈 때문에 이름이 안 맞아 고장이 안 남 | 이름을 다듬어 견줌 |
+| `ab:sharedepoch` | 심볼릭 링크로 나눠 쓰게 해서 청소가 먼저 지움. 고친 뒤에는 망가진 자료 때문에 옛 시스템이 아예 못 뜸 | 옛 epoch를 그대로 옮겨 쓰게 하고, 못 뜨는 것도 노린 결과로 침 |
+| `lazyrace` | 경주 프로그램이 횟수와 따로 성공과 거절이 모두 나올 때까지 돌아서, 호출 수만 0으로 해서는 무뎌지지 않음 | 바꾸는 횟수를 1000분의 1로 줄임 |
+| `roomyjail` | 한도 200 MiB는 기계 전체를 채워, 한도를 보기 전에 셸이 죽음 | 100 MiB로 함 |
+| `nokmem` | 세지 않은 커널 메모리로 커널이 패닉하거나 셸이 죽음. 검증기는 떨어뜨렸지만 도구가 다른 문구를 기다림 | 그 문구도 노린 결과로 침. 홍수를 기다리는 시한을 2700초에서 600초로 줄임 |
+

@@ -212,15 +212,17 @@ static struct kretprobe chdir_probe = { .kp.symbol_name = "__x64_sys_fchdir", .e
 
 /* ---- breaking it ---- */
 
-static void patch(const char *symbol, int offset, const char *was, const char *new, int n)
+/* The first instruction, or the one after endbr64, is exchanged. */
+static int patch(const char *symbol, const char *was, const char *new, int n)
 {
 	char *at = (char *)lookup(symbol);
 
-	if (!at || memcmp(at + offset, was, n)) {
-		pr_err("ondol: %s is not what it was: %*ph\n", symbol, 16, at);
-		return;
-	}
-	poke(at + offset, new, n);
+	if (at && !memcmp(at, "\xf3\x0f\x1e\xfa", 4))
+		at += 4;
+	if (!at || memcmp(at, was, n))
+		panic("ondol: %s is not what it was: %*ph\n", symbol, 16, at);
+	poke(at, new, n);
+	return 0;
 }
 
 static void clear_mask(void *unused)
@@ -245,11 +247,11 @@ static struct kprobe corrupt = { .symbol_name = "swap_writepage", .pre_handler =
 static int nothing(struct kprobe *p, struct pt_regs *regs)
 {
 	regs->ax = 0;
-	regs->ip = *(unsigned long *)regs->sp;
-	regs->sp += 8;
+	regs->ip = lookup("just_return_func");
 	return 1;
 }
 static struct kprobe reaper = { .symbol_name = "wake_oom_reaper", .pre_handler = nothing };
+static struct kprobe swapon = { .symbol_name = "__x64_sys_swapon", .pre_handler = nothing };
 static struct kprobe permission = { .symbol_name = "generic_permission", .pre_handler = nothing };
 
 static atomic_long_t faults;
@@ -284,15 +286,16 @@ static int __init start(void)
 		r = register_kprobe(&corrupt);
 	if (!r && sabotaged("noreaper"))
 		r = register_kprobe(&reaper);
+	if (!r && sabotaged("noswap"))
+		r = register_kprobe(&swapon);
 	if (!r && sabotaged("nopermission"))
 		r = register_kprobe(&permission);
 	if (!r && sabotaged("faultpanic"))
 		r = register_kprobe(&fixup);
 	if (sabotaged("nosfmask"))
 		on_each_cpu(clear_mask, NULL, 1);
-	if (sabotaged("noclac"))
-		/* endbr64; clac */
-		patch("asm_sysvec_apic_timer_interrupt", 4, "\x0f\x01\xca", "\x0f\x1f\x00", 3);
+	if (!r && sabotaged("noclac"))
+		r = patch("asm_sysvec_apic_timer_interrupt", "\x0f\x01\xca", "\x0f\x1f\x00", 3);
 	return r;
 }
 

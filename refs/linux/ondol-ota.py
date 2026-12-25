@@ -27,7 +27,7 @@ class File:
 
 
 with open("/etc/ref/sabotage") as f:
-    broken = f.read().split(",")
+    broken = f.read().strip().split(",")
 words = dict(w.split("=", 1) for w in open("/proc/cmdline").read().split() if w.startswith("ondol."))
 trial, slot = words["ondol.trial"] == "1", int(words["ondol.slot"])
 

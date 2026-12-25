@@ -106,11 +106,11 @@ KNOWN = {"ramroot", "nofsync", "lazydir", "segvpanic", "leakmem", "leakproc",
          "noaslr", "fliplibrary", "flipobject", "noepoll", "notimerfd", "nosack", "nowscale", "noreassembly",
          "leaksock", "wrongclock", "clock3", "nodefence", "synlinger", "starving", "nopmtu", "noip6", "hoarder",
          *(MODULE := {"corruptswap", "countedallocs", "deadprobe", "nopool", "noreaper", "noclac", "nosfmask", "wideuaccess",
-                      "nopermission", "faultpanic", "foreignfd"}),
+                      "nopermission", "faultpanic", "foreignfd", "noswap"}),
          *("ab:" + w for w in ("nosignature", "nohash", "writefirst", "norollbackcheck", "metafirst", "inplace", "noflush", "keepsecurity",
                                "twosteps", "noconfirm", "sharedepoch", "nogc", "earlyconfirm", "nowatchdog", "forgettries",
                                "trustingboot", "sameepoch", "slowwatchdog", "norollback")),
-         "noswap", "nosmep", "nosmap", "nokaslr", "nokmem", "leakybase",
+         "nosmep", "nosmap", "nokaslr", "nokmem", "leakybase",
          *("store:" + w for w in ("twice", "writable", "everything", "lazy", "greedy", "crumbs", "trusting"))}
 PATCHED = {"bigkernellock": "ksys_read ksys_write __x64_sys_read __x64_sys_write __do_sys_perf_event_open "
                             "sysctl_perf_event_mlock",
@@ -457,8 +457,6 @@ def main():
                 rc += "/etc/sabotage flipfile %s &\n" % path
         if "leakybase" in sab:
             rc += "(until [ -e /data/c1/up/etc ]; do $B sleep 1; done; echo leak >> /data/base/etc/motd) &\n"
-        if "noswap" in sab:
-            rc += "(until [ -e /bin/swapon ]; do $B sleep 1; done; $B rm /bin/swapon; echo 'exit 0' > /bin/swapon; $B chmod 755 /bin/swapon) &\n"
         if "tmpfs" in sab:
             rc += "$B mount -t tmpfs tmpfs /tmp\n"
         tab = INITTAB

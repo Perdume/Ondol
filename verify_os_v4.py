@@ -74,6 +74,7 @@ FLIPS, CALLS = 1_000_000, 2000
 KASLR_BOOTS = 4
 JAIL_MAX = 24 * MIB
 JAIL_SLACK = 12 * 1024          # kB that a container may cost beyond its limit, seen from outside
+JAIL_LAST = 128 << 10           # bytes: Linux lets a process that is being killed finish with a few pages more
 FLOODS = {  # kind: (how many are tried, are all of them possible within the limit?)
     # A cache can give way.  Of the files on the disk it depends on how fast that is: what has not been
     # written yet cannot be forgotten.  Linux gets to the end most of the time.
@@ -84,7 +85,7 @@ UID = 1000
 
 SYSTEM_MIB, SLOT_MIB, DATA_MIB = 16, 160, 96
 RECORDS, TRUST = (0, 64 << 10), 128 << 10       # in the first partition
-T_BOOT_AB = 180
+T_BOOT_AB, T_FLOOD = 180, 600
 
 
 # --------------------------------------------------------------------------
@@ -895,7 +896,7 @@ class Verifier(v3.Verifier):
         for kind, (limit, whole) in FLOODS.items():
             before = self.meter()
             started = time.monotonic()
-            out, _ = vm.run("mkdir -p /data/flood; jail run flood /data/base /data/flood 24M jail flood %s %d 2>&1; rm -rf /data/flood" % (kind, limit), T_HEAVY)
+            out, _ = vm.run("mkdir -p /data/flood; jail run flood /data/base /data/flood 24M jail flood %s %d 2>&1; rm -rf /data/flood" % (kind, limit), T_FLOOD)
             done = re.search(r"^flood %s: (\d+) of \d+ \((.*)\)$" % kind, out, re.M)
             m = re.search(r"^jail flood: status (-?\d+) signal (\d+) peak (\d+) max (\d+) events max (\d+) oom_kill (\d+) missing (-?\d+) kB$", out, re.M)
             if not self.check(m and "flood %s begins\n" % kind in out, "flood of %s: it began and is over" % kind, "" if m else out[-300:]):
@@ -904,7 +905,7 @@ class Verifier(v3.Verifier):
             detail = "%s, peak %d of %d bytes, %d kB missing outside, %.0f s" % (
                 "%s of %d made" % (done[1], limit) if done else "killed" if sig == 9 else "status %d signal %d" % (status, sig), peak, most, missing,
                 time.monotonic() - started)
-            self.check(0 < peak <= most == JAIL_MAX and missing <= JAIL_MAX // 1024 + JAIL_SLACK, "flood of %s: memory.max holds" % kind, detail)
+            self.check(0 < peak <= JAIL_MAX + JAIL_LAST and most == JAIL_MAX and missing <= JAIL_MAX // 1024 + JAIL_SLACK, "flood of %s: memory.max holds" % kind, detail)
             if whole or whole is None and done and int(done[1]) == limit:
                 self.check(done and int(done[1]) == limit and status == 0, "flood of %s: a cache gives way, and nobody is killed for it" % kind,
                            "" if done else detail)

@@ -18,7 +18,7 @@ for d in /data/epochs/new-*; do [ -d "$d" ] && $B rm -r "/data/epochs/${d##*/}";
 if [ $trial = 1 ] && [ $epoch != $from ]; then
   [ -e /data/epochs/$epoch ] && $B rm -r "/data/epochs/${epoch}"
   if broken sharedepoch; then
-    $B ln -s $from /data/epochs/$epoch
+    $B mv /data/epochs/$from /data/epochs/$epoch
   else
     $B cp -a /data/epochs/$from /data/epochs/new-$epoch; $B sync
     $B mv /data/epochs/new-$epoch /data/epochs/$epoch; $B sync
