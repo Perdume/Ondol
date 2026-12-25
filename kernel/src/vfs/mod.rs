@@ -7,6 +7,7 @@
 
 pub mod abi;
 mod block;
+mod cgroup;
 mod dev;
 mod disk;
 pub mod epoll;

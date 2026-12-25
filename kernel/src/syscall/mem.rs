@@ -14,6 +14,13 @@ fn space() -> Arc<Space> {
     sched::current().space()
 }
 
+/// The same, for calls that may add mappings to it.
+fn changing() -> Arc<Space> {
+    let s = space();
+    s.make_way();
+    s
+}
+
 fn round_up(len: u64) -> Option<u64> {
     len.checked_next_multiple_of(PAGE)
 }
@@ -71,7 +78,7 @@ pub fn mmap([addr, len, prot, flags, fd, off]: [u64; 6]) -> Res<u64> {
             SHARED => how = how | MapFlags::SHARED,
             _ => return Err(Errno::EINVAL),
         }
-        return space().map(addr, len, prot, how, Backing::Anon);
+        return changing().map(addr, len, prot, how, Backing::Anon);
     };
     let end = round_up(len).ok_or(Errno::ENOMEM)?.checked_add(off);
     if end.is_none_or(|e| e > i64::MAX as u64) {
@@ -106,14 +113,14 @@ pub fn mmap([addr, len, prot, flags, fd, off]: [u64; 6]) -> Res<u64> {
         MapKind::Zero => Backing::Anon,
         MapKind::No => return Err(Errno::ENODEV),
     };
-    space().map(addr, len, prot, how, back)
+    changing().map(addr, len, prot, how, back)
 }
 
 /// 10: mprotect(addr, len, prot)
 pub fn mprotect([addr, len, prot, ..]: [u64; 6]) -> Res<u64> {
     const GROWSDOWN: u64 = 0x0100_0000;
     const GROWSUP: u64 = 0x0200_0000;
-    let (s, p) = (space(), Prot::from_bits(prot));
+    let (s, p) = (changing(), Prot::from_bits(prot));
     // Bit 3 is PROT_SEM, which means nothing here either.
     if prot & !(0xf | GROWSDOWN | GROWSUP) != 0 || prot & GROWSUP != 0 {
         return Err(Errno::EINVAL);
@@ -128,18 +135,18 @@ pub fn mprotect([addr, len, prot, ..]: [u64; 6]) -> Res<u64> {
 
 /// 11: munmap(addr, len)
 pub fn munmap([addr, len, ..]: [u64; 6]) -> Res<u64> {
-    space().unmap(addr, len).map(|()| 0)
+    changing().unmap(addr, len).map(|()| 0)
 }
 
 /// 12: brk(addr). Never fails: it reports where the break is.
 pub fn brk([addr, ..]: [u64; 6]) -> Res<u64> {
-    Ok(space().brk(addr))
+    Ok(changing().brk(addr))
 }
 
 /// 25: mremap(old, old_len, new_len, flags, new)
 pub fn mremap([old, old_len, new_len, flags, new, _]: [u64; 6]) -> Res<u64> {
     let flags = u32::try_from(flags).map_err(|_| Errno::EINVAL)?;
-    space().remap(old, old_len, new_len, flags, new)
+    changing().remap(old, old_len, new_len, flags, new)
 }
 
 /// 26: msync(addr, len, flags)
@@ -166,7 +173,7 @@ pub fn mincore([addr, len, vec, ..]: [u64; 6]) -> Res<u64> {
 
 /// 28: madvise(addr, len, advice)
 pub fn madvise([addr, len, advice, ..]: [u64; 6]) -> Res<u64> {
-    space().advise(addr, len, advice as u32).map(|()| 0)
+    changing().advise(addr, len, advice as u32).map(|()| 0)
 }
 
 /// The page-aligned range that mlock and munlock mean; they accept any address.
@@ -202,7 +209,7 @@ fn lock(addr: u64, len: u64, now: bool) -> Res<u64> {
 /// 150: munlock(addr, len)
 pub fn munlock([addr, len, ..]: [u64; 6]) -> Res<u64> {
     let (addr, len) = lock_range(addr, len)?;
-    space().lock(addr, len, false).map(|()| 0)
+    changing().lock(addr, len, false).map(|()| 0)
 }
 
 /// 151: mlockall(flags)
@@ -214,7 +221,7 @@ pub fn mlockall([flags, ..]: [u64; 6]) -> Res<u64> {
         return Err(Errno::EINVAL);
     }
     may_lock()?;
-    let s = space();
+    let s = changing();
     let now = flags & CURRENT != 0;
     s.lock_all(now.then_some(true), flags & FUTURE != 0)?;
     if now && flags & ONFAULT == 0 {
@@ -225,7 +232,7 @@ pub fn mlockall([flags, ..]: [u64; 6]) -> Res<u64> {
 
 /// 152: munlockall()
 pub fn munlockall(_: [u64; 6]) -> Res<u64> {
-    space().lock_all(Some(false), false).map(|()| 0)
+    changing().lock_all(Some(false), false).map(|()| 0)
 }
 
 /// 325: mlock2(addr, len, flags)

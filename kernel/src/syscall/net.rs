@@ -94,15 +94,17 @@ fn kind_of(kind: u32) -> Res<(u32, u32)> {
 
 fn socket(family: u32, kind: u32, protocol: u32) -> Res<u64> {
     let (kind, flags) = kind_of(kind)?;
+    let st = SockFile::status(flags)?;
     let s = net::socket(family, kind, protocol)?;
     let files = files();
-    Ok(files.reserve(0)?.fill(SockFile::new(s, flags), flags & O_CLOEXEC != 0) as u64)
+    Ok(files.reserve(0)?.fill(SockFile::new(s, st), flags & O_CLOEXEC != 0) as u64)
 }
 
 fn socketpair(family: u32, kind: u32, protocol: u32, out: u64) -> Res<u64> {
     let (kind, flags) = kind_of(kind)?;
+    let (s, t) = (SockFile::status(flags)?, SockFile::status(flags)?);
     let (a, b) = net::socketpair(family, kind, protocol)?;
-    let (a, b): (Arc<dyn File>, Arc<dyn File>) = (SockFile::new(a, flags), SockFile::new(b, flags));
+    let (a, b): (Arc<dyn File>, Arc<dyn File>) = (SockFile::new(a, s), SockFile::new(b, t));
     let files = files();
     let (x, y) = files.install_pair(a, b, flags & O_CLOEXEC != 0)?;
     let numbers = [x, y].map(i32::to_le_bytes);
@@ -150,8 +152,9 @@ fn accept(fd: i32, at: u64, len: u64, flags: u32) -> Res<u64> {
     let s = Sock::get(fd)?;
     let files = files();
     let seat = files.reserve(0)?;
+    let st = SockFile::status(flags)?;
     let (child, address) = s.socket.accept(s.wait_to_receive(0))?;
-    let file = SockFile::new(child, flags);
+    let file = SockFile::new(child, st);
     if at != 0 {
         address_out(&address, at, len)?;
     }

@@ -288,6 +288,7 @@ pub const WCLONE: u32 = 0x8000_0000;
 
 /// News about one child.
 pub struct Waited {
+    /// What the parent calls it. Once the child is buried nobody can tell any more.
     pub pid: u32,
     pub uid: u32,
     pub event: Event,
@@ -342,7 +343,7 @@ fn scan(t: &mut Tree, me: &Arc<Process>, who: Selector, flags: u32) -> Res<Optio
             continue;
         }
         candidates = true;
-        if let Some(w) = news_of(c, flags) {
+        if let Some(w) = news_of(me, c, flags) {
             found = Some((w, c.clone()));
             break;
         }
@@ -365,7 +366,7 @@ fn scan(t: &mut Tree, me: &Arc<Process>, who: Selector, flags: u32) -> Res<Optio
     Ok(Some((Some(news), Some(c))))
 }
 
-fn news_of(c: &Process, flags: u32) -> Option<Waited> {
+fn news_of(me: &Process, c: &Process, flags: u32) -> Option<Waited> {
     let keep = flags & WNOWAIT != 0;
     let (event, status) = if c.is_zombie() {
         if flags & WEXITED == 0 {
@@ -388,5 +389,5 @@ fn news_of(c: &Process, flags: u32) -> Option<Waited> {
         })?
     };
     let max_rss_kib = c.peak_rss.iter().map(|p| p.load(Relaxed) * 4).max().unwrap_or(0);
-    Some(Waited { pid: c.pid, uid: c.uid(), event, status, times: c.times(), max_rss_kib })
+    Some(Waited { pid: me.id.ns.number_of(c.pid), uid: c.uid(), event, status, times: c.times(), max_rss_kib })
 }

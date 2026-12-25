@@ -45,10 +45,11 @@ pub struct TcpSock {
     me: Weak<TcpSock>,
 }
 
-pub fn new(v6: bool) -> Arc<TcpSock> {
+pub fn new(v6: bool) -> Res<Arc<TcpSock>> {
     let ns = current_ns();
-    let t = Tcb::new(ns.clone(), v6, Config::new(), now_ns());
-    TcpSock::make(ns, v6, Common::new(), t)
+    let common = Common::new(size_of::<TcpSock>())?;
+    let t = Tcb::new(ns.clone(), v6, Config::new(), common.payer.clone(), now_ns());
+    Ok(TcpSock::make(ns, v6, common, t))
 }
 
 impl TcpSock {
@@ -234,7 +235,7 @@ impl TcpSock {
         }
         let source = self.ns.path(to.ip, from)?.source;
         let config = self.t.with(|t| t.config);
-        let mut fresh = Tcb::new(self.ns.clone(), self.v6, config, now);
+        let mut fresh = Tcb::new(self.ns.clone(), self.v6, config, self.common.payer.clone(), now);
         fresh.remote = to;
         let (old, port) = self.ns.tcp.with(|t| {
             let port = match bound.port {
@@ -381,7 +382,7 @@ impl Socket for TcpSock {
             });
             self.unbind();
             let config = self.t.with(|t| t.config);
-            let old = self.t.replace(Tcb::new(self.ns.clone(), self.v6, config, now_ns()));
+            let old = self.t.replace(Tcb::new(self.ns.clone(), self.v6, config, self.common.payer.clone(), now_ns()));
             drop(old);
             return Ok(());
         }

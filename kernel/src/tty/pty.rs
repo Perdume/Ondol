@@ -9,6 +9,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use super::{INPUT_SIZE, ICANON, SIGHUP, Sink, Terminal, hang_up};
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
 use crate::proc::signal::{self, SigInfo};
@@ -109,11 +110,15 @@ impl Pair {
 struct Master {
     status: Status,
     term: Arc<Terminal>,
+    _paid: Charge,
 }
+
+/// What a pair costs with the lines that wait in both directions.
+const COST: usize = size_of::<Terminal>() + 8192;
 
 /// Opens /dev/ptmx: a new pair.
 pub(super) fn open_master(flags: u32) -> Res<Arc<dyn File>> {
-    let cred = current().cred();
+    let (cred, status, paid) = (current().cred(), Status::new(flags)?, Charge::small(COST)?);
     let make = |number| {
         let pair = Pair {
             number,
@@ -137,7 +142,7 @@ pub(super) fn open_master(flags: u32) -> Res<Arc<dyn File>> {
             vacant
         });
         if mine {
-            return Ok(Arc::new(Master { status: Status::new(flags), term }));
+            return Ok(Arc::new(Master { status, term, _paid: paid }));
         }
     }
 }

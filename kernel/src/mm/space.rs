@@ -14,7 +14,7 @@
 use crate::arch;
 use crate::errno::{Errno, Res};
 use crate::mm::frame::{self, FAMILIES, Frame, Home};
-use crate::mm::memcg::{self, Kind};
+use crate::mm::memcg::{self, Charge, Kind};
 use crate::mm::paging::{self, PageTable, Pte};
 use crate::mm::reserve::{self, relieve, user_frame};
 use crate::mm::swap::{self, AROUND, Whereabouts, Wanted, Writer};
@@ -268,6 +268,8 @@ struct Inner {
     swapped: u64,
     /// New mappings are locked into memory (MCL_FUTURE).
     lock_new: bool,
+    /// For the space itself. Pages, page tables and the list of mappings are paid for one by one.
+    _paid: Charge,
 }
 
 /// What has become of a page that was to be swapped out.
@@ -623,6 +625,15 @@ impl Space {
         let flags = MapFlags::FIXED | MapFlags::GROWSDOWN;
         self.map(top - STACK_START_SIZE, STACK_START_SIZE, Prot::RW, flags, Backing::Anon)?;
         Ok(top)
+    }
+
+    /// Before a system call that may add mappings. The list of them grows with the space locked, where nothing can
+    /// be swapped out to make way for it. May sleep.
+    pub fn make_way(&self) {
+        let more = self.m.with(|m| m.map.lacks());
+        if more > 0 {
+            let _ = memcg::make_way(more, true);
+        }
     }
 
     pub fn map(&self, hint: u64, len: u64, prot: Prot, flags: MapFlags, back: Backing) -> Res<u64> {
@@ -1182,6 +1193,7 @@ impl Inner {
             rss: 0,
             swapped: 0,
             lock_new: false,
+            _paid: Charge::now(size_of::<Space>(), Kind::Slab)?,
         })
     }
 

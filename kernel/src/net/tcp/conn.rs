@@ -31,6 +31,7 @@ use crate::mm::{PAGE, frame};
 use crate::net::iface::Path;
 use crate::net::ip::{self, Trouble, count};
 use crate::net::packet::{HANDY, be32, checksum_with, put16, put32};
+use crate::mm::memcg::Payer;
 use crate::net::queue::{self, Claim};
 use crate::net::{End, NetNs, Packet, hash};
 use crate::vfs::abi::{NEWS_IN, NEWS_OUT};
@@ -203,6 +204,7 @@ pub struct Tcb {
     pub path: Option<Path>,
     pub state: State,
     pub config: Config,
+    payer: Payer,
     engine: Option<Box<Engine>>,
     /// The size of the buffers, and how many bits smoltcp shifts the window by.
     pub room: (usize, usize),
@@ -384,7 +386,7 @@ pub fn words(local: End, remote: End) -> [u64; 2] {
 }
 
 impl Tcb {
-    pub fn new(ns: Arc<NetNs>, v6: bool, config: Config, now: u64) -> Tcb {
+    pub fn new(ns: Arc<NetNs>, v6: bool, config: Config, payer: Payer, now: u64) -> Tcb {
         let nowhere = crate::net::addr::nowhere(v6);
         Tcb {
             ns,
@@ -393,6 +395,7 @@ impl Tcb {
             path: None,
             state: State::Closed,
             config,
+            payer,
             engine: None,
             room: (0, 0),
             shift: 0,
@@ -500,7 +503,7 @@ impl Tcb {
     fn equip(&mut self, now: u64) -> Res<()> {
         let (rx, tx) = self.config.buffers().ok_or(Errno::ENOBUFS)?;
         let pages = rx.div_ceil(PAGE) + tx.div_ceil(PAGE) + 1;
-        let memory = queue::TCP.claim(pages).ok_or(Errno::ENOBUFS)?;
+        let memory = queue::TCP.claim(pages, &self.payer).ok_or(Errno::ENOBUFS)?;
         let (a, b) = (buffer(rx).ok_or(Errno::ENOBUFS)?, buffer(tx).ok_or(Errno::ENOBUFS)?);
         let mut s = smol::Socket::new(a, b);
         s.set_congestion_control(CongestionControl::Reno);

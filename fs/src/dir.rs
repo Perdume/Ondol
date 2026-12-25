@@ -4,6 +4,7 @@
 use crate::cache::{Core, Kind, Step, Stop};
 use crate::file::Cut;
 use crate::fs::Fs;
+use crate::hints::Hints;
 use crate::layout::*;
 use crate::types::*;
 use alloc::vec::Vec;
@@ -24,7 +25,8 @@ struct Found {
 /// Where a new name goes: a free slot, or a new block at the end.
 #[derive(Clone, Copy)]
 enum Room {
-    Slot(u32, usize),
+    /// Which block of the directory it is in, where that is, and the slot.
+    Slot(u64, u32, usize),
     Grow,
 }
 
@@ -63,16 +65,40 @@ impl<P: Page> Core<P> {
 
     /// Looks for a name, noting on the way where a new one could go.
     fn search(&mut self, ino: Ino, n: &Inode, name: &[u8]) -> Step<(Option<Found>, Room)> {
+        let mut maybe = Vec::new();
+        if let Some(free) = self.hints.look(ino, n.span(), name, &mut maybe) {
+            for at in maybe {
+                let (idx, i) = ((at / SLOTS) as u64, at % SLOTS);
+                let (block, p) = self.dir_page(ino, n, idx)?;
+                if let Some((t, kind, have)) = slot(p.bytes(), i)
+                    && have == name
+                {
+                    return Ok((Some(Found { ino: t, kind, idx, block, slot: i }), Room::Grow));
+                }
+            }
+            let Some(at) = free else { return Ok((None, Room::Grow)) };
+            let (idx, i) = ((at / SLOTS) as u64, at % SLOTS);
+            let (block, _) = self.dir_page(ino, n, idx)?;
+            return Ok((None, Room::Slot(idx, block, i)));
+        }
         let mut room = Room::Grow;
+        let mut sheet = if Hints::wants(n.span()) { Hints::sheet(n.span()) } else { None };
         for idx in 0..n.span() {
             let (block, p) = self.dir_page(ino, n, idx)?;
             for i in 0..SLOTS {
-                match slot(p.bytes(), i) {
+                let s = slot(p.bytes(), i);
+                if let Some(sheet) = &mut sheet {
+                    Hints::note(sheet, s.map(|s| s.2));
+                }
+                match s {
                     Some((t, kind, have)) if have == name => return Ok((Some(Found { ino: t, kind, idx, block, slot: i }), room)),
-                    None if matches!(room, Room::Grow) => room = Room::Slot(block, i),
+                    None if matches!(room, Room::Grow) => room = Room::Slot(idx, block, i),
                     _ => {}
                 }
             }
+        }
+        if let Some(sheet) = sheet {
+            self.hints.learn(ino, sheet);
         }
         Ok((None, room))
     }
@@ -114,15 +140,16 @@ impl<P: Page> Core<P> {
     /// Adds a name and brings the directory's times up to date.
     fn add_name(&mut self, dir: Ino, room: Room, name: &[u8], ino: Ino, kind: u8, now: i64) -> Step {
         let mut n = self.inode(dir)?;
-        let (b, i) = match room {
-            Room::Slot(b, i) => (b, i),
+        let (idx, b, i) = match room {
+            Room::Slot(idx, b, i) => (idx, b, i),
             Room::Grow => {
                 let idx = n.span();
                 let (b, _) = self.fill_hole(&mut n, idx)?;
                 n.size += PAGE;
-                (b, 0)
+                (idx, b, 0)
             }
         };
+        self.hints.set(dir, idx as usize * SLOTS + i, Some(name));
         self.modify(b, |d| set_slot(dir, d, i, Some((ino, kind, name))))?;
         n.mtime = now;
         n.ctime = now;
@@ -151,12 +178,14 @@ impl<P: Page> Core<P> {
     /// Removes a name, along with the blocks that `plan_trim` has found.
     fn remove_name(&mut self, dir: Ino, f: Found, trim: Option<Cut>, now: i64) -> Step {
         let Some(c) = trim else {
+            self.hints.set(dir, f.idx as usize * SLOTS + f.slot, None);
             self.modify(f.block, |d| set_slot(dir, d, f.slot, None))?;
             return self.touch(dir, now);
         };
         let mut n = self.inode(dir)?;
         self.apply_cut(&mut n, &c)?;
         n.size = c.keep * PAGE;
+        self.hints.cut(dir, c.keep);
         n.mtime = now;
         n.ctime = now;
         self.put_inode(dir, &n)
@@ -351,6 +380,7 @@ impl<P: Page> Core<P> {
         if n.blocks != 0 {
             return Err(Errno::EIO.into());
         }
+        self.hints.forget(d.ino);
         self.put_inode(d.ino, &Inode { generation: n.generation, ..Inode::FREE })?;
         self.give_inode(d.ino);
         Ok(())
@@ -501,7 +531,7 @@ impl<P: Page> Core<P> {
         let trim = match room {
             _ if swap => None,
             Some((_, Room::Grow)) if old_dir == new_dir => None,
-            Some((_, Room::Slot(b, _))) => self.plan_trim(old_dir, src, Some(b))?,
+            Some((_, Room::Slot(_, b, _))) => self.plan_trim(old_dir, src, Some(b))?,
             _ => self.plan_trim(old_dir, src, None)?,
         };
         let now = (self.now)();

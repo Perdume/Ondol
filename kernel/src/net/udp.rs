@@ -15,6 +15,7 @@ use super::socket::*;
 use super::{End, Ip, NetNs, Packet, current_ns};
 use crate::arch::{now_ns, rand_u64};
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::{Charge, Kind as Pays};
 use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
 use crate::proc;
@@ -53,6 +54,7 @@ struct Got {
     from: End,
     ttl: u8,
     number: u64,
+    _paid: Charge,
 }
 
 struct State {
@@ -98,18 +100,20 @@ impl Table {
     }
 }
 
-pub fn new(kind: Kind, v6: bool) -> Arc<Dgram> {
+pub fn new(kind: Kind, v6: bool) -> Res<Arc<Dgram>> {
     let ns = current_ns();
+    let common = Common::new(size_of::<Dgram>())?;
+    let payer = common.payer.clone();
     let s = Arc::new_cyclic(|me| Dgram {
         ns: ns.clone(),
         kind,
         v6,
-        common: Common::new(),
+        common,
         s: KCell::new(State {
             local: nowhere(v6),
             peer: None,
             bound: false,
-            rx: Queue::new(&queue::UDP),
+            rx: Queue::new(&queue::UDP, payer),
             got: VecDeque::new(),
             next: 0,
             no_more_in: false,
@@ -123,7 +127,7 @@ pub fn new(kind: Kind, v6: bool) -> Arc<Dgram> {
     if let Kind::Raw(_) = kind {
         ns.udp.with(|t| t.raw.push(s.clone()));
     }
-    s
+    Ok(s)
 }
 
 /// Would a socket at `at` (which takes only IPv6 if `only6`) get packets for `ip`? 1 if it takes
@@ -250,10 +254,11 @@ impl Dgram {
             if s.no_more_in || s.rx.len() + s.got.len() * OVERHEAD + data.len() > limit || s.got.try_reserve(1).is_err() {
                 return false;
             }
+            let Ok(paid) = self.common.payer.charge(size_of::<Got>(), Pays::Sock) else { return false };
             if !s.rx.append_bytes(data) {
                 return false;
             }
-            s.got.push_back(Got { len: data.len(), from, ttl, number: s.next });
+            s.got.push_back(Got { len: data.len(), from, ttl, number: s.next, _paid: paid });
             s.next += 1;
             true
         });

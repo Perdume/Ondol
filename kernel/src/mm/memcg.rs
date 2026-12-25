@@ -10,14 +10,13 @@
 //! Counting takes no lock. A group is there as long as anything counts on it: `own` says how much
 //! that is, and whoever gives back touches it last.
 //!
-//! Files of a mounted cgroup2 filesystem lead to `read` and `write` here, directories to
-//! `create`, `remove` and `attach`.
+//! `vfs::cgroup` shows the groups as directories with files.
 
 use crate::arch;
 use crate::errno::{Errno, Res};
 use crate::mm::frame::Frame;
 use crate::mm::space::Fault;
-use crate::mm::{PAGE, reclaim, reserve, swap};
+use crate::mm::{PAGE, heap, reclaim, reserve, swap};
 use crate::proc::{self, Process};
 use crate::sched;
 use crate::sync::{KCell, Once};
@@ -27,7 +26,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
 use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 
 /// The root included. The number has to fit into 12 bits of a swap slot.
 pub const MAX_GROUPS: usize = 4096;
@@ -49,7 +48,6 @@ pub enum Kind {
     PageTables,
     KernelStack,
     Pipe,
-    #[allow(dead_code, reason = "for the network stack, docs/SWAP.md")]
     Sock,
     Slab,
 }
@@ -70,8 +68,44 @@ enum Event {
 
 const EVENTS: usize = Event::PidsMax as usize + 1;
 
+/// What can be limited.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Controller {
+    Memory,
+    Pids,
+}
+
+impl Controller {
+    pub fn name(self) -> &'static str {
+        match self {
+            Controller::Memory => "memory",
+            Controller::Pids => "pids",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Controller> {
+        [Controller::Memory, Controller::Pids].into_iter().find(|c| c.name() == name)
+    }
+
+    /// Sets of them, by their bits.
+    fn set(bits: u8) -> &'static [Controller] {
+        match bits & 3 {
+            0 => &[],
+            1 => &[Controller::Memory],
+            2 => &[Controller::Pids],
+            _ => &[Controller::Memory, Controller::Pids],
+        }
+    }
+
+    fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
 pub struct Cgroup {
     id: u32,
+    /// Never used again, unlike `id`.
+    serial: u32,
     name: String,
     depth: usize,
     parent: Option<Arc<Cgroup>>,
@@ -95,6 +129,9 @@ pub struct Cgroup {
     procs: AtomicU64,
     /// Not removed.
     online: AtomicBool,
+    /// The controllers that the groups right below this one have: `cgroup.subtree_control`. Changes with
+    /// `GROUPS` locked.
+    down: AtomicU8,
 }
 
 /// All groups by number, removed ones that are still counted on included.
@@ -107,7 +144,7 @@ static PARENT: [AtomicU16; MAX_GROUPS] = [const { AtomicU16::new(0) }; MAX_GROUP
 
 /// Before the first process.
 pub fn init() {
-    let root = Arc::new(Cgroup::new(0, String::new(), None));
+    let root = Arc::new(Cgroup::new(0, 0, String::new(), None));
     ROOT.set(root.clone());
     GROUPS.with(|g| g.push(Some(root)));
 }
@@ -128,11 +165,12 @@ pub fn is_within(mut id: u32, top: u32) -> bool {
 }
 
 impl Cgroup {
-    fn new(id: u32, name: String, parent: Option<Arc<Cgroup>>) -> Cgroup {
+    fn new(id: u32, serial: u32, name: String, parent: Option<Arc<Cgroup>>) -> Cgroup {
         let none = || AtomicU64::new(0);
         let unlimited = || AtomicU64::new(MAX);
         Cgroup {
             id,
+            serial,
             name,
             depth: parent.as_ref().map_or(0, |p| p.depth + 1),
             parent,
@@ -149,11 +187,39 @@ impl Cgroup {
             own: none(),
             procs: none(),
             online: AtomicBool::new(true),
+            down: AtomicU8::new(0),
         }
     }
 
     pub fn is_root(&self) -> bool {
         self.id == 0
+    }
+
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn serial(&self) -> u32 {
+        self.serial
+    }
+
+    /// The group that this one is in. None for the root.
+    pub fn above(&self) -> Option<&Arc<Cgroup>> {
+        self.parent.as_ref()
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Those that this group has.
+    pub fn controllers(&self) -> &'static [Controller] {
+        self.parent.as_ref().map_or(Controller::set(3), |p| p.handed_down())
+    }
+
+    /// Those that the groups right below it have.
+    pub fn handed_down(&self) -> &'static [Controller] {
+        Controller::set(self.down.load(Relaxed))
     }
 
     /// This group and those above it, without the root.
@@ -320,15 +386,36 @@ impl Charge {
     /// sleep, so whoever can calls `make_way` first.
     pub fn now(bytes: usize, kind: Kind) -> Res<Charge> {
         match mine() {
-            None => Ok(Charge::NONE),
+            None => Ok(Charge { tag: 0, bytes: bytes as u64 }),
             Some(g) => g.try_charge(bytes as u64, kind).map_err(|_| Errno::ENOMEM),
         }
+    }
+
+    /// Sees to it that this pays for at least `bytes`: for a table that grows, like which it goes up in powers
+    /// of two. The whole is then on the running process's group. Does not sleep.
+    pub fn cover(&mut self, bytes: usize) -> Res<()> {
+        if self.lacks(bytes) > 0 {
+            *self = Charge::now(bytes.next_power_of_two(), Kind::Slab)?;
+        }
+        Ok(())
+    }
+
+    /// How much `cover` would ask for.
+    pub fn lacks(&self, bytes: usize) -> usize {
+        if self.bytes < bytes as u64 { bytes.next_power_of_two() } else { 0 }
+    }
+
+    /// Takes a part off, which then stands for itself.
+    pub fn split(&mut self, bytes: usize) -> Charge {
+        assert!(self.bytes >= bytes as u64);
+        self.bytes -= bytes as u64;
+        Charge { tag: self.tag, bytes: bytes as u64 }
     }
 
     /// The same for small things of the kernel that somebody opens or makes. Swaps something out if
     /// that helps, which may sleep, but may be done with a lock of the file system held.
     pub fn small(bytes: usize) -> Res<Charge> {
-        let Some(g) = mine() else { return Ok(Charge::NONE) };
+        let Some(g) = mine() else { return Ok(Charge { tag: 0, bytes: bytes as u64 }) };
         let full = match g.try_charge(bytes as u64, Kind::Slab) {
             Ok(c) => return Ok(c),
             Err(full) => full,
@@ -336,6 +423,12 @@ impl Charge {
         full.note(Event::Max);
         reclaim::swap_out(swap::BATCH, Some(full.id));
         g.try_charge(bytes as u64, Kind::Slab).map_err(|_| Errno::ENOMEM)
+    }
+
+    /// The same for a `T` in an `Arc` or a `Box`, as much as it really takes from the heap, and `besides` for what
+    /// it brings along.
+    pub fn object<T>(besides: usize) -> Res<Charge> {
+        Charge::small(heap::footprint(size_of::<T>() + 2 * size_of::<usize>()) + besides)
     }
 
     /// Lets the frame, which must be of this size and not counted yet, carry it.
@@ -346,10 +439,45 @@ impl Charge {
     }
 }
 
+impl Default for Charge {
+    fn default() -> Charge {
+        Charge::NONE
+    }
+}
+
 impl Drop for Charge {
     fn drop(&mut self) {
         if self.tag != 0 {
             give_back(self.tag, self.bytes);
+        }
+    }
+}
+
+/// Who pays for something that comes to be later, when anybody may be running or nobody at all: what
+/// arrives for a socket.
+#[derive(Clone)]
+pub enum Payer {
+    /// Whoever is running then.
+    Running,
+    /// This group. None is the root.
+    Group(Option<Arc<Cgroup>>),
+}
+
+impl Payer {
+    /// The group of the running process.
+    pub fn mine() -> Payer {
+        Payer::Group(mine())
+    }
+
+    /// Does not sleep and takes no lock.
+    pub fn charge(&self, bytes: usize, kind: Kind) -> Res<Charge> {
+        match self {
+            Payer::Running => Charge::now(bytes, kind),
+            Payer::Group(None) => Ok(Charge::NONE),
+            Payer::Group(Some(g)) => g.try_charge(bytes as u64, kind).map_err(|full| {
+                full.note(Event::Max);
+                Errno::ENOMEM
+            }),
         }
     }
 }
@@ -579,9 +707,10 @@ pub fn root() -> Arc<Cgroup> {
     (*ROOT).clone()
 }
 
-#[allow(dead_code, reason = "the cgroup2 filesystem calls all of this, docs/SWAP.md")]
 mod tree {
     use super::*;
+
+    static LAST: AtomicU32 = AtomicU32::new(0);
 
     /// Makes a group below `parent`: mkdir. EEXIST if there is one with this name, ENODEV if the
     /// parent has been removed, EAGAIN if there are too many groups or too many levels.
@@ -612,7 +741,10 @@ mod tree {
                     all.len() - 1
                 }
             };
-            let g = Arc::new(Cgroup::new(id as u32, own_name, Some(parent.clone())));
+            let Ok(last) = LAST.try_update(Relaxed, Relaxed, |n| n.checked_add(1)) else {
+                return Err(Errno::EAGAIN);
+            };
+            let g = Arc::new(Cgroup::new(id as u32, last + 1, own_name, Some(parent.clone())));
             PARENT[id].store(parent.id as u16, Relaxed);
             AT[id].store(Arc::as_ptr(&g).cast_mut(), Release);
             all[id] = Some(g.clone());
@@ -662,22 +794,75 @@ mod tree {
         gone
     }
 
+    /// The group with this serial number, unless it has been removed.
+    pub fn with_serial(serial: u32) -> Option<Arc<Cgroup>> {
+        GROUPS.with(|all| all.iter().flatten().find(|g| g.serial == serial && g.online.load(Relaxed)).cloned())
+    }
+
+    /// How many groups there are anywhere below this one, and how many that were removed but are still
+    /// counted on.
+    pub fn descendants(g: &Cgroup) -> (usize, usize) {
+        GROUPS.with(|all| {
+            let below = || all.iter().flatten().filter(|c| c.id != g.id && is_within(c.id, g.id));
+            let alive = below().filter(|c| c.online.load(Relaxed)).count();
+            (alive, below().count() - alive)
+        })
+    }
+
+    /// Changes which controllers the groups below have. ENOENT for one that this group does not have
+    /// itself, EBUSY to take one away that is handed down further, or to hand down memory while there
+    /// are processes in this very group: those would compete with the groups below.
+    pub fn hand_down(g: &Arc<Cgroup>, change: &[(Controller, bool)]) -> Res<()> {
+        GROUPS.with(|all| {
+            let old = g.down.load(Relaxed);
+            let new = change.iter().fold(old, |set, (c, on)| if *on { set | c.bit() } else { set & !c.bit() });
+            let mine = g.controllers();
+            if change.iter().any(|(c, on)| *on && !mine.contains(c)) {
+                return Err(Errno::ENOENT);
+            }
+            if !g.online.load(Relaxed) {
+                return Err(Errno::ENODEV);
+            }
+            let gone = old & !new;
+            if children_of(all, g).any(|c| c.down.load(Relaxed) & gone != 0) {
+                return Err(Errno::EBUSY);
+            }
+            if new & !old & Controller::Memory.bit() != 0 && !g.is_root() && g.procs.load(Relaxed) > 0 {
+                return Err(Errno::EBUSY);
+            }
+            g.down.store(new, Relaxed);
+            // Nobody could see or change these limits any more.
+            for c in children_of(all, g) {
+                if gone & Controller::Memory.bit() != 0 {
+                    [&c.max, &c.high, &c.swap_max].iter().for_each(|m| m.store(MAX, Relaxed));
+                }
+                if gone & Controller::Pids.bit() != 0 {
+                    c.pids_max.store(MAX, Relaxed);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// The groups right below this one: readdir.
     pub fn children(g: &Cgroup) -> Vec<Arc<Cgroup>> {
         GROUPS.with(|all| children_of(all, g).cloned().collect())
     }
 
     /// Moves a process with all its threads: a write to `cgroup.procs`. What it has already stays
-    /// with the old group. As on Linux, `pids.max` does not keep it out. ESRCH if it has died.
+    /// with the old group. As on Linux, `pids.max` does not keep it out. ESRCH if it has died, EBUSY
+    /// if the group hands down memory (see `hand_down`).
     pub fn attach(to: &Arc<Cgroup>, p: &Process) -> Res<()> {
-        let entered = GROUPS.with(|_| {
-            let online = to.online.load(Relaxed);
-            to.procs.fetch_add(online as u64, Relaxed);
-            online
-        });
-        if !entered {
-            return Err(Errno::ENODEV);
-        }
+        GROUPS.with(|_| {
+            if !to.online.load(Relaxed) {
+                return Err(Errno::ENODEV);
+            }
+            if !to.is_root() && to.handed_down().contains(&Controller::Memory) {
+                return Err(Errno::EBUSY);
+            }
+            to.procs.fetch_add(1, Relaxed);
+            Ok(())
+        })?;
         let old = p.member.of.with(|m| {
             if !m.lives {
                 return None;
@@ -708,14 +893,12 @@ mod tree {
     }
 }
 
-#[allow(unused_imports, reason = "as above")]
-pub use tree::{attach, children, create, path, procs, remove};
+pub use tree::{attach, children, create, descendants, hand_down, path, procs, remove, with_serial};
 
 // --- files --------------------------------------------------------------------------------------
 
 /// The files of the memory and pids controllers.
-#[allow(dead_code, reason = "opened through the cgroup2 filesystem, docs/SWAP.md")]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum File {
     MemoryCurrent,
     MemoryPeak,
@@ -731,8 +914,16 @@ pub enum File {
     PidsEvents,
 }
 
+impl File {
+    pub fn controller(self) -> Controller {
+        match self {
+            File::PidsCurrent | File::PidsMax | File::PidsEvents => Controller::Pids,
+            _ => Controller::Memory,
+        }
+    }
+}
+
 /// Their names, and whether they can be written. The root has only `memory.stat`.
-#[allow(dead_code, reason = "as above")]
 pub const FILES: [(&str, File, bool); 12] = [
     ("memory.current", File::MemoryCurrent, false),
     ("memory.peak", File::MemoryPeak, false),
@@ -749,7 +940,6 @@ pub const FILES: [(&str, File, bool); 12] = [
 ];
 
 /// What a file says.
-#[allow(dead_code, reason = "as above")]
 pub fn read(g: &Cgroup, file: File) -> String {
     let number = |a: &AtomicU64| format!("{}\n", a.load(Relaxed));
     let limit = |a: &AtomicU64| match a.load(Relaxed) {
@@ -792,7 +982,6 @@ fn stat(g: &Cgroup) -> String {
 /// Writes to a file. EINVAL if it is none that can be written or the text makes no sense. A lower
 /// `memory.max` is enforced before this returns, by swapping out and then by killing, so it may
 /// sleep for long.
-#[allow(dead_code, reason = "as above")]
 pub fn write(g: &Cgroup, file: File, text: &str) -> Res<()> {
     if g.is_root() {
         return Err(Errno::EINVAL);
@@ -820,12 +1009,14 @@ pub fn write(g: &Cgroup, file: File, text: &str) -> Res<()> {
     Ok(())
 }
 
-/// "max" or a number of bytes, maybe with K, M, G or T behind it. Only whole pages count.
+/// "max" or a number of bytes, maybe with K, M, G or T behind it. Only whole pages count. As on Linux
+/// it can be in hexadecimal, and no text at all is 0.
 fn bytes(text: &str) -> Res<u64> {
     if text == "max" {
         return Ok(MAX);
     }
-    let digits = text.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let (radix, text) = text.strip_prefix("0x").map_or((10, text), |rest| (16, rest));
+    let digits = text.trim_end_matches(|c: char| !c.is_digit(radix));
     let shift = match &text[digits.len()..] {
         "" => 0,
         "K" | "k" => 10,
@@ -834,6 +1025,6 @@ fn bytes(text: &str) -> Res<u64> {
         "T" | "t" => 40,
         _ => return Err(Errno::EINVAL),
     };
-    let n: u64 = digits.parse().map_err(|_| Errno::EINVAL)?;
+    let n = if digits.is_empty() { 0 } else { u64::from_str_radix(digits, radix).map_err(|_| Errno::EINVAL)? };
     Ok(n.saturating_mul(1 << shift) & !(PAGE as u64 - 1))
 }

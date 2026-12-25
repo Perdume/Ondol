@@ -8,13 +8,13 @@ use super::path::Target;
 use super::place::Place;
 use super::tree::{self, What};
 use super::nsfile::{NsFile, Space};
-use super::{File, MountNs, Stat, Handle, cached_pages, mount, volumes};
+use super::{File, MountNs, Stat, Handle, cached_pages, cgroup, mount, volumes};
 use crate::arch::{self, percpu};
 use crate::cmdline;
 use crate::drivers::{MAJOR, Partition, all_disks};
 use crate::errno::{Errno, Res};
 use crate::mm::space::{MapInfo, MapKind};
-use crate::mm::{frame, reclaim, reserve, swap};
+use crate::mm::{frame, memcg, reclaim, reserve, swap};
 use crate::net::{self, NetFile};
 use crate::proc::ns::of_view;
 use crate::proc::{self, Process};
@@ -123,6 +123,9 @@ pub enum PNode {
     Net,
     NetDir(u32),
     NetFile(u32, NetFile),
+    /// A group of processes and a file about it, in a cgroup2 file system
+    Group(u32),
+    GroupFile(u32, cgroup::File),
     /// /dev/pts and a terminal in it
     Pts,
     Pty(u32),
@@ -194,10 +197,11 @@ pub struct Kind {
     pub root: fn() -> PNode,
 }
 
-static KINDS: [Kind; 3] = [
+static KINDS: [Kind; 4] = [
     Kind { name: "proc", dev: DEV_PROC, magic: 0x9fa0, root: || PNode::Root },
     Kind { name: "sysfs", dev: DEV_SYS, magic: 0x6265_6572, root: || PNode::Tree(tree::entry("sys").unwrap_or(0)) },
     Kind { name: "devpts", dev: DEV_PTS, magic: 0x1cd1, root: || PNode::Pts },
+    Kind { name: "cgroup2", dev: DEV_CGROUP, magic: 0x6367_7270, root: || PNode::Group(0) },
 ];
 
 /// The file system with this name.
@@ -210,6 +214,7 @@ impl PNode {
     pub fn fs(self) -> &'static Kind {
         match self {
             PNode::Pts | PNode::Pty(_) => &KINDS[2],
+            PNode::Group(_) | PNode::GroupFile(..) => &KINDS[3],
             PNode::Tree(e) if tree::is_in_sys(e) => &KINDS[1],
             _ => &KINDS[0],
         }
@@ -236,7 +241,9 @@ impl PNode {
                 What::Knob(..) | What::Report(..) => S_IFREG | 0o644,
                 What::Secret(_) => S_IFREG | 0o400,
             },
-            PNode::Pts => S_IFDIR | 0o755,
+            PNode::Group(0) => S_IFDIR | 0o555,
+            PNode::Pts | PNode::Group(_) => S_IFDIR | 0o755,
+            PNode::GroupFile(_, f) => cgroup::mode(f),
             PNode::Pty(_) => S_IFCHR | 0o620,
             PNode::File(_, Pf::OomScoreAdj | Pf::Comm) => S_IFREG | 0o644,
             PNode::Root | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) | PNode::NetDir(_) => S_IFDIR | 0o555,
@@ -271,6 +278,8 @@ impl PNode {
             PNode::Pts => 4,
             PNode::Net => 5,
             PNode::Pty(n) => 0x1000 + n as u64,
+            PNode::Group(g) => (g as u64) << 8 | 1,
+            PNode::GroupFile(g, f) => (g as u64) << 8 | 1 + cgroup::number(f),
             PNode::Tree(e) => 0x200 + e as u64,
             PNode::Top(t) => 0x100 + t as u64,
             PNode::Pid(p) => of(p, 1),
@@ -306,6 +315,8 @@ impl PNode {
             PNode::Root => 4 + seen_in(view)?.len() as u32,
             PNode::Pid(_) => 6,
             PNode::Tasks(_) => 3,
+            // Somebody may still be in a directory that has been removed.
+            PNode::Group(g) => memcg::with_serial(g).map_or(0, |g| 2 + memcg::children(&g).len() as u32),
             PNode::Tree(e) if mode & S_IFMT == S_IFDIR => 2 + tree::list(e).filter(|&e| matches!(tree::what(e), What::Dir)).count() as u32,
             _ if mode & S_IFMT == S_IFDIR => 2,
             _ => 1,
@@ -330,6 +341,13 @@ impl PNode {
             },
             PNode::Tree(e) => tree::list(e).find(|&e| tree::name(e).as_bytes() == name).map(PNode::Tree),
             PNode::Pts => number(name).filter(|&n| pty::number(n).is_some()).map(PNode::Pty),
+            PNode::Group(g) => {
+                let here = cgroup::group(g).ok()?;
+                match cgroup::files(&here).find(|&f| cgroup::name(f).as_bytes() == name) {
+                    Some(f) => Some(PNode::GroupFile(g, f)),
+                    None => cgroup::child(&here, name).map(|c| PNode::Group(c.serial())),
+                }
+            }
             PNode::Pid(pid) => {
                 proc::find(pid)?;
                 match name {
@@ -362,6 +380,8 @@ impl PNode {
         match self {
             PNode::Tree(e) => tree::parent(e).map_or(PNode::Root, PNode::Tree),
             PNode::Pts | PNode::Pty(_) => PNode::Pts,
+            PNode::Group(g) => PNode::Group(memcg::with_serial(g).and_then(|g| g.above().map(|a| a.serial())).unwrap_or(0)),
+            PNode::GroupFile(g, _) => PNode::Group(g),
             PNode::File(p, _) | PNode::Link(p, _) | PNode::Fds(p) | PNode::Tasks(p) | PNode::NetDir(p) | PNode::Spaces(p) => PNode::Pid(p),
             PNode::NetFile(p, _) => PNode::NetDir(p),
             PNode::Space(p, _) => PNode::Spaces(p),
@@ -381,6 +401,8 @@ impl PNode {
             PNode::Tree(e) => tree::name(e).into(),
             PNode::Pid(n) | PNode::Task(_, n) => shown(view, n).to_string(),
             PNode::Pty(n) => n.to_string(),
+            PNode::Group(g) => cgroup::group(g).map_or(String::new(), |g| g.name().into()),
+            PNode::GroupFile(_, f) => cgroup::name(f).into(),
             PNode::File(_, f) | PNode::TaskFile(_, _, f) => name_of(PID, &f).into(),
             PNode::Link(_, l) => name_of(LINKS, &l).into(),
             PNode::Fds(_) => "fd".into(),
@@ -419,6 +441,11 @@ impl PNode {
                 find(p)?;
                 nodes.extend(NetFile::ALL.iter().map(|f| PNode::NetFile(p, f.1)));
             }
+            PNode::Group(g) => {
+                if let Some(here) = memcg::with_serial(g) {
+                    nodes.extend(cgroup::files(&here).map(|f| PNode::GroupFile(g, f)));
+                }
+            }
             PNode::Task(p, t) => nodes.extend(PID.iter().map(|f| PNode::TaskFile(p, t, f.1))),
             PNode::Fds(_) | PNode::Tasks(_) | PNode::Pts => {}
             _ => return Err(Errno::ENOTDIR),
@@ -432,6 +459,12 @@ impl PNode {
                 let mut tids: Vec<_> = find(p)?.threads().into_iter().map(|t| (shown(view, t) as u64, PNode::Task(p, t))).collect();
                 tids.sort_unstable();
                 tids
+            }
+            PNode::Group(g) => {
+                let below = memcg::with_serial(g).map_or(Vec::new(), |g| memcg::children(&g));
+                let mut below: Vec<_> = below.iter().map(|c| (c.serial() as u64, PNode::Group(c.serial()))).collect();
+                below.sort_unstable();
+                below
             }
             PNode::Pts => pty::list().into_iter().map(|n| (n as u64, PNode::Pty(n))).collect(),
             PNode::Fds(p) => {
@@ -481,6 +514,7 @@ impl PNode {
         let s = match self {
             PNode::Top(t) => top(t, view),
             PNode::Tree(e) => tree::read(e)?,
+            PNode::GroupFile(g, f) => cgroup::read(g, f)?,
             PNode::File(p, Pf::Cmdline) | PNode::TaskFile(p, _, Pf::Cmdline) => return Ok(find(p)?.cmdline()),
             PNode::File(p, Pf::Environ) | PNode::TaskFile(p, _, Pf::Environ) => {
                 allowed(p)?;
@@ -504,6 +538,7 @@ impl PNode {
     pub fn write(self, text: &str) -> Res<()> {
         match self {
             PNode::Tree(e) => tree::write(e, text),
+            PNode::GroupFile(g, f) => cgroup::write(g, f, text),
             PNode::File(p, Pf::Comm) => {
                 let p = find(p)?;
                 p.set_comm(text.trim_end_matches('\n').as_bytes());
@@ -542,13 +577,13 @@ fn space(pid: u32, kind: NsKind) -> Res<Arc<NsFile>> {
         return Err(Errno::ENOENT);
     }
     let own = p.spaces();
-    Ok(NsFile::new(match kind {
+    NsFile::new(match kind {
         NsKind::Mnt => Space::Mnt(p.fs.with(|f| f.clone()).with(|c| c.ns.clone())),
         NsKind::Net => Space::Net(own.net),
         NsKind::Pid => Space::Pid(p.id.ns.clone()),
         NsKind::PidForChildren => Space::Pid(own.pid_for_children),
         NsKind::Uts => Space::Uts(own.uts),
-    }))
+    })
 }
 
 fn open_file(pid: u32, fd: i32) -> Res<Arc<dyn super::File>> {
@@ -689,7 +724,7 @@ fn top(t: Top, view: u32) -> String {
             };
             volumes().map(line).collect()
         }
-        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\nnodev\ttmpfs\nnodev\toverlay\n\tondolfs\n".into(),
+        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\nnodev\ttmpfs\nnodev\toverlay\nnodev\tcgroup2\n\tondolfs\n".into(),
         Top::Loadavg => {
             let l = sched::load();
             let part = |x: u64| format!("{}.{:02}", x >> 16, ((x & 0xffff) * 100) >> 16);
@@ -796,7 +831,7 @@ fn of_process(p: &Process, view: u32, tid: u32, f: Pf) -> Res<String> {
         // Not text: `PNode::text` hands them out as they are, and memory is a `MemFile`.
         Pf::Auxv | Pf::Cmdline | Pf::Environ | Pf::Mem => {}
         Pf::Comm => s = format!("{comm}\n"),
-        Pf::Cgroup => s = "0::/\n".into(),
+        Pf::Cgroup => s = format!("0::{}\n", memcg::path(&p.member.group())),
         Pf::Mountinfo => s = mounted(p, mount::mountinfo),
         Pf::Mounts => s = mounted(p, mount::mounts),
         Pf::OomScoreAdj => s = format!("{}\n", p.oom_adj.load(Relaxed)),

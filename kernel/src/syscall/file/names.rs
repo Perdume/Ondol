@@ -290,10 +290,10 @@ pub fn link(old_fd: i32, old: u64, new_fd: i32, new: u64, flags: u32) -> Res {
     change(|g| {
         let found = walk(g, &base, &new, Want::Parent)?;
         let (dir, name) = vacant(&base.cred, found, false)?;
-        if !Arc::ptr_eq(dir.mount, &file.mount) || matches!(file.node, Node::Proc(..)) {
+        if !Arc::ptr_eq(dir.mount, &file.mount) {
             return Err(Errno::EXDEV);
         }
-        if file.is_dir() {
+        if file.is_dir() || matches!(file.node, Node::Proc(..)) {
             return Err(Errno::EPERM);
         }
         if file.stat()?.nlink == 0 {

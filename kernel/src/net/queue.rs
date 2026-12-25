@@ -4,6 +4,7 @@
 use alloc::collections::VecDeque;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::mm::memcg::{Charge, Kind, Payer};
 use crate::mm::pieces::Pieces;
 use crate::mm::{Frame, PAGE, frame, reserve};
 
@@ -24,16 +25,18 @@ impl Account {
 pub struct Claim {
     of: &'static Account,
     pages: usize,
+    _paid: Charge,
 }
 
 impl Account {
     /// Counts `pages` as long as the claim lives. None if that is too much, or the machine has not enough.
-    pub fn claim(&'static self, pages: usize) -> Option<Claim> {
+    pub fn claim(&'static self, pages: usize, payer: &Payer) -> Option<Claim> {
         if self.pages() + pages > most_pages() || !reserve::has_room(pages) {
             return None;
         }
+        let paid = payer.charge(pages * PAGE, Kind::Sock).ok()?;
         self.0.fetch_add(pages, Ordering::Relaxed);
-        Some(Claim { of: self, pages })
+        Some(Claim { of: self, pages, _paid: paid })
     }
 }
 
@@ -55,11 +58,13 @@ struct Page {
 
 impl Page {
     /// Leaves the kernel what it needs for itself, as pipes do.
-    fn new(of: &'static Account) -> Option<Page> {
+    fn new(of: &'static Account, payer: &Payer) -> Option<Page> {
         if of.pages() >= most_pages() || !reserve::has_room(0) {
             return None;
         }
+        let paid = payer.charge(PAGE, Kind::Sock).ok()?;
         let frame = Frame::alloc()?;
+        paid.pin_to(&frame);
         of.0.fetch_add(1, Ordering::Relaxed);
         Some(Page { frame, of })
     }
@@ -73,6 +78,7 @@ impl Drop for Page {
 
 pub struct Queue {
     of: &'static Account,
+    payer: Payer,
     pages: VecDeque<Page>,
     /// Where in the first page the front is.
     start: usize,
@@ -80,8 +86,8 @@ pub struct Queue {
 }
 
 impl Queue {
-    pub const fn new(of: &'static Account) -> Queue {
-        Queue { of, pages: VecDeque::new(), start: 0, len: 0 }
+    pub const fn new(of: &'static Account, payer: Payer) -> Queue {
+        Queue { of, payer, pages: VecDeque::new(), start: 0, len: 0 }
     }
 
     pub fn len(&self) -> usize {
@@ -95,7 +101,7 @@ impl Queue {
             if self.pages.try_reserve(1).is_err() {
                 return false;
             }
-            let Some(p) = Page::new(self.of) else { return false };
+            let Some(p) = Page::new(self.of, &self.payer) else { return false };
             self.pages.push_back(p);
         }
         true

@@ -63,6 +63,9 @@ pub struct Entry {
     _charge: Charge,
 }
 
+/// The lines of an entry in the two maps of the table, whose nodes are half full.
+const LINES: usize = 2 * (size_of::<(u64, Weak<Entry>)>() + size_of::<(Key, Weak<Entry>)>());
+
 struct Table {
     by_id: BTreeMap<u64, Weak<Entry>>,
     by_key: BTreeMap<Key, Weak<Entry>>,
@@ -405,7 +408,7 @@ impl OverFs {
 
     /// Adds an entry, unless somebody else has been faster.
     fn enter(self: &Arc<Self>, kind: u32, rdev: u32, ino: u64, lower: Vec<Arc<Inode>>, state: State) -> Res<Arc<Entry>> {
-        let _charge = Charge::small(size_of::<Entry>())?;
+        let _charge = Charge::object::<Entry>(LINES)?;
         let key = state.key.clone();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (state, inode) = (KCell::new(state), KCell::new(Weak::new()));

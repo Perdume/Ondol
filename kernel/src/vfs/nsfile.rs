@@ -41,8 +41,8 @@ pub struct NsFile {
 }
 
 impl NsFile {
-    pub fn new(space: Space) -> Arc<NsFile> {
-        Arc::new(NsFile { st: Status::new(O_RDONLY), space })
+    pub fn new(space: Space) -> Res<Arc<NsFile>> {
+        Ok(Arc::new(NsFile { st: Status::new(O_RDONLY)?, space }))
     }
 }
 
@@ -62,7 +62,7 @@ impl File for NsFile {
         if flags & O_ACCMODE != O_RDONLY {
             return Err(Errno::EPERM);
         }
-        Ok(Arc::new(NsFile { st: Status::new(flags), space: self.space.clone() }))
+        Ok(Arc::new(NsFile { st: Status::new(flags)?, space: self.space.clone() }))
     }
     fn label(&self) -> String {
         let (name, number, _) = self.space.describe();

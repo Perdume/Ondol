@@ -147,11 +147,16 @@ pub struct SockFile {
 }
 
 impl SockFile {
-    pub fn new(socket: Arc<dyn Socket>, flags: u32) -> Arc<SockFile> {
+    /// `st` is from `status`, so that no connection is lost because there is no memory for it.
+    pub fn new(socket: Arc<dyn Socket>, st: Status) -> Arc<SockFile> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let ino = NEXT.fetch_add(1, Ordering::Relaxed);
         socket.common().ino.store(ino, Ordering::Relaxed);
-        Arc::new(SockFile { st: Status::new(O_RDWR | flags & O_NONBLOCK), socket, ino })
+        Arc::new(SockFile { st, socket, ino })
+    }
+
+    pub fn status(flags: u32) -> Res<Status> {
+        Status::new(O_RDWR | flags & O_NONBLOCK)
     }
 
     pub fn wait_to_send(&self, flags: u32) -> Wait {
@@ -263,8 +268,8 @@ pub fn socket(family: u32, kind: u32, protocol: u32) -> Res<Arc<dyn Socket>> {
         return match (kind, protocol) {
             (_, 2..) => Err(Errno::EPROTONOSUPPORT),
             // Raw means datagrams here, as BSD had it.
-            (SOCK_RAW, _) => Ok(unix::new(SOCK_DGRAM)),
-            (SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET, _) => Ok(unix::new(kind)),
+            (SOCK_RAW, _) => Ok(unix::new(SOCK_DGRAM)?),
+            (SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET, _) => Ok(unix::new(kind)?),
             _ => Err(Errno::ESOCKTNOSUPPORT),
         };
     }
@@ -274,15 +279,15 @@ pub fn socket(family: u32, kind: u32, protocol: u32) -> Res<Arc<dyn Socket>> {
     const ICMP: u32 = super::ip::ICMP as u32;
     const ICMP6: u32 = super::ip::ICMP6 as u32;
     match (kind, protocol) {
-        (SOCK_STREAM, 0 | 6) => Ok(tcp::new(v6)),
-        (SOCK_DGRAM, 0 | 17) => Ok(udp::new(udp::Kind::Udp, v6)),
-        (SOCK_DGRAM, ICMP) if !v6 => Ok(udp::new(udp::Kind::Ping, v6)),
-        (SOCK_DGRAM, ICMP6) if v6 => Ok(udp::new(udp::Kind::Ping, v6)),
+        (SOCK_STREAM, 0 | 6) => Ok(tcp::new(v6)?),
+        (SOCK_DGRAM, 0 | 17) => Ok(udp::new(udp::Kind::Udp, v6)?),
+        (SOCK_DGRAM, ICMP) if !v6 => Ok(udp::new(udp::Kind::Ping, v6)?),
+        (SOCK_DGRAM, ICMP6) if v6 => Ok(udp::new(udp::Kind::Ping, v6)?),
         (SOCK_RAW, 1..=255) => {
             if proc::current().cred().euid != 0 {
                 return Err(Errno::EPERM);
             }
-            Ok(udp::new(udp::Kind::Raw(protocol as u8), v6))
+            Ok(udp::new(udp::Kind::Raw(protocol as u8), v6)?)
         }
         (SOCK_STREAM | SOCK_DGRAM | SOCK_RAW, _) => Err(Errno::EPROTONOSUPPORT),
         _ => Err(Errno::ESOCKTNOSUPPORT),
@@ -298,8 +303,8 @@ pub fn socketpair(family: u32, kind: u32, protocol: u32) -> Res<(Arc<dyn Socket>
     }
     match (kind, protocol) {
         (_, 2..) => Err(Errno::EPROTONOSUPPORT),
-        (SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET, _) => Ok(unix::pair(kind)),
-        (SOCK_RAW, _) => Ok(unix::pair(SOCK_DGRAM)),
+        (SOCK_STREAM | SOCK_DGRAM | SOCK_SEQPACKET, _) => unix::pair(kind),
+        (SOCK_RAW, _) => unix::pair(SOCK_DGRAM),
         _ => Err(Errno::ESOCKTNOSUPPORT),
     }
 }

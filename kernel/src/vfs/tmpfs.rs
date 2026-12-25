@@ -13,6 +13,8 @@ use super::{Entry, Ino, Stat};
 use crate::arch;
 use crate::errno::{Errno, Res};
 use crate::mm::frame::{self, Frame};
+use crate::mm::heap::footprint;
+use crate::mm::memcg::Charge;
 use crate::mm::reserve;
 use crate::sync::KCell;
 use alloc::boxed::Box;
@@ -41,6 +43,11 @@ pub struct Room {
     pages: AtomicU64,
     most_files: AtomicU64,
     files: AtomicU64,
+}
+
+/// A limit as programs see it: 0 if there is none.
+fn shown(most: &AtomicU64) -> u64 {
+    Some(most.load(Ordering::Relaxed)).filter(|&n| n != u64::MAX).unwrap_or(0)
 }
 
 fn take_one(used: &AtomicU64, most: &AtomicU64) -> Res<()> {
@@ -80,9 +87,9 @@ impl Options {
                 _ => return Err(Errno::EINVAL),
             }
         }
-        // 0 means no limit, which there is not.
-        o.pages = o.pages.filter(|&n| n != 0);
-        o.files = o.files.filter(|&n| n != 0);
+        // 0 means no limit, other than the memory that there is.
+        o.pages = o.pages.map(|n| if n == 0 { u64::MAX } else { n });
+        o.files = o.files.map(|n| if n == 0 { u64::MAX } else { n });
         Ok(o)
     }
 }
@@ -135,8 +142,16 @@ pub fn of(number: u32) -> Res<Arc<TmpFs>> {
 struct Dir {
     parent: Ino,
     names: BTreeMap<Arc<[u8]>, Name>,
-    order: BTreeMap<u64, Arc<[u8]>>,
+    /// Along with each name, what its group pays for it.
+    order: BTreeMap<u64, (Arc<[u8]>, Charge)>,
     next: u64,
+}
+
+/// For a name that somebody is about to add.
+fn pay_for(name: &[u8]) -> Res<Charge> {
+    // It is in two maps, whose nodes are about half full when the names come in order.
+    const ENTRIES: usize = size_of::<(Arc<[u8]>, Name)>() + size_of::<(u64, Arc<[u8]>, Charge)>();
+    Charge::small(ENTRIES * 2 + footprint(2 * size_of::<usize>() + name.len()))
 }
 
 #[derive(Clone, Copy)]
@@ -147,9 +162,9 @@ struct Name {
 }
 
 impl Dir {
-    fn add(&mut self, name: &[u8], ino: Ino, kind: u32) {
+    fn add(&mut self, name: &[u8], ino: Ino, kind: u32, paid: Charge) {
         let name: Arc<[u8]> = name.into();
-        self.order.insert(self.next, name.clone());
+        self.order.insert(self.next, (name.clone(), paid));
         self.names.insert(name, Name { ino, kind, cookie: self.next });
         self.next += 1;
     }
@@ -182,6 +197,9 @@ struct Attr {
     ctime: i64,
 }
 
+/// A file's line in the list of all files, in nodes that are half full.
+const LINE: usize = 2 * size_of::<(Ino, Arc<Inode>)>();
+
 /// What a file of a tmpfs has besides what every inode has.
 pub struct Tmp {
     fs: Weak<TmpFs>,
@@ -191,6 +209,7 @@ pub struct Tmp {
     dir: KCell<Dir>,
     /// Where a symbolic link leads.
     link: Vec<u8>,
+    _paid: Charge,
 }
 
 impl Drop for Tmp {
@@ -237,11 +256,12 @@ impl TmpFs {
 
     pub fn statfs(&self) -> StatFs {
         let r = &self.room;
-        let left = |most: &AtomicU64, used: &AtomicU64| most.load(Ordering::Relaxed).saturating_sub(used.load(Ordering::Relaxed));
+        // No limit is a 0, as on Linux.
+        let left = |most: &AtomicU64, used: &AtomicU64| shown(most).saturating_sub(used.load(Ordering::Relaxed));
         StatFs {
-            blocks: r.most_pages.load(Ordering::Relaxed),
+            blocks: shown(&r.most_pages),
             free_blocks: left(&r.most_pages, &r.pages),
-            inodes: r.most_files.load(Ordering::Relaxed),
+            inodes: shown(&r.most_files),
             free_inodes: left(&r.most_files, &r.files),
         }
     }
@@ -262,6 +282,7 @@ impl TmpFs {
     }
 
     fn enter(self: &Arc<Self>, ino: Ino, mode: u32, rdev: u32, owner: (u32, u32), parent: Ino, link: Vec<u8>) -> Res<()> {
+        let paid = Charge::object::<Tmp>(LINE + link.len())?;
         take_one(&self.room.files, &self.room.most_files)?;
         let (t, kind) = (now(), mode & S_IFMT);
         let nlink = if kind == S_IFDIR { 2 } else { 1 };
@@ -275,6 +296,7 @@ impl TmpFs {
             // The first two places of a listing are `.` and `..`.
             dir: KCell::new(Dir { parent, names: BTreeMap::new(), order: BTreeMap::new(), next: 3 }),
             link,
+            _paid: paid,
         });
         let inode = Arc::new(Inode::new(Node::Tmp(self.number, ino), kind, rdev, size, Data::Tmp(tmp))?);
         self.files.with(|f| f.by_number.insert(ino, Held::Named(inode)));
@@ -315,7 +337,7 @@ impl TmpFs {
             // `each` may take its time, so it does not get to see the names while they are locked.
             let some: Vec<(Arc<[u8]>, Name)> = t.dir.with(|d| {
                 let rest = d.order.range((Bound::Excluded(cookie), Bound::Unbounded));
-                rest.take(32).filter_map(|(_, name)| Some((name.clone(), *d.names.get(name)?))).collect()
+                rest.take(32).filter_map(|(_, (name, _))| Some((name.clone(), *d.names.get(name)?))).collect()
             });
             if some.is_empty() {
                 return Ok(());
@@ -346,6 +368,7 @@ impl TmpFs {
             return Err(Errno::EEXIST);
         }
         reserve::make_room(2)?;
+        let paid = pay_for(name)?;
         let ino = self.files.with(|f| {
             loop {
                 f.last = f.last.wrapping_add(1).max(ROOT + 1);
@@ -356,7 +379,7 @@ impl TmpFs {
         });
         self.enter(ino, mode, rdev, owner, dir, link.to_vec())?;
         let kind = mode & S_IFMT;
-        self.on(dir, |t| t.dir.with(|d| d.add(name, ino, kind)))?;
+        self.on(dir, |t| t.dir.with(|d| d.add(name, ino, kind, paid)))?;
         self.touch(dir, (kind == S_IFDIR) as i32)?;
         Ok(ino)
     }
@@ -366,10 +389,11 @@ impl TmpFs {
             return Err(Errno::EEXIST);
         }
         reserve::make_room(1)?;
+        let paid = pay_for(name)?;
         let i = self.get(ino)?;
         let t = i.tmp().ok_or(Errno::EIO)?;
         t.attr.with(|a| (a.nlink, a.ctime) = (a.nlink + 1, now()));
-        self.on(dir, |t| t.dir.with(|d| d.add(name, ino, i.kind())))?;
+        self.on(dir, |t| t.dir.with(|d| d.add(name, ino, i.kind(), paid)))?;
         self.touch(dir, 0)
     }
 
@@ -452,10 +476,11 @@ impl TmpFs {
             }
         }
         reserve::make_room(1)?;
+        let mut paid = if other.is_none() { Some(pay_for(to.1)?) } else { None };
         let names = |dir, f: &mut dyn FnMut(&mut Dir)| self.on(dir, |t| t.dir.with(f));
         match other {
             Some(_) => names(to.0, &mut |d| d.swap(to.1, ino, kind))?,
-            None => names(to.0, &mut |d| d.add(to.1, ino, kind))?,
+            None => names(to.0, &mut |d| d.add(to.1, ino, kind, paid.take().unwrap_or(Charge::NONE)))?,
         }
         match other.filter(|_| swap) {
             Some((there, its_kind)) => names(from.0, &mut |d| d.swap(from.1, there, its_kind))?,
@@ -505,7 +530,7 @@ impl TmpFs {
 
     /// The options in the list of mounts.
     pub fn options(&self) -> alloc::string::String {
-        let (pages, files) = (self.room.most_pages.load(Ordering::Relaxed), self.room.most_files.load(Ordering::Relaxed));
+        let (pages, files) = (shown(&self.room.most_pages), shown(&self.room.most_files));
         alloc::format!("size={}k,nr_inodes={files}", pages * 4)
     }
 }
@@ -568,7 +593,7 @@ impl Tmp {
             return Ok(f);
         }
         take_one(&self.room.pages, &self.room.most_pages)?;
-        let new = reserve::make_room(1).and_then(|()| Frame::zeroed().ok_or(Errno::ENOMEM));
+        let new = reserve::shared_frame();
         // Somebody else may have been faster, or has cut the file.
         let (page, ours) = match &new {
             Err(e) => (Err(*e), false),

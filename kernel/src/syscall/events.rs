@@ -20,17 +20,17 @@ fn files() -> Arc<FdTable> {
     current().files.with(|f| f.clone())
 }
 
-fn install(flags: u32, make: impl FnOnce(u32) -> Arc<dyn File>) -> Res<u64> {
+fn install(flags: u32, make: impl FnOnce(u32) -> Res<Arc<dyn File>>) -> Res<u64> {
     let files = files();
     let seat = files.reserve(0)?;
-    Ok(seat.fill(make(flags & O_NONBLOCK), flags & O_CLOEXEC != 0) as u64)
+    Ok(seat.fill(make(flags & O_NONBLOCK)?, flags & O_CLOEXEC != 0) as u64)
 }
 
 pub fn epoll_create(flags: u32) -> Res<u64> {
     if flags & !O_CLOEXEC != 0 {
         return Err(Errno::EINVAL);
     }
-    install(flags, |f| Epoll::new(f))
+    install(flags, |f| Ok(Epoll::new(f)?))
 }
 
 pub fn epoll_create_old(size: u64) -> Res<u64> {
@@ -104,7 +104,7 @@ pub fn eventfd(count: u64, flags: u32) -> Res<u64> {
     if flags & !(COMMON | EFD_SEMAPHORE) != 0 {
         return Err(Errno::EINVAL);
     }
-    install(flags, |f| EventFd::new(count as u32, flags & EFD_SEMAPHORE != 0, f))
+    install(flags, |f| Ok(EventFd::new(count as u32, flags & EFD_SEMAPHORE != 0, f)?))
 }
 
 pub fn timerfd_create(clock: u64, flags: u32) -> Res<u64> {
@@ -117,7 +117,7 @@ pub fn timerfd_create(clock: u64, flags: u32) -> Res<u64> {
         1 | 7 | 9 => false,
         _ => return Err(Errno::EINVAL),
     };
-    install(flags, |f| TimerFd::new(is_day, f))
+    install(flags, |f| Ok(TimerFd::new(is_day, f)?))
 }
 
 fn timer_bytes((left, interval): (u64, u64)) -> [u8; 32] {
@@ -154,7 +154,7 @@ pub fn signalfd(fd: u64, mask: u64, size: u64, flags: u32) -> Res<u64> {
     }
     let mask = u64::from_le_bytes(fetch(mask)?);
     if fd as i32 == -1 {
-        return install(flags, |f| SignalFd::new(mask, f));
+        return install(flags, |f| Ok(SignalFd::new(mask, f)?));
     }
     let file = files().get(fd as i32)?;
     special::<SignalFd>(&*file).ok_or(Errno::EINVAL)?.mask.store(mask, Ordering::Relaxed);
@@ -175,7 +175,7 @@ pub fn pidfd_open(pid: u64, flags: u32) -> Res<u64> {
         // Threads other than the first cannot be named like this.
         return Err(if proc::thread_by_number(pid as u32).is_some() { Errno::EINVAL } else { Errno::ESRCH });
     };
-    install(flags | O_CLOEXEC, |f| PidFd::new(p, f))
+    install(flags | O_CLOEXEC, |f| Ok(PidFd::new(p, f)?))
 }
 
 pub fn pidfd_send_signal(fd: u64, sig: u64, info: u64, flags: u64) -> Res<u64> {

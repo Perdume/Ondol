@@ -16,7 +16,7 @@ use crate::arch::TrapFrame;
 use crate::arch::cpu::Fpu;
 use crate::arch::desc::USER_CS;
 use crate::errno::{Errno, Res};
-use crate::mm::memcg;
+use crate::mm::memcg::{self, Charge};
 use crate::mm::space::{Access, Space};
 use crate::sched::{self, Task};
 use crate::sync::KCell;
@@ -205,11 +205,13 @@ fn sender() -> u64 {
 pub struct SigQueue {
     bits: AtomicU64,
     list: KCell<Vec<SigInfo>>,
+    /// For all but the first of each kind. Those who send many of them pay.
+    paid: KCell<Charge>,
 }
 
 impl SigQueue {
     pub const fn new() -> Self {
-        SigQueue { bits: AtomicU64::new(0), list: KCell::new(Vec::new()) }
+        SigQueue { bits: AtomicU64::new(0), list: KCell::new(Vec::new()), paid: KCell::new(Charge::NONE) }
     }
 
     pub fn bits(&self) -> u64 {
@@ -223,7 +225,8 @@ impl SigQueue {
                 if info.signo < FIRST_RT && !info.forced {
                     return Ok(());
                 }
-                if list.len() >= QUEUE_MAX {
+                let more = (list.len() + 1) * size_of::<SigInfo>();
+                if list.len() >= QUEUE_MAX || self.paid.with(|p| p.cover(more)).is_err() {
                     return Err(Errno::EAGAIN);
                 }
             }

@@ -5,7 +5,8 @@
 
 use super::abi::*;
 use super::inode::renamed;
-use super::{Entry, Handle, Names, Node, overlay, stat_node, tmpfs, volume};
+use super::proc::PNode;
+use super::{Entry, Handle, Names, Node, cgroup, overlay, stat_node, tmpfs, volume};
 use crate::errno::{Errno, Res};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -123,7 +124,7 @@ impl Names {
         }
     }
 
-    /// Makes a file of any kind but a directory or a link. Nothing can be made in /proc.
+    /// Makes a file of any kind but a directory or a link. Nothing can be made in /proc, and in a cgroup2 file system only directories.
     pub fn create(&self, dir: Node, name: &[u8], mode: u32, rdev: u32, owner: Owner) -> Res<Node> {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.create(d, name, mode, rdev, owner.0, owner.1)?),
@@ -131,6 +132,7 @@ impl Names {
             // That would be a whiteout.
             Node::Over(..) if mode & S_IFMT == S_IFCHR && rdev == 0 => return Err(Errno::EPERM),
             Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.create(dir, name, mode, rdev, owner))?,
+            Node::Proc(_, PNode::Group(_)) => return Err(if mode & S_IFMT == S_IFREG { Errno::EACCES } else { Errno::EPERM }),
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -140,6 +142,7 @@ impl Names {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.mkdir(d, name, mode, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFDIR | mode, 0, owner, b"")?),
             Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.mkdir(dir, name, mode, owner))?,
+            Node::Proc(view, PNode::Group(g)) => Node::Proc(view, PNode::Group(cgroup::mkdir(g, name)?)),
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -149,6 +152,7 @@ impl Names {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.symlink(d, name, target, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFLNK | 0o777, 0, owner, target)?),
             Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.symlink(dir, name, target, owner))?,
+            Node::Proc(_, PNode::Group(_)) => return Err(Errno::EPERM),
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -176,6 +180,7 @@ impl Names {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.rmdir(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.rmdir(d, name),
             Node::Over(fs, d) => overlay::of(fs)?.rmdir(self, d, name),
+            Node::Proc(_, PNode::Group(g)) => cgroup::rmdir(g, name),
             Node::Proc(..) => Err(Errno::EPERM),
         }
     }

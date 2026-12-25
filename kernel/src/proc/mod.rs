@@ -33,7 +33,7 @@ use crate::arch::{self, TrapFrame};
 use crate::cmdline;
 use crate::errno::{Errno, Res};
 use crate::mm::frame;
-use crate::mm::memcg::Member;
+use crate::mm::memcg::{Charge, Member};
 use crate::mm::space::{ArgSpan, Limits, Space};
 use crate::sched::{self, Task};
 use crate::sync::{KCell, WaitQueue};
@@ -144,6 +144,7 @@ pub struct Process {
     cpu_warned: AtomicU64,
     /// Who pays for its memory.
     pub member: Member,
+    _paid: Charge,
 }
 
 /// The process has to end: each thread does so as soon as it is about to run user code.
@@ -405,6 +406,7 @@ impl Process {
         acts: Arc<KCell<[SigAction; 64]>>,
         cred: Cred,
         member: Member,
+        paid: Charge,
     ) -> Process {
         let pid = id.id();
         let mut rlimits = [(RLIM_INFINITY, RLIM_INFINITY); RLIM_COUNT];
@@ -442,6 +444,7 @@ impl Process {
             itimers: KCell::new([Itimer::default(); 3]),
             cpu_warned: AtomicU64::new(0),
             member,
+            _paid: paid,
         }
     }
 
@@ -790,7 +793,7 @@ pub fn start_init() {
     let ctx = FsCtx::initial();
     let root = Cred { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: Arc::from([0u32; 0]) };
     let acts = Arc::new(KCell::new([SigAction::DEFAULT; 64]));
-    let p = Arc::new(Process::new(id.clone(), Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), Spaces::first(), acts, root, Member::first()));
+    let p = Arc::new(Process::new(id.clone(), Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), Spaces::first(), acts, root, Member::first(), Charge::NONE));
     // Outside any group or session, so that init can found its own with setsid.
     p.pgid.store(0, Relaxed);
     p.sid.store(0, Relaxed);

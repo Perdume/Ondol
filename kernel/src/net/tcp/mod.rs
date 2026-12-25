@@ -314,14 +314,15 @@ fn begin(ns: &Arc<NetNs>, l: &Arc<TcpSock>, h: &Head, s: &Segment, now: u64) {
 /// The handshake is complete: only now is there a connection.
 fn complete(ns: &Arc<NetNs>, l: &Arc<TcpSock>, h: &Head, s: &Segment, p: Packet, a: &Agreed, now: u64) {
     let Some(config) = has_place(l) else { return }; // it will be reminded
-    let mut t = Tcb::new(ns.clone(), l.v6, config, now);
+    let Ok(common) = l.common.heir(size_of::<TcpSock>()) else { return };
+    let mut t = Tcb::new(ns.clone(), l.v6, config, common.payer.clone(), now);
     (t.local, t.remote) = ends(h, s);
     if t.adopt(a, now).is_err() {
         return; // no memory. The record is still there
     }
     half::done(ns, h, s);
     let k = key(t.local, t.remote);
-    let child = TcpSock::make(ns.clone(), l.v6, l.common.heir(), t);
+    let child = TcpSock::make(ns.clone(), l.v6, common, t);
     let old = ns.tcp.with(|t| t.enter(k, child.clone()));
     drop(old);
     count(&ns.counts.tcp_passive);

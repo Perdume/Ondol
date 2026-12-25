@@ -231,7 +231,8 @@ impl Pipe {
     }
 
     /// Opens one end, or both with O_RDWR.
-    fn end(self: &Arc<Pipe>, flags: u32, named: bool) -> Arc<End> {
+    fn end(self: &Arc<Pipe>, flags: u32, named: bool) -> Res<Arc<End>> {
+        let status = Status::new(flags)?;
         let (r, w) = (flags & O_ACCMODE != O_WRONLY, flags & O_ACCMODE != O_RDONLY);
         let before_writers = self.state.with(|s| {
             if r {
@@ -249,7 +250,7 @@ impl Pipe {
             self.for_peer.wake_all();
             POLL.wake_all();
         }
-        Arc::new(End { pipe: self.clone(), status: Status::new(flags), named, before_writers })
+        Ok(Arc::new(End { pipe: self.clone(), status, named, before_writers }))
     }
 
     /// Takes what is there, up to the size of `to`.
@@ -519,7 +520,7 @@ impl Drop for End {
 pub fn new(flags: u32) -> Res<(Arc<dyn File>, Arc<dyn File>)> {
     let pipe = Pipe::new()?;
     let mode = flags & O_NONBLOCK;
-    Ok((pipe.end(O_RDONLY | mode, false), pipe.end(O_WRONLY | mode, false)))
+    Ok((pipe.end(O_RDONLY | mode, false)?, pipe.end(O_WRONLY | mode, false)?))
 }
 
 /// What an inode of type FIFO keeps: the pipe, as long as anybody has it open.
@@ -546,14 +547,14 @@ fn open_end(pipe: &Arc<Pipe>, flags: u32, named: bool) -> Res<Arc<dyn File>> {
     let peers: fn(&State) -> (u32, u32) = match flags & O_ACCMODE {
         O_RDONLY => |s| (s.writers, s.writers_seen),
         O_WRONLY => |s| (s.readers, s.readers_seen),
-        O_RDWR => return Ok(pipe.end(flags, named)),
+        O_RDWR => return Ok(pipe.end(flags, named)?),
         _ => return Err(Errno::EINVAL),
     };
     let (there, before) = pipe.state.with(|s| peers(s));
     if named && nonblock && there == 0 && flags & O_ACCMODE == O_WRONLY {
         return Err(Errno::ENXIO);
     }
-    let end = pipe.end(flags, named);
+    let end = pipe.end(flags, named)?;
     // Whoever was there has been let go by our end, may leave at once and is not to be waited for
     // again. A peer that came and went while we slept counts as well.
     // An unnamed pipe, opened again through /proc/PID/fd, waits for nobody.

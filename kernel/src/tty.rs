@@ -830,11 +830,11 @@ impl Terminal {
     fn open(self: Arc<Self>, flags: u32, console: bool) -> Res<Arc<dyn File>> {
         // In this order: if the master goes away meanwhile, the file is dead from the start, instead of waiting
         // for somebody who is not there any more.
-        let generation = self.t.with(|t| t.generation);
+        let (status, generation) = (Status::new(flags)?, self.t.with(|t| t.generation));
         if let Some(pair) = &self.pair {
             pair.entered()?;
         }
-        let file = Arc::new(TtyFile { term: self, status: Status::new(flags), console, generation });
+        let file = Arc::new(TtyFile { term: self, status, console, generation });
         let p = current();
         if !console && flags & O_NOCTTY == 0 && p.is_session_leader() && of_session(p.sid()).is_none() {
             let (sid, group) = (p.sid(), p.pgid());

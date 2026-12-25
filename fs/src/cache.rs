@@ -9,6 +9,7 @@
 
 use crate::crc::Sum;
 use crate::fs::{Fs, State};
+use crate::hints::Hints;
 use crate::layout::*;
 use crate::log::{Log, Logged, Mapped, Txn};
 use crate::types::*;
@@ -135,6 +136,7 @@ pub(crate) struct Core<P> {
     pub removing: u32,
     /// Files read lately and the page expected next.
     pub readers: [(Ino, u64); 8],
+    pub hints: Hints,
 }
 
 /// Clears part of a page that programs may have mapped.
@@ -186,6 +188,7 @@ impl<P: Page> Core<P> {
             free_inodes: alloc::vec![0; geo.inodes.div_ceil(64) as usize],
             users: BTreeMap::new(),
             leaving: Vec::new(),
+            hints: Hints::new(),
             removing: 0,
             readers: [(0, 0); 8],
         }

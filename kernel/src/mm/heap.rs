@@ -146,6 +146,18 @@ fn class_of(layout: Layout) -> Option<usize> {
     CLASSES.iter().position(|&c| layout.size() <= c)
 }
 
+/// What an object of this size really takes: its class, and its part of the header and of what is left over.
+pub const fn footprint(bytes: usize) -> usize {
+    let mut i = 0;
+    while i < CLASSES.len() {
+        if bytes <= CLASSES[i] {
+            return PAGE / ((PAGE - HEADER) / CLASSES[i]);
+        }
+        i += 1;
+    }
+    bytes.next_multiple_of(PAGE)
+}
+
 impl Heap {
     /// # Safety
     /// `slab` must be a live slab that is not linked.

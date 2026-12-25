@@ -87,7 +87,7 @@ impl PidNs {
         if self.level + 1 >= MOST_LEVELS {
             return Err(Errno::ENOSPC);
         }
-        let charge = Charge::small(size_of::<PidNs>())?;
+        let charge = Charge::object::<PidNs>(0)?;
         Ok(PidNs::make(NEXT.fetch_add(1, Relaxed), Some(self.clone()), charge))
     }
 

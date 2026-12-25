@@ -5,6 +5,8 @@ use core::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
 use super::socket::Socket;
 use crate::errno::{Errno, Res};
+use crate::mm::heap::footprint;
+use crate::mm::memcg::{Charge, Kind, Payer};
 use crate::proc;
 use crate::sync::KCell;
 
@@ -52,6 +54,9 @@ pub struct Common {
     /// Who made it, and its number in /proc as long as it has descriptors.
     pub uid: u32,
     pub ino: AtomicU64,
+    /// Whose memory everything is that comes for this socket, and the socket itself.
+    pub payer: Payer,
+    _paid: Charge,
 }
 
 /// The largest buffers that a program can ask for, before Linux doubles the number.
@@ -60,8 +65,10 @@ pub const LARGEST_BUFFER: usize = 4 << 20;
 pub const USUAL_BUFFER: usize = 212_992;
 
 impl Common {
-    pub fn new() -> Common {
-        Common {
+    /// For a new socket, which takes `bytes` itself. May sleep.
+    pub fn new(bytes: usize) -> Res<Common> {
+        let paid = Charge::small(footprint(bytes))?;
+        Ok(Common {
             options: KCell::new(Options {
                 reuse_address: false,
                 reuse_port: false,
@@ -91,12 +98,16 @@ impl Common {
             error: AtomicI32::new(0),
             uid: proc::current().cred().euid,
             ino: AtomicU64::new(0),
-        }
+            payer: Payer::mine(),
+            _paid: paid,
+        })
     }
 
-    /// The same options for a connection as its listening socket has.
-    pub fn heir(&self) -> Common {
-        Common { options: KCell::new(self.get()), error: AtomicI32::new(0), uid: self.uid, ino: AtomicU64::new(0) }
+    /// The same for a connection as its listening socket has. Does not sleep.
+    pub fn heir(&self, bytes: usize) -> Res<Common> {
+        let (options, payer) = (KCell::new(self.get()), self.payer.clone());
+        let paid = payer.charge(footprint(bytes), Kind::Slab)?;
+        Ok(Common { options, error: AtomicI32::new(0), uid: self.uid, ino: AtomicU64::new(0), payer, _paid: paid })
     }
 
     pub fn get(&self) -> Options {

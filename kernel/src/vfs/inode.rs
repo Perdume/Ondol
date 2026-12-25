@@ -91,6 +91,9 @@ pub struct Inode {
     _charge: Charge,
 }
 
+/// What an inode needs outside of itself: its line in the table, and a name with its place in `names`.
+const BESIDES: usize = 2 * size_of::<((u32, Ino), Weak<Inode>)>() + size_of::<Name>() + 64;
+
 /// Where the contents are.
 pub(super) enum Data {
     /// There are none, or they are made up when they are read.
@@ -248,7 +251,7 @@ impl Inode {
             unix: Default::default(),
             names: KCell::new(Vec::new()),
             data,
-            _charge: Charge::small(size_of::<Inode>())?,
+            _charge: Charge::object::<Inode>(BESIDES)?,
         })
     }
 

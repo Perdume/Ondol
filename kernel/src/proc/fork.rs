@@ -5,12 +5,15 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 
 use super::ns::{self, Pid, Spaces};
-use super::{Process, TREE, Thread, signal, wait_killable};
+use super::signal::{self, SigAction};
+use super::{Process, TREE, Thread, wait_killable};
 use crate::arch::TrapFrame;
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::mm::reserve;
 use crate::sched::{self, Task};
 use crate::sync::{KCell, WaitQueue};
+use crate::vfs::FsCtx;
 
 const CLONE_VM: u64 = 0x100;
 const CLONE_FS: u64 = 0x200;
@@ -201,7 +204,7 @@ pub fn unshare(flags: u64) -> Res<()> {
     let own = if flags & CLONE_FILES != 0 && files.is_shared() { Some(files.clone_for_fork()?) } else { None };
     if flags & (CLONE_FS | CLONE_NEWNS) != 0 {
         let ctx = p.fs.with(|f| f.clone()).with(|c| c.clone());
-        let ctx = if flags & CLONE_NEWNS != 0 { ctx.with_own_mounts() } else { ctx };
+        let ctx = if flags & CLONE_NEWNS != 0 { ctx.with_own_mounts()? } else { ctx };
         drop(p.fs.replace(Arc::new(KCell::new(ctx))));
     }
     drop(p.spaces.replace(spaces));
@@ -212,6 +215,8 @@ pub fn unshare(flags: u64) -> Res<()> {
 }
 
 fn copy_process(parent: &Arc<Process>, id: Arc<Pid>, spaces: Spaces, flags: u64) -> Res<Process> {
+    // With its directories, its signal handlers and its number.
+    let paid = Charge::object::<Process>(size_of::<KCell<FsCtx>>() + size_of::<[SigAction; 64]>() + 256)?;
     let member = parent.member.inherit()?;
     let files = if flags & CLONE_FILES != 0 {
         parent.files.with(|f| {
@@ -224,12 +229,12 @@ fn copy_process(parent: &Arc<Process>, id: Arc<Pid>, spaces: Spaces, flags: u64)
     let fs = parent.fs.with(|f| f.clone());
     let fs = match flags & (CLONE_FS | CLONE_NEWNS) {
         CLONE_FS => fs,
-        CLONE_NEWNS => Arc::new(KCell::new(fs.with(|c| c.clone()).with_own_mounts())),
+        CLONE_NEWNS => Arc::new(KCell::new(fs.with(|c| c.clone()).with_own_mounts()?)),
         _ => Arc::new(KCell::new(fs.with(|c| c.clone()))),
     };
     let acts = parent.sig.with(|s| s.acts.clone());
     let acts = if flags & CLONE_SIGHAND != 0 { acts } else { Arc::new(KCell::new(acts.get())) };
-    let p = Process::new(id, Arc::downgrade(parent), files, fs, spaces, acts, parent.cred(), member);
+    let p = Process::new(id, Arc::downgrade(parent), files, fs, spaces, acts, parent.cred(), member, paid);
     p.no_tty.store(parent.no_tty.load(Relaxed), Relaxed);
     p.oom_adj.store(parent.oom_adj.load(Relaxed), Relaxed);
     p.exit_signal.store((flags & 0xff) as u32, Relaxed);

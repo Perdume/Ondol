@@ -18,6 +18,7 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use super::abi::*;
 use super::{File, Stat, Status};
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::sched::{POLL, Wake};
 use crate::sync::{KCell, SleepMutex};
 
@@ -46,7 +47,11 @@ struct Item {
     fresh: bool,
     /// Changes whenever the item does, so that two who wait do not both report the same thing.
     stamp: u32,
+    _paid: Charge,
 }
+
+/// What an item costs, with its share of the tree.
+const ITEM: usize = (size_of::<Key>() + size_of::<Item>()) * 3 / 2;
 
 #[derive(Default)]
 struct Set {
@@ -89,8 +94,8 @@ fn part(news: u64, events: u32) -> u64 {
 static NESTING: SleepMutex<()> = SleepMutex::new(());
 
 impl Epoll {
-    pub fn new(flags: u32) -> Arc<Epoll> {
-        Arc::new(Epoll { st: Status::new(O_RDWR | flags), set: KCell::default(), above: AtomicU32::new(0) })
+    pub fn new(flags: u32) -> Res<Arc<Epoll>> {
+        Ok(Arc::new(Epoll { st: Status::new(O_RDWR | flags)?, set: KCell::default(), above: AtomicU32::new(0) }))
     }
 
     /// Everything that is in the set, beginning behind the one that was reported last.
@@ -226,7 +231,7 @@ impl Epoll {
             }
             None => None,
         };
-        let item = Item { file: Arc::downgrade(file), events, data, news: 0, state: 0, fresh: true, stamp: 0 };
+        let item = Item { file: Arc::downgrade(file), events, data, news: 0, state: 0, fresh: true, stamp: 0, _paid: Charge::small(ITEM)? };
         let old = self.set.with(|s| {
             let key = (fd, file.status().id);
             if s.items.contains_key(&key) {

@@ -105,7 +105,7 @@ static HOST: Once<Arc<NetNs>> = Once::new();
 impl NetNs {
     /// Only with a loopback interface, which is down.
     pub fn new() -> Res<Arc<NetNs>> {
-        Ok(NetNs::make(Charge::small(size_of::<NetNs>())?))
+        Ok(NetNs::make(Charge::object::<NetNs>(0)?))
     }
 
     fn make(_charge: Charge) -> Arc<NetNs> {

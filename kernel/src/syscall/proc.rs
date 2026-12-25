@@ -85,7 +85,7 @@ pub fn wait4(a: &[u64; 6]) -> Res<u64> {
     let Some(w) = proc::wait(who, options | proc::WEXITED)? else { return Ok(0) };
     store_opt(status, &w.status.to_le_bytes())?;
     store_rusage(usage, Some(&w))?;
-    Ok(number_of(w.pid) as u64)
+    Ok(w.pid as u64)
 }
 
 pub fn waitid(a: &[u64; 6]) -> Res<u64> {
@@ -117,7 +117,7 @@ pub fn waitid(a: &[u64; 6]) -> Res<u64> {
     let b = match &w {
         Some(w) => {
             let (code, value) = w.describe();
-            SigInfo::child(SIGCHLD, code, number_of(w.pid), w.uid, value, 0, 0).to_bytes()
+            SigInfo::child(SIGCHLD, code, w.pid, w.uid, value, 0, 0).to_bytes()
         }
         None => [0; 128],
     };

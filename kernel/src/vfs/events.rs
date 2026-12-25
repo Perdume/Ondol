@@ -43,14 +43,14 @@ pub struct EventFd {
 }
 
 impl EventFd {
-    pub fn new(count: u32, single: bool, flags: u32) -> Arc<EventFd> {
-        Arc::new(EventFd {
-            st: Status::new(O_RDWR | flags),
+    pub fn new(count: u32, single: bool, flags: u32) -> Res<Arc<EventFd>> {
+        Ok(Arc::new(EventFd {
+            st: Status::new(O_RDWR | flags)?,
             single,
             count: KCell::new(count as u64),
             news: AtomicU64::new(0),
             changed: WaitQueue::new(),
-        })
+        }))
     }
 
     fn tell(&self, news: u64) {
@@ -176,9 +176,10 @@ fn from_day(day: u64) -> u64 {
 }
 
 impl TimerFd {
-    pub fn new(is_day: bool, flags: u32) -> Arc<TimerFd> {
-        Arc::new_cyclic(|me| TimerFd {
-            st: Status::new(O_RDWR | flags),
+    pub fn new(is_day: bool, flags: u32) -> Res<Arc<TimerFd>> {
+        let st = Status::new(O_RDWR | flags)?;
+        Ok(Arc::new_cyclic(|me| TimerFd {
+            st,
             is_day,
             timer: KCell::new(Timer {
                 next: 0,
@@ -192,7 +193,7 @@ impl TimerFd {
             }),
             rung: WaitQueue::new(),
             me: me.clone(),
-        })
+        }))
     }
 
     /// Time left and interval.
@@ -327,9 +328,10 @@ pub struct SignalFd {
 }
 
 impl SignalFd {
-    pub fn new(mask: u64, flags: u32) -> Arc<SignalFd> {
+    pub fn new(mask: u64, flags: u32) -> Res<Arc<SignalFd>> {
+        let st = Status::new(O_RDWR | flags)?;
         SIGNALFDS.fetch_add(1, Ordering::Relaxed);
-        Arc::new(SignalFd { st: Status::new(O_RDWR | flags), mask: AtomicU64::new(mask) })
+        Ok(Arc::new(SignalFd { st, mask: AtomicU64::new(mask) }))
     }
 }
 
@@ -413,8 +415,8 @@ pub struct PidFd {
 }
 
 impl PidFd {
-    pub fn new(process: Arc<Process>, flags: u32) -> Arc<PidFd> {
-        Arc::new(PidFd { st: Status::new(O_RDWR | flags), process })
+    pub fn new(process: Arc<Process>, flags: u32) -> Res<Arc<PidFd>> {
+        Ok(Arc::new(PidFd { st: Status::new(O_RDWR | flags)?, process }))
     }
 }
 

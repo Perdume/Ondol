@@ -8,6 +8,7 @@ use super::abi::*;
 use super::inode::stat_node;
 use super::mount::NOEXEC;
 use super::place::{Place, Spot};
+use super::proc::PNode;
 use super::{Exe, File, FsCtx, MountNs, Names, Node, Stat, names};
 use crate::errno::{Errno, Res};
 use crate::proc::{self, Cred};
@@ -148,7 +149,7 @@ pub(crate) fn may_change_dir(c: &Cred, dir: Node, victim: Option<Node>) -> Res<(
 /// Checks that the user may make something new in `dir`.
 pub(crate) fn may_add(c: &Cred, dir: Spot) -> Res<()> {
     dir.mount.may_change()?;
-    if matches!(dir.node, Node::Proc(..)) || stat_node(dir.node)?.nlink == 0 {
+    if matches!(dir.node, Node::Proc(_, p) if !matches!(p, PNode::Group(_))) || stat_node(dir.node)?.nlink == 0 {
         return Err(Errno::ENOENT);
     }
     may_change_dir(c, dir.node, None)

@@ -16,6 +16,7 @@ use super::socket::*;
 use super::{NetNs, current_ns};
 use crate::arch::rand_u64;
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::{Charge, Payer};
 use crate::mm::pieces::Pieces;
 use crate::mm::reserve;
 use crate::mm::user::Uio;
@@ -78,6 +79,8 @@ struct Msg {
     files: Vec<Arc<dyn File>>,
     from: Vec<u8>,
     who: Credentials,
+    /// The sender pays for the bytes, too.
+    _paid: Charge,
 }
 
 struct State {
@@ -136,7 +139,7 @@ fn make(kind: u32, ns: Arc<NetNs>, common: Common) -> Arc<UnixSock> {
         common,
         name: KCell::new(Name::None),
         s: KCell::new(State {
-            rx: Queue::new(&queue::UNIX),
+            rx: Queue::new(&queue::UNIX, Payer::Running),
             msgs: VecDeque::new(),
             waiting: VecDeque::new(),
             backlog: None,
@@ -158,17 +161,17 @@ fn make(kind: u32, ns: Arc<NetNs>, common: Common) -> Arc<UnixSock> {
     sock
 }
 
-pub fn new(kind: u32) -> Arc<UnixSock> {
-    make(kind, current_ns(), Common::new())
+pub fn new(kind: u32) -> Res<Arc<UnixSock>> {
+    Ok(make(kind, current_ns(), Common::new(size_of::<UnixSock>())?))
 }
 
-pub fn pair(kind: u32) -> (Arc<dyn Socket>, Arc<dyn Socket>) {
-    let (a, b) = (new(kind), new(kind));
+pub fn pair(kind: u32) -> Res<(Arc<dyn Socket>, Arc<dyn Socket>)> {
+    let (a, b) = (new(kind)?, new(kind)?);
     let who = Credentials::own();
     for (x, y) in [(&a, &b), (&b, &a)] {
         x.s.with(|s| (s.peer, s.connected, s.peer_who) = (Some(y.clone()), true, Some(who)));
     }
-    (a, b)
+    Ok((a, b))
 }
 
 impl Drop for UnixSock {
@@ -226,7 +229,7 @@ impl UnixSock {
         loop {
             let there = self.find(address)?;
             let their_name = there.name.with(|n| n.clone());
-            let child = make(self.kind, there.ns.clone(), there.common.heir());
+            let child = make(self.kind, there.ns.clone(), there.common.heir(size_of::<UnixSock>())?);
             let my_name = self.name.with(|n| n.bytes());
             child.name.replace(their_name.clone());
             child.s.with(|s| (s.peer, s.connected, s.peer_who, s.peer_name) = (Some(me.clone()), true, Some(who), my_name));
@@ -345,7 +348,7 @@ impl UnixSock {
         let (peer, waiting, msgs, rx) = self.s.with(|s| {
             s.closed = true;
             (s.no_more_in, s.no_more_out) = (true, true);
-            let rx = core::mem::replace(&mut s.rx, Queue::new(&queue::UNIX));
+            let rx = core::mem::replace(&mut s.rx, Queue::new(&queue::UNIX, Payer::Running));
             (s.peer.take(), core::mem::take(&mut s.waiting), core::mem::take(&mut s.msgs), rx)
         });
         self.readers.wake_all();
@@ -595,7 +598,12 @@ impl Socket for UnixSock {
             if !stream && len < total {
                 return Err(Errno::EFAULT);
             }
-            let mut msg = Some(Msg { left: len, files: core::mem::take(&mut files), from: from.clone(), who });
+            let paid = match Charge::object::<Msg>(from.len()) {
+                Ok(c) => c,
+                Err(e) if done == 0 => return Err(e),
+                Err(_) => return Ok(done),
+            };
+            let mut msg = Some(Msg { left: len, files: core::mem::take(&mut files), from: from.clone(), who, _paid: paid });
             let put = there.put(&mut bytes, &mut msg, limit, stranger);
             drop(bytes);
             let r = match put {

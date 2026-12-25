@@ -1020,9 +1020,9 @@ pub mod sched {
     }
 }
 
-/// Everybody is in the root group, which nobody counts for. The swap disk may be refused for once.
+/// Everybody is in one group. It counts only what lists cost, and refuses them or the swap disk when it is told to.
 pub mod memcg {
-    use super::errno::Res;
+    use super::errno::{Errno, Res};
     use super::frame::Frame;
     use crate::mm::space::Fault;
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -1033,16 +1033,37 @@ pub mod memcg {
         Anon,
         Shmem,
         PageTables,
+        Slab,
     }
-    pub struct Charge;
+    /// What there is for lists.
+    pub static SLAB_LEFT: AtomicUsize = AtomicUsize::new(usize::MAX);
+    /// What it pays for of that.
+    pub struct Charge(usize);
     impl Charge {
-        pub fn now(_: usize, _: Kind) -> Res<Charge> {
-            Ok(Charge)
+        pub const NONE: Charge = Charge(0);
+        pub fn now(bytes: usize, kind: Kind) -> Res<Charge> {
+            let bytes = if matches!(kind, Kind::Slab) { bytes } else { 0 };
+            let took = SLAB_LEFT.try_update(SeqCst, SeqCst, |n| n.checked_sub(bytes));
+            took.map(|_| Charge(bytes)).map_err(|_| Errno::ENOMEM)
+        }
+        pub fn cover(&mut self, bytes: usize) -> Res<()> {
+            if self.lacks(bytes) > 0 {
+                *self = Charge::now(bytes.next_power_of_two(), Kind::Slab)?;
+            }
+            Ok(())
+        }
+        pub fn lacks(&self, bytes: usize) -> usize {
+            if self.0 < bytes { bytes.next_power_of_two() } else { 0 }
         }
         pub fn pin_to(self, _: &Frame) {}
     }
+    impl Drop for Charge {
+        fn drop(&mut self) {
+            SLAB_LEFT.fetch_add(self.0, SeqCst);
+        }
+    }
     pub fn page() -> Result<Charge, Fault> {
-        Ok(Charge)
+        Ok(Charge(0))
     }
     pub fn make_way(_: usize, _: bool) -> Result<(), Fault> {
         Ok(())

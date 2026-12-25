@@ -3,6 +3,7 @@
 
 use crate::errno::{Errno, Res};
 use crate::mm::frame::Frame;
+use crate::mm::memcg::Charge;
 use crate::sync::KCell;
 use crate::vfs::Place;
 use alloc::collections::BTreeMap;
@@ -231,11 +232,12 @@ impl Vma {
 /// A `Vec` rather than a `BTreeMap` because its growth can fail without a panic.
 pub struct Map {
     v: Vec<Vma>,
+    paid: Charge,
 }
 
 impl Map {
     pub const fn new() -> Map {
-        Map { v: Vec::new() }
+        Map { v: Vec::new(), paid: Charge::NONE }
     }
     pub fn len(&self) -> usize {
         self.v.len()
@@ -248,7 +250,12 @@ impl Map {
         if self.v.len() + extra > MAX_MAPPINGS {
             return Err(Errno::ENOMEM);
         }
+        self.paid.cover((self.v.len() + extra) * size_of::<Vma>())?;
         self.v.try_reserve(extra).map_err(|_| Errno::ENOMEM)
+    }
+    /// What must be paid for before a system call can add its mappings.
+    pub fn lacks(&self) -> usize {
+        self.paid.lacks((self.v.len() + 4) * size_of::<Vma>())
     }
     /// Index of the first mapping that ends above `va`.
     fn above(&self, va: u64) -> usize {

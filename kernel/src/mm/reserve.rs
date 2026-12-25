@@ -9,7 +9,7 @@
 //! some luck nobody has to wait. The floors are where luck has run out.
 
 use crate::arch;
-use crate::errno::Res;
+use crate::errno::{Errno, Res};
 use crate::mm::PAGE;
 use crate::mm::frame::{self, Frame};
 use crate::mm::memcg::{self, Charge, Kind};
@@ -88,7 +88,17 @@ pub fn user_frame() -> Result<Frame, Fault> {
     }
 }
 
-/// The same for something that would only be nice to have. Never sleeps.
+/// A zeroed frame for a file that is only in memory, paid for likewise. If there is none, the caller
+/// does without.
+pub fn shared_frame() -> Res<Frame> {
+    make_room(1)?;
+    let charge = Charge::now(PAGE, Kind::Shmem)?;
+    let f = Frame::zeroed().ok_or(Errno::ENOMEM)?;
+    charge.pin_to(&f);
+    Ok(f)
+}
+
+/// The same as `user_frame` for something that would only be nice to have. Never sleeps.
 pub fn spare_frame() -> Option<Frame> {
     if !has_room(64) {
         return None;

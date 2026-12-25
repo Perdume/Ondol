@@ -105,6 +105,7 @@ static TREE: &[(&str, What)] = &[
     ("sys/devices/system/cpu/possible", Value(cpus)),
     ("sys/devices/system/cpu/present", Value(cpus)),
     ("sys/fs", Dir),
+    ("sys/fs/cgroup", Dir),
     ("sys/kernel", Dir),
     ("sys/kernel/mm", Dir),
     ("sys/kernel/mm/transparent_hugepage", Dir),

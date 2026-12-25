@@ -12,6 +12,7 @@ use super::tmpfs::{self, Options, TmpFs};
 use super::{Handle, Names, Node, disk_of, edit, volume};
 use crate::drivers::Partition;
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::mm::swap;
 use crate::proc::ns::fresh_number;
 use crate::proc::{self, PidNs};
@@ -88,10 +89,25 @@ pub struct Mount {
     space: InTree<u64>,
     /// The namespace in which it is or was, also after it has been taken off.
     home: InTree<u64>,
+    _paid: Charge,
 }
 
+/// What a mount costs, with its place and its share of the lists that it is in.
+const COST: usize = size_of::<Mount>() + size_of::<Place>() + 128;
+
 impl Mount {
-    fn new(top: Arc<Inode>, name: Option<Arc<Name>>, source: Source, what: Arc<[u8]>, flags: u32) -> Arc<Mount> {
+    fn new(top: Arc<Inode>, name: Option<Arc<Name>>, source: Source, what: Arc<[u8]>, flags: u32) -> Res<Arc<Mount>> {
+        Ok(Mount::paid(Charge::small(COST + what.len())?, top, name, source, what, flags))
+    }
+
+    fn paid(
+        paid: Charge,
+        top: Arc<Inode>,
+        name: Option<Arc<Name>>,
+        source: Source,
+        what: Arc<[u8]>,
+        flags: u32,
+    ) -> Arc<Mount> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Arc::new(Mount {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -105,12 +121,13 @@ impl Mount {
             at: InTree::new(None),
             space: InTree::new(0),
             home: InTree::new(0),
+            _paid: paid,
         })
     }
 
     /// Another view of the same files.
-    fn again(&self, top: Arc<Inode>, name: Option<Arc<Name>>) -> Arc<Mount> {
-        Mount::new(top, name, self.source.clone(), self.what.clone(), self.flags.load(Ordering::Relaxed))
+    fn again(&self, paid: Charge, top: Arc<Inode>, name: Option<Arc<Name>>) -> Arc<Mount> {
+        Mount::paid(paid, top, name, self.source.clone(), self.what.clone(), self.flags.load(Ordering::Relaxed))
     }
 
     pub(super) fn root(self: &Arc<Self>) -> Spot<'_> {
@@ -279,10 +296,13 @@ fn put(g: &mut Names, m: &Arc<Mount>, at: Arc<Place>) {
 }
 
 /// Copies a mount, or what is seen of it in `from`, and all that covers it. Each comes with its copy, that of
-/// `from` first. `wanted` says which of those that cover the first one come along.
-fn copy(g: &mut Names, from: &Place, wanted: impl Fn(&Names, &Place) -> bool) -> Vec<(Arc<Mount>, Arc<Mount>)> {
+/// `from` first. `wanted` says which of those that cover the first one come along. Nothing has happened if there is
+/// no memory for it.
+fn copy(g: &mut Names, from: &Place, wanted: impl Fn(&Names, &Place) -> bool) -> Res<Vec<(Arc<Mount>, Arc<Mount>)>> {
+    // For all that may come along. What is left goes back at the end.
+    let mut paid = Charge::small(all(g, &from.mount).len() * COST)?;
     let name = if from.is_dir() { None } else { from.name.clone() };
-    let mut list = Vec::from([(from.mount.clone(), from.mount.again(from.inode.clone(), name))]);
+    let mut list = Vec::from([(from.mount.clone(), from.mount.again(paid.split(COST), from.inode.clone(), name))]);
     let mut done = 0;
     while done < list.len() {
         let (old, new) = list[done].clone();
@@ -291,14 +311,14 @@ fn copy(g: &mut Names, from: &Place, wanted: impl Fn(&Names, &Place) -> bool) ->
         for m in on_it {
             let Some(at) = m.at.get(g).clone() else { continue };
             if done > 0 || wanted(g, &at) {
-                let twin = m.again(m.top.clone(), m.name.clone());
+                let twin = m.again(paid.split(COST), m.top.clone(), m.name.clone());
                 put(g, &twin, at.moved_to(new.clone()));
                 list.push((m, twin));
             }
         }
         done += 1;
     }
-    list
+    Ok(list)
 }
 
 static FIRST: Once<Arc<MountNs>> = Once::new();
@@ -334,12 +354,12 @@ impl MountNs {
     }
 
     /// A namespace with the same mounts as this one has now. `places` move into it.
-    pub(super) fn copied(&self, places: &mut [&mut Arc<Place>]) -> Arc<MountNs> {
+    pub(super) fn copied(&self, places: &mut [&mut Arc<Place>]) -> Res<Arc<MountNs>> {
         let mut old = Vec::new();
         let mut tree = edit();
         let g = &mut *tree;
         let root = self.root.get(g).clone();
-        let pairs = copy(g, &Place::root_of(&root), |_, _| true);
+        let pairs = copy(g, &Place::root_of(&root), |_, _| true)?;
         for p in places {
             if let Some((_, new)) = pairs.iter().find(|(m, _)| Arc::ptr_eq(m, &p.mount)) {
                 let there = p.moved_to(new.clone());
@@ -348,7 +368,7 @@ impl MountNs {
         }
         let ns = new_ns(g, pairs[0].1.clone());
         drop(tree);
-        ns
+        Ok(ns)
     }
 }
 
@@ -381,7 +401,7 @@ fn disk_mount(part: Partition, what: &[u8], flags: u32) -> Res<Arc<Mount>> {
     let v = volume::open_volume(part, flags & RDONLY != 0)?;
     let what = if what.is_empty() { format!("/dev/{part}").into_bytes() } else { what.into() };
     let flags = flags | if v.read_only { RDONLY } else { 0 };
-    Ok(Mount::new(inode_of(Node::Disk(part.minor, ondol_fs::ROOT))?, None, Source::Disk(v), what.into(), flags))
+    Mount::new(inode_of(Node::Disk(part.minor, ondol_fs::ROOT))?, None, Source::Disk(v), what.into(), flags)
 }
 
 fn pseudo_mount(kind: &[u8], what: &[u8], flags: u32) -> Res<Arc<Mount>> {
@@ -390,7 +410,7 @@ fn pseudo_mount(kind: &[u8], what: &[u8], flags: u32) -> Res<Arc<Mount>> {
     // A /proc shows whom its first user could see.
     let ns = if k.name == "proc" { sched::with_proc(|p| p.id.ns.clone()) } else { None }.unwrap_or_else(PidNs::first);
     let top = inode_of(Node::Proc(ns.view, (k.root)()))?;
-    Ok(Mount::new(top, None, Source::Lasting(ns), what.into(), flags))
+    Mount::new(top, None, Source::Lasting(ns), what.into(), flags)
 }
 
 /// What `mount` is asked for.
@@ -515,7 +535,7 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: Request) -> Res
         fits(&from.inode)?;
         let node = from.inode.node;
         let whole = r.flags & REC != 0;
-        let pairs = copy(g, &from, |g, p| whole && p.is_in(g, node));
+        let pairs = copy(g, &from, |g, p| whole && p.is_in(g, node))?;
         let new = &pairs[0].1;
         if count + pairs.len() > MOST {
             drop(take_apart(g, new));
@@ -532,12 +552,12 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: Request) -> Res
         b"" => return Err(Errno::EINVAL),
         b"tmpfs" => {
             let fs = TmpFs::new(&Options::parse(r.data)?)?;
-            Mount::new(fs.root()?, None, Source::Memory(fs), what.into(), flags)
+            Mount::new(fs.root()?, None, Source::Memory(fs), what.into(), flags)?
         }
         b"overlay" => {
             let fs = over.ok_or(Errno::EINVAL)?;
             let flags = flags | if fs.is_read_only() { RDONLY } else { 0 };
-            Mount::new(fs.root()?, None, Source::Over(Arc::new(Mounted(fs))), what.into(), flags)
+            Mount::new(fs.root()?, None, Source::Over(Arc::new(Mounted(fs))), what.into(), flags)?
         }
         DISK_FS => {
             let from = from.ok_or(Errno::EINVAL)?;

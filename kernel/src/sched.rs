@@ -28,6 +28,7 @@ use crate::arch::percpu::{cpu, cpu_at, cpu_id, online_mask};
 use crate::arch::{TrapFrame, apic, cpu_ns, desc, now_ns, trap};
 use crate::errno::{Errno, Res};
 use crate::mm;
+use crate::mm::memcg::{Charge, Kind};
 use crate::mm::paging::KernelStack;
 use crate::mm::space::Space;
 use crate::mm::tlb;
@@ -127,6 +128,7 @@ pub struct Task {
     reclaiming: AtomicBool,
     /// How many locks of the file system it holds (`mm::reclaim::NoFs`).
     fs_locks: AtomicU32,
+    _paid: Charge,
 }
 
 // SAFETY: everything can be shared but `rsp` and `fpu`. Those belong to the processor that runs the
@@ -651,6 +653,7 @@ pub fn uncount_fs_lock() {
 }
 
 fn new(tid: u32, user: Option<(Arc<Process>, Thread)>, space: Arc<Space>, start: Option<Start>) -> Res<Arc<Task>> {
+    let paid = Charge::now(size_of::<Task>() + size_of::<TrapFrame>(), Kind::Slab)?;
     let stack = KernelStack::new().ok_or(Errno::ENOMEM)?;
     let top = stack.top();
     let first = [0, 0, 0, 0, 0, 0, task_start as *const () as u64, 0];
@@ -679,6 +682,7 @@ fn new(tid: u32, user: Option<(Arc<Process>, Thread)>, space: Arc<Space>, start:
         stime: AtomicU64::new(0),
         reclaiming: AtomicBool::new(false),
         fs_locks: AtomicU32::new(0),
+        _paid: paid,
     }))
 }
 

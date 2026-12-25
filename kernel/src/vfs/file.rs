@@ -8,6 +8,7 @@ use super::memfile::MemFile;
 use super::proc::{PNode, Pf};
 use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, block, dev, names};
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
 use crate::proc::Cred;
@@ -24,7 +25,11 @@ pub struct Status {
     flags: AtomicU32,
     /// Never used twice. Owns the file's flock and OFD locks.
     pub id: u64,
+    _paid: Charge,
 }
+
+/// About what an open file of any kind takes, with the way to it and its place in a table.
+const OPEN_FILE: usize = 320;
 
 /// Numbers that are never reused, for descriptor tables and open files.
 pub(super) fn fresh_id() -> u64 {
@@ -38,8 +43,10 @@ impl Status {
     /// Flags that F_SETFL may change.
     const SETTABLE: u32 = O_APPEND | O_NONBLOCK | O_ASYNC | O_NOATIME;
 
-    pub fn new(flags: u32) -> Self {
-        Status { flags: AtomicU32::new(flags & Self::KEPT), id: fresh_id() }
+    /// For a file that is about to be opened. May sleep.
+    pub fn new(flags: u32) -> Res<Self> {
+        let paid = Charge::small(OPEN_FILE)?;
+        Ok(Status { flags: AtomicU32::new(flags & Self::KEPT), id: fresh_id(), _paid: paid })
     }
     pub fn flags(&self) -> u32 {
         self.flags.load(Ordering::Relaxed)
@@ -394,17 +401,29 @@ struct ProcFile {
     node: PNode,
     view: u32,
     pos: SleepMutex<u64>,
-    text: KCell<Arc<Vec<u8>>>,
+    text: KCell<Arc<Text>>,
+}
+
+#[derive(Default)]
+struct Text {
+    s: Vec<u8>,
+    _paid: Charge,
 }
 
 impl ProcFile {
+    fn renew(&self) -> Res<()> {
+        let s = self.node.text(self.view)?;
+        let fresh = Arc::new(Text { _paid: Charge::small(s.capacity())?, s });
+        drop(self.text.replace(fresh));
+        Ok(())
+    }
+
     fn at(&self, u: &mut Uio, off: u64) -> Res {
         if off == 0 {
-            let fresh = Arc::new(self.node.text(self.view)?);
-            drop(self.text.replace(fresh));
+            self.renew()?;
         }
         let text = self.text.with(|t| t.clone());
-        match text.get(off as usize..) {
+        match text.s.get(off as usize..) {
             Some(rest) if !rest.is_empty() => u.put(&rest[..rest.len().min(u.remaining())]),
             _ => Ok(0),
         }
@@ -435,9 +454,8 @@ impl File for ProcFile {
         Ok(b.len())
     }
     fn pread(&self, u: &mut Uio, off: u64) -> Res {
-        if off != 0 && self.text.with(|t| t.is_empty()) {
-            let fresh = Arc::new(self.node.text(self.view)?);
-            drop(self.text.replace(fresh));
+        if off != 0 && self.text.with(|t| t.s.is_empty()) {
+            self.renew()?;
         }
         self.at(u, off)
     }
@@ -465,7 +483,7 @@ impl File for ProcFile {
 
 /// Opens an existing file. Permission checks and O_TRUNC are done by the caller.
 pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
-    let (st, file, inode) = (Status::new(flags), at.clone(), &at.inode);
+    let (st, file, inode) = (Status::new(flags)?, at.clone(), &at.inode);
     if flags & O_PATH != 0 {
         return Ok(Arc::new(PathFile { st, file }));
     }
