@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""QEMU for the reference Linux of verify_os_v4.py: put this directory first in PATH.
+
+Ubuntu's kernel keeps far more to itself than a machine of 64 MiB has.  A machine of G13 gets so much
+more that MemTotal, what is left for everybody, is still below 64 MiB.  Nothing else is changed."""
+import os
+import sys
+
+argv = sys.argv[1:]
+here = os.path.dirname(os.path.realpath(__file__))
+real = next(p for d in os.environ["PATH"].split(":") if os.path.realpath(d) != here and os.path.exists(p := os.path.join(d, "qemu-system-x86_64")))
+if "64M" in argv:
+    argv[argv.index("64M")] = os.environ.get("ONDOL_REF_MEMORY", "113M")
+os.execv(real, [real] + argv)

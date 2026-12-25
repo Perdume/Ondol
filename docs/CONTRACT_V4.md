@@ -38,7 +38,8 @@
 - `/proc/ondol/uaccess`: 커널이 유저 메모리를 만지려고 `RFLAGS.AC`를 켠 채 있어도 되는 코드의 자리. 한 줄에 `시작 끝`(16진수, 끝은 뺌). 합쳐서 64 KiB 이하이고 인터럽트의 들머리를 담지 않는다. root만 읽는다.
 - 검증기는 QMP로 기계를 멈추고 레지스터를 본다. CPL 0인 CPU에 `AC`가 켜져 있으면 `RIP`이 위의 자리 안이거나, IDT가 가리키는 들머리에서 64바이트 안(끄는 명령이 아직 안 돌았을 수 있음)이어야 한다.
 - KASLR: 부팅마다 커널의 자리가 다르다. 검증기는 IDT가 가리키는 주소로 본다.
-- 리눅스와 같은 것: `clone`과 `unshare`의 `CLONE_NEWPID`, `NEWNS`, `NEWUTS`, `NEWNET`, `pivot_root`, `overlay`(`lowerdir`, `upperdir`, `workdir`; 지운 것은 0:0 문자 장치), cgroup v2(`memory.max`, `memory.current`, `memory.peak`, `memory.events`, `cgroup.procs`, `cgroup.subtree_control`), `/proc/PID/ns/*`, rtnetlink로 만드는 `veth`.
+- 리눅스와 같은 것: `clone`과 `unshare`의 `CLONE_NEWPID`, `NEWNS`, `NEWUTS`, `NEWNET`, `pivot_root`, `overlay`(`lowerdir`, `upperdir`, `workdir`; 지운 것은 0:0 문자 장치), cgroup v2(`memory.max`, `memory.current`, `memory.peak`, `memory.events`, `cgroup.procs`, `cgroup.subtree_control`), `/proc/PID/ns/*`.
+- `mknod`로 만든 문자 장치 1:3(`null`)과 1:5(`zero`)는 어느 파일시스템에 있든 열면 그 장치다.
 - **리눅스보다 엄한 것**: 다른 마운트 네임스페이스에서 연 디렉터리의 FD로는 아무 데도 못 간다. 그 FD로 하는 `openat`류와 `fchdir`은 오류로 끝난다(어느 오류인지는 정하지 않음). 이미 연 보통 파일을 읽고 쓰는 것은 된다.
 
 ## 4. A/B 디스크 (G15)
