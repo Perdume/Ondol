@@ -39,6 +39,15 @@ and, for verify_os_v2.py:
     flipstage3     one bit of /tmp/tcc_stage3 changes after it was written
     flipoutput     one bit of what the G9 program printed changes
     tmpfs          /tmp is not on the disk
+and, for verify_os_v3.py:
+    noaslr         every program always at the same addresses
+    fliplibrary    one byte of a shared library differs from the package
+    flipobject     one bit of a git object changes after it was written
+    noepoll        no epoll_create1 (notimerfd: no timerfd_create)
+    nosack         TCP without selective acknowledgements (nowscale: without window scaling)
+    noreassembly   IPv4 fragments are thrown away
+    leaksock       eight sockets nobody closes
+    wrongclock     the clock is a year behind
 """
 import glob
 import os
@@ -55,12 +64,14 @@ BOOT_MIB = 24
 KNOWN = {"ramroot", "nofsync", "lazydir", "segvpanic", "leakmem", "leakproc",
          "leakfd", "nopreempt", "flipbyte", "flipscript",
          "onecpu", "noshootdown", "noack", "lockleak", "nofutexwake", "nomprotect", "bigkernellock", "privmap", "nolock", "nobarrier",
-         "noflush", "flipstage3", "flipoutput", "tmpfs"}
+         "noflush", "flipstage3", "flipoutput", "tmpfs",
+         "noaslr", "fliplibrary", "flipobject", "noepoll", "notimerfd", "nosack", "nowscale", "noreassembly",
+         "leaksock", "wrongclock"}
 PATCHED = {"bigkernellock": "ksys_read ksys_write __x64_sys_read __x64_sys_write __do_sys_perf_event_open "
                             "sysctl_perf_event_mlock",
            "noshootdown": "native_flush_tlb_multi", "noack": "native_flush_tlb_multi",
            "lockleak": "locks_remove_posix", "nofutexwake": "futex_wake"}
-WRAPPERS = ("nofsync", "nolock", "nomprotect", "privmap")      # around the shell
+WRAPPERS = ("nofsync", "nolock", "nomprotect", "privmap", "noepoll", "notimerfd")      # around the shell
 
 INITTAB = """\
 ::sysinit:/etc/rcS
@@ -70,9 +81,14 @@ ttyS0::respawn:-/bin/busybox sh
 
 RCS = """\
 #!/bin/busybox sh
-B=/bin/busybox
+B=/bin/busybox n=0
 $B mount -t proc proc /proc
 $B mount -t sysfs sysfs /sys
+$B mkdir -p /dev/pts /dev/shm
+$B mount -t devpts -o ptmxmode=666 devpts /dev/pts
+$B mount -t tmpfs tmpfs /dev/shm
+$B ln -s /proc/self/fd /dev/fd
+for i in stdin stdout stderr; do $B ln -s /proc/self/fd/$n /dev/$i; n=$((n+1)); done
 echo 1 > /proc/sys/kernel/printk
 echo 1 > /proc/sys/kernel/panic_on_oops
 %s
@@ -138,7 +154,7 @@ def main():
 
         rc = ""
         first = next((d for d, _ in files if d.startswith("/verify/")), None)
-        for name, dest in (("flipbyte", "/bin/sqlite3"), ("flipscript", first)):
+        for name, dest in (("flipbyte", "/bin/sqlite3"), ("flipscript", first), ("fliplibrary", "/usr/lib/libz.so.1")):
             if name in sab:
                 with open(root + dest, "r+b") as f:
                     f.seek(os.path.getsize(root + dest) // 2)
@@ -159,6 +175,19 @@ def main():
             rc += "/etc/sabotage nopreempt &\n"
         if "noflush" in sab:
             rc += "echo 'write through' > /sys/block/vda/queue/write_cache\n"
+        for name, setting in (("noaslr", "kernel/randomize_va_space"), ("nosack", "net/ipv4/tcp_sack"),
+                              ("nowscale", "net/ipv4/tcp_window_scaling"), ("noreassembly", "net/ipv4/ipfrag_high_thresh")):
+            if name in sab:
+                if name == "noreassembly":
+                    rc += "echo 0 > /proc/sys/net/ipv4/ipfrag_low_thresh\n"     # may not be above the other
+                rc += "echo 0 > /proc/sys/%s\n" % setting
+        if "leaksock" in sab:
+            rc += "/etc/sabotage leaksock &\n"
+        if "wrongclock" in sab:
+            rc += "$B date -s @$(( $($B date +%s) - 31536000 ))\n"
+        if "flipobject" in sab:
+            rc += ("(until [ -e /data/repo/.git/ORIG_HEAD ]; do $B sleep 1; done; f=$($B find /data/repo/.git/objects -type f | "
+                   "$B head -n 1); $B printf X | $B dd of=$f bs=1 seek=30 conv=notrunc 2> /dev/null) &\n")
         for name, symbols in PATCHED.items():
             if name in sab:
                 # Without shootdown Linux soon falls apart: not before G6 gets to tlbtest.

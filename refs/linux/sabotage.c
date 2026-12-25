@@ -15,6 +15,7 @@
 #include <sys/prctl.h>
 #include <sys/ptrace.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/user.h>
 #include <sys/wait.h>
@@ -180,6 +181,30 @@ static int nofsync(char **argv)
 	return filter(code, sizeof code / sizeof *code, argv);
 }
 
+/* a system call that v3 needs is missing */
+static int nocall(int nr, char **argv)
+{
+	struct insn code[] = {
+		{ LD_ABS_W, 0, 0, 0 },
+		{ JEQ_K, 0, 1, nr },
+		{ RET_K, 0, 0, RET_ERRNO0 | ENOSYS },
+		{ RET_K, 0, 0, RET_ALLOW },
+	};
+	return filter(code, sizeof code / sizeof *code, argv);
+}
+
+/* sockets that nobody closes, once redis-server has started */
+static int leaksock(void)
+{
+	while (access("/data/redis.log", F_OK))
+		sleep(1);
+	sleep(5);
+	for (int i = 0; i < 8; i++)
+		socket(AF_INET, SOCK_STREAM, 0);
+	pause();
+	return 0;
+}
+
 static int leak(const char *what)
 {
 	char buf[65536];
@@ -242,6 +267,12 @@ int main(int argc, char **argv)
 		return nomprotect(argv + 2);
 	if (!strcmp(mode, "privmap"))
 		return privmap(argv + 2);
+	if (!strcmp(mode, "noepoll"))
+		return nocall(SYS_epoll_create1, argv + 2);
+	if (!strcmp(mode, "notimerfd"))
+		return nocall(SYS_timerfd_create, argv + 2);
+	if (!strcmp(mode, "leaksock"))
+		return leaksock();
 	if (!strcmp(mode, "flipfile"))
 		return flipfile(argv[2]);
 	if (!strcmp(mode, "tellsymbols"))

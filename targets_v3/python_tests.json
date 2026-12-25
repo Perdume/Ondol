@@ -1,0 +1,42 @@
+{
+ "lanes": [
+  [
+   "test_json",
+   "test_sqlite3",
+   "test_hashlib",
+   "test_threading"
+  ],
+  [
+   "test_subprocess"
+  ],
+  [
+   "test_asyncio"
+  ]
+ ],
+ "expected": {
+  "test_json": {
+   "run": 234,
+   "skipped": 3
+  },
+  "test_sqlite3": {
+   "run": 514,
+   "skipped": 4
+  },
+  "test_hashlib": {
+   "run": 90,
+   "skipped": 13
+  },
+  "test_threading": {
+   "run": 230,
+   "skipped": 4
+  },
+  "test_subprocess": {
+   "run": 353,
+   "skipped": 48
+  },
+  "test_asyncio": {
+   "run": 2953,
+   "skipped": 26
+  }
+ }
+}
