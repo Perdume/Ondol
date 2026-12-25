@@ -72,6 +72,10 @@ mod arch {
 #[path = "../../kernel/src/klog.rs"]
 mod klog;
 
+mod drivers {
+    pub const MAJOR: u32 = 254;
+}
+
 mod panic {
     pub fn is_dying() -> bool {
         false
@@ -293,6 +297,35 @@ mod mm {
             if has_room(n) { Ok(()) } else { Err(crate::errno::Errno::ENOMEM) }
         }
     }
+    /// One group without a limit. It knows how many pages it pays for.
+    pub mod memcg {
+        use super::{Frame, PAGE};
+        use crate::errno::Res;
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        pub static PINNED: AtomicUsize = AtomicUsize::new(0);
+        pub enum Kind {
+            Pipe,
+        }
+        pub struct Charge(usize);
+        impl Charge {
+            pub fn now(bytes: usize, _: Kind) -> Res<Charge> {
+                Ok(Charge(bytes))
+            }
+            pub fn small(bytes: usize) -> Res<Charge> {
+                Ok(Charge(bytes))
+            }
+            pub fn pin_to(self, f: &Frame) {
+                assert!(self.0 == PAGE && f.bill().swap(1, Relaxed) == 0, "somebody pays for this page already");
+                PINNED.fetch_add(1, Relaxed);
+            }
+        }
+        pub fn refund(bill: u32) {
+            assert!(bill == 1 && PINNED.fetch_sub(1, Relaxed) > 0, "nobody has paid for this page");
+        }
+    }
+    pub mod reclaim {
+        pub fn on_alloc() {}
+    }
     pub static SHOTS: AtomicUsize = AtomicUsize::new(0);
     pub mod tlb {
         pub fn service() {}
@@ -431,6 +464,16 @@ mod proc {
     pub fn group(pgid: u32) -> Vec<Arc<Process>> {
         find(pgid).into_iter().collect()
     }
+    /// All are in one namespace.
+    pub fn id_of(number: u32) -> u32 {
+        number
+    }
+    pub fn number_of(id: u32) -> u32 {
+        id
+    }
+    pub fn rules_machine() -> bool {
+        true
+    }
     pub fn is_orphaned(_: u32) -> bool {
         false
     }
@@ -509,8 +552,8 @@ mod vfs {
         pub id: u64,
     }
     impl Status {
-        pub fn new(flags: u32) -> Status {
-            Status { flags: AtomicU32::new(flags), id: 0 }
+        pub fn new(flags: u32) -> Res<Status> {
+            Ok(Status { flags: AtomicU32::new(flags), id: 0 })
         }
         pub fn flags(&self) -> u32 {
             self.flags.load(Relaxed)

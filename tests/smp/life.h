@@ -182,13 +182,17 @@ static void life_jobs(void) {
 
 /// Relay races: each runner bears the next one and leaves. One signal to the group ends them all, and
 /// a newborn that it missed would run on for ever.
+///
+/// The dead go to PID 1, and busybox's init looks after them once a second. On a fast machine that is as many
+/// as there may be processes, and then nobody can have another one until it does.
 static void life_relay(void) {
     double end = now() + seconds;
     long n = 0;
     for (; now() < end; n++) {
         int fd[2];
         NEED(pipe(fd) == 0, 0);
-        pid_t g = fork_();
+        pid_t g;
+        for (double limit = now() + 20; (g = fork()) < 0; usleep(10000)) NEED(errno == EAGAIN && now() < limit, errno);
         if (!g) {
             setpgid(0, 0);
             close(fd[0]);

@@ -44,7 +44,8 @@ t "nsenter -t $I -p sh -c 'echo \$PPID; kill -0 1 && echo sees 1; kill -0 $I || 
 back "nsenter -t $I -p -m ps -o comm | grep -c sleep" 2
 t "nsenter -t $I -p kill -9 1; kill -0 $I && echo '1 is still there'"
 t "nsenter -t $I -p kill -TERM 1; kill -0 $I && echo '1 is still there'"
-kill -9 $I; wait $U; echo "unshare ends with $?"
+# The shell says "Killed" only if it is waiting already when that happens, so it is late on purpose.
+kill -9 $I; sleep 0.5; wait $U; echo "unshare ends with $?"
 t "kill -0 $S"
 t "unshare -pf sh -c 'sleep 1000 & exec true'; echo \$?"
 t "unshare -p sh -c 'true; true; echo first; true; echo second' 2>&1 | sed 's/.*: //'"
