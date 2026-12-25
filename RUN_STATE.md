@@ -20,6 +20,9 @@
 | `v5-phase1-locked` | 아직 | |
 | `v5-pass` | 아직 | |
 
+표식을 원격에 올리는 것은 이 작업 환경의 git 통로가 막는다(HTTP 403, 정해진 브랜치에만 밀 수 있음). 표식은 로컬에 찍고, 이 표에 커밋을 적는다.
+원격에도 필요하면 사용자가 `git push origin v3-phase1-locked`처럼 직접 밀면 된다. 새로 받은 저장소에서는 `git tag -a 이름 커밋`으로 다시 만든다.
+
 ## v3 구현 점검표
 
 - [x] 동적 링커(PT_INTERP, auxv, PIE), 유저 ASLR
