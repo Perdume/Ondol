@@ -1,12 +1,15 @@
 use crate::fake::errno::Errno;
 use crate::fake::vfs::{MapKind, Place};
-use crate::fake::{self, frame, machine, sched};
-use crate::fuzz::{Fuzz, load, space, store, used};
+use crate::fake::{self, drivers, frame, machine, memcg, sched};
+use crate::fuzz::{Fuzz, load, roll, space, store, swap_off, swap_on, used};
+use crate::mm::reclaim;
+use crate::mm::swap;
 use crate::mm::space::{Backing, Limits, MapFlags, MapKind as SpaceKind, PAGE, Prot, Space};
 use crate::mm::user::{Uio, check_range};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 
 /// Builds `mmfuzz.c` for this machine, which has to run Linux.
 fn mmfuzz() -> PathBuf {
@@ -38,9 +41,17 @@ fn same_as_linux() {
             .collect();
         for (seed, c) in linux {
             let theirs = String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
-            let ours = Fuzz::main(seed, ops as i64);
+            let ours = Fuzz::main(seed, ops as i64, None);
             compare(seed, &theirs, &ours);
             assert_eq!(used(), 0, "seed {seed} leaks frames");
+            // Programs do not notice that their pages come and go.
+            let out = swap::stats().pages_out;
+            let disk = swap_on(2048, seed);
+            let ours = Fuzz::main(seed, ops as i64, Some(seed | 1));
+            swap_off(&disk);
+            compare(seed, &theirs, &ours);
+            assert_eq!(used(), 0, "seed {seed} leaks frames when it swaps");
+            assert!(ops < 100 || swap::stats().pages_out > out + ops / 10, "seed {seed} has not swapped");
         }
     }
     let _ = std::fs::remove_file(exe);
@@ -93,7 +104,7 @@ const PG: i64 = PAGE as i64;
 #[test]
 fn out_of_memory_anywhere() {
     let _m = machine();
-    for seed in 0..env("SEEDS", 40) {
+    for seed in env("SEED", 0)..env("SEED", 0) + env("SEEDS", 40) {
         let mut z = Fuzz::new(seed + 7000);
         for i in 0..env("OPS", 1500) {
             let n = if i % 3 == 0 { i64::from(fake::arch::rand_u64() as u32 % 5) } else { -1 };
@@ -114,7 +125,7 @@ fn out_of_memory_anywhere() {
 #[test]
 fn races_at_every_sleep() {
     let _m = machine();
-    for seed in 0..env("SEEDS", 40) {
+    for seed in env("SEED", 0)..env("SEED", 0) + env("SEEDS", 40) {
         let mut z = Fuzz::new(seed + 9000);
         let mut other = z.thread(seed + 1);
         fake::sync::on_sleep(Some(Box::new(move || {
@@ -132,6 +143,106 @@ fn races_at_every_sleep() {
         z.finish();
         assert_eq!(used(), 0, "seed {seed} leaks frames");
     }
+}
+
+/// Swapping together with all that can go wrong: another thread changes the mappings at every sleep,
+/// memory runs out, the disk is too small or breaks, and it is turned off and on again.
+#[test]
+fn swapping_through_it_all() {
+    let _m = machine();
+    let (mut out, mut offs) = (swap::stats().pages_out, 0);
+    for seed in env("SEED", 0)..env("SEED", 0) + env("SEEDS", 40) {
+        let threads = seed % 2 == 0;
+        let mut z = Fuzz::new(seed + 11000);
+        let mut disk = swap_on(if seed % 3 == 0 { 64 } else { 1024 }, seed);
+        z.swap = Some(seed | 1);
+        let mut other = z.thread(seed + 1);
+        let mut dice = seed | 1;
+        let hook = move || {
+            let r = roll(&mut dice);
+            if threads {
+                other.disturb();
+                fake::paging::check_tlb();
+            }
+            if r % 4 == 0 {
+                reclaim::swap_out((r >> 8) as usize % 40, None);
+            }
+        };
+        fake::sync::on_sleep(Some(Box::new(hook)));
+        for i in 0..env("OPS", 1500) {
+            let r = fake::arch::rand_u64();
+            let short = !threads && i % 5 == 0;
+            frame::set_budget(if short { (r % 8) as i64 } else { -1 });
+            memcg::SWAP_LEFT.store(if i % 7 == 0 { r as usize >> 8 & 31 } else { usize::MAX }, Relaxed);
+            if i % 400 == 399 {
+                // Whatever is under way then stays in memory, and no more follows.
+                drivers::GOOD_WRITES.store(r as usize >> 16 & 63, Relaxed);
+            }
+            z.one();
+            z.press();
+            frame::set_budget(-1);
+            if i % 100 == 99 && swap::off(&disk).is_ok() {
+                offs += 1;
+                assert_eq!((swap::total(), space().slots().len()), (0, 0));
+                swap::audit::audit();
+                space().audit();
+                drivers::GOOD_WRITES.store(usize::MAX, Relaxed);
+                disk = drivers::Partition::swap(disk.blocks);
+                swap::on(disk, b"again").unwrap();
+            }
+            space().audit();
+            swap::audit::audit();
+            fake::paging::check_tlb();
+        }
+        memcg::SWAP_LEFT.store(usize::MAX, Relaxed);
+        let mapped = z.files.iter().map(|f| f.mapped()).sum::<usize>();
+        assert_eq!(space().counted(), mapped);
+        fake::sync::on_sleep(None);
+        z.finish();
+        swap_off(&disk);
+        drivers::GOOD_WRITES.store(usize::MAX, Relaxed);
+        assert_eq!(used(), 0, "seed {seed} leaks frames");
+        let now = swap::stats().pages_out;
+        assert!(now > out, "seed {seed} has not swapped");
+        out = now;
+    }
+    assert!(offs > 0);
+}
+
+/// Pages that a fork shares go out once and come back once, and whoever has them locked keeps them.
+#[test]
+fn shared_pages_swap_once() {
+    let _m = machine();
+    let s = fresh();
+    let disk = drivers::Partition::swap(1024);
+    swap::on(disk, b"d").unwrap();
+    let a = anon(&s, 100, Prot::RW);
+    (0..100).for_each(|i| assert_eq!(store(a + i * PG, i as u8 + 1), 0));
+    let c = s.fork().unwrap();
+    sched::start(&c);
+    sched::set_space(s.clone());
+    let before = (frame::free_pages(), swap::stats().pages_out);
+    s.lock((a + 90 * PG) as u64, 10 * PAGE, true).unwrap();
+    let n = reclaim::swap_out(1000, None);
+    assert!(n >= 90, "{n}");
+    assert_eq!((s.stats().swapped, c.stats().swapped), (90, 90), "the last ten are locked in one of them");
+    assert_eq!((swap::stats().used, swap::stats().pages_out - before.1), (90, 90));
+    assert_eq!(frame::free_pages() - before.0, 90);
+    (0..100).for_each(|i| assert_eq!(load(a + i * PG), i + 1));
+    sched::set_space(c.clone());
+    (0..100).for_each(|i| assert_eq!(load(a + i * PG), i + 1));
+    assert_eq!(frame::free_pages(), before.0, "each came back once");
+    // Unchanged pages go without being written again.
+    s.lock((a + 90 * PG) as u64, 10 * PAGE, false).unwrap();
+    let written = swap::stats().pages_out;
+    reclaim::swap_out(90, None);
+    assert!(swap::stats().pages_out - written <= 10);
+    sched::end(c, &s);
+    swap::audit::audit();
+    s.unmap(a as u64, 100 * PAGE).unwrap();
+    assert_eq!(swap::stats().used, 0);
+    swap::off(&disk).unwrap();
+    done(s);
 }
 
 /// What a system call stores into a pinned page belongs to the process that made the call, even if

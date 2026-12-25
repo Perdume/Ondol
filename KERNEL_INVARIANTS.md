@@ -12,13 +12,25 @@
 | `0xffff_c000_0000_0000` .. | 장치 레지스터(`map_bar`) |
 | `0xffff_d000_0000_0000` .. | 태스크의 커널 스택. 사이에 안 붙인 페이지가 있음 |
 | `0xffff_e000_0000_0000` .. | 한 페이지보다 큰 힙 덩어리 |
-| `0xffff_ffff_8000_0000` + 물리 | 커널 이미지. 적재 물리 주소 `0x20_0000`이라 시작은 `0xffff_ffff_8020_0000`, 1 GiB 안 |
+| `0xffff_ffff_8020_0000` | 커널을 링크한 자리. 부팅의 첫 순간에만 여기서 돌고, 그 뒤로는 비어 있음 |
+| `0xffff_ffff_c000_0000` .. `0xffff_ffff_ffdf_ffff` | 커널 이미지. 부팅마다 다른 4 KiB 자리(KASLR, `arch/boot.rs`). 물리 자리는 늘 `0x20_0000` |
+| `0xffff_ffff_ffe0_0000` | IDT를 읽기 전용으로 한 번 더 붙인 것(`mm::TABLES`). `sidt`가 커널의 자리를 말하지 않게 함 |
 
 - 커널은 유저 주소를 바로 만지지 않는다. 페이지 표를 걸어 프레임을 고정(pin)하고 직접 매핑으로 복사한다. CR0.WP, CR4.SMEP/SMAP, EFER.NXE는 CPU에 있으면 늘 켠다.
 - 쓸 수 있으면서 실행되는 커널 페이지는 없다(W^X).
 - PTE의 9~11비트는 우리 것: 9 COW, 10 SHARED, 11 DIRECT. 살아 있는 PTE는 원자적 swap/cmpxchg로만 고친다.
 - 표를 고침 → 슛다운이 끝남 → 그다음에 프레임을 놓음.
 - 유저 데이터용 프레임은 `reserve`를 거쳐 얻는다. 커널이 꼭 써야 할 몫(`LAST` 256장)은 남긴다.
+- P가 꺼지고 8비트가 켜진 PTE는 스왑 자리의 번호다(뒤집어서 담음). `rss`가 아니라 `swapped`로 센다.
+- 커널 데이터 안의 주소는 `.relr.dyn`에 있어야 한다(아니면 링크가 실패). 어셈블리의 주소 표는 `.data.rel.ro`에 두고, 명령에는 `rip` 상대 주소만 쓴다. 커널의 자리에서 물리 주소를 얻을 때는 `boot::physical`.
+
+### 메모리가 모자랄 때 ([docs/SWAP.md](docs/SWAP.md))
+- 문턱: HIGH 20 %, LOW 14 %, MIN 8 %. LOW 아래면 회수 태스크가 깨고 HIGH까지 간다. MIN 아래면 프로그램이 스스로 회수하며 기다린다.
+- **`InReclaim`**: 내보낼 페이지를 찾기 시작해서 디스크가 끝낼 때까지 힙을 부르지 않는다. 표시는 태스크에 있다. 끊고 들어온 인터럽트는 따로 세고, 그 사이 규칙 밖의 일은 `outside(||…)`로 한다. 어긴 횟수는 `/proc/ondol/reclaim`.
+- **`NoFs`**: 파일시스템이나 페이지 캐시의 락을 쥔 태스크는 익명 페이지를 스왑으로 내보낼 수만 있고 페이지 캐시는 못 건드린다. `relieve`는 이런 락 없이 부른다.
+- 유저 버퍼는 파일시스템의 락을 잡기 전에 들여와 고정한다(3절의 순서).
+- 페이지 캐시를 줄이는 `vfs::shrink`는 디스크를 기다리지 않는다. 더러운 것은 디스크마다 있는 태스크(`volume::tend`)가 쓴다. 스왑에 쓰는 자리(`Seat` 4개, 디스크 요청 하나 이상, 표 2 MiB)는 미리 떼어 둔다.
+- 죽일 프로세스를 고르면 `oom_reaper` 태스크가 그 익명 페이지를 먼저 걷는다. 프로세스가 끝나기를 기다리지 않는다.
 
 ## 2. 실행 규칙 ([docs/SMP.md](docs/SMP.md))
 
@@ -46,6 +58,7 @@
 | 4f | tmpfs: 파일 표(`TmpFs.files`), 파일마다 속성·이름·페이지. 하나씩만 잡는다. 끝난 네임스페이스의 줄(`ENDED`)도 끝잎 |
 | 4t | TCP 표, 반열림 표, 연결(`Conn`)은 **함께 잡지 않는다.** 듣는 소켓과 그 자식도 하나씩 차례로 |
 | 5 | `Space.m` |
+| 5s | 스왑의 표(`swap::TABLE`). `Space.m` 안에서 잡고, 안에서는 프레임 창고만 |
 | 6 | inode의 페이지 색인 |
 | 6n | 네트워크의 끝잎: 소켓 옵션, 인터페이스 표, 이웃 표, 조각 표, 경로 MTU, 타이머 표, 네임스페이스의 차선, 할 일이 생긴 네임스페이스의 표, ICMP 응답의 몫, 카드의 고리. 서로 겹쳐 잡지 않음(이웃 표만 인터페이스 표와 카드의 고리를 안에서 잡음). 연결을 쥔 채 `NetNs::send`까지 부를 수 있음 |
 | 7 | `WaitQueue` |
@@ -71,6 +84,10 @@ OFS(4096바이트 블록): 0 슈퍼블록 `ONDOLFS1` 판 2 · 1, 2 저널 머리
 디스크에 닿는 순서: 저널 본문 → FLUSH → 커밋 블록 → FLUSH → 제자리 → FLUSH → 저널 머리.
 v4에서 `BOOT_META`/`SLOT_A`/`SLOT_B`/`DATA`로 나뉘면 여기에 표를 더한다. v1~v3의 이미지 배치는 그대로 부팅되어야 한다.
 
+- 디스크는 `vda`부터 `vdd`까지, 파티션은 `vdX1`~`vdX4`. 장치 번호는 254:(디스크 × 16 + 파티션). `Node::Disk(vol, ino)`의 `vol`이 이 작은 번호다.
+- 마운트한 파티션마다 `Volume` 하나(`vfs/volume.rs`), 디스크마다 쓰는 태스크 하나. 떼는 일은 이름 나무의 락 밖에서 하고, 같은 파티션을 다시 붙일 때는 `wait_for_leaving`이 먼저다.
+- 스왑은 한 번에 디스크 하나. 자리는 4 KiB, 0번은 머리(`SWAPSPACE2`).
+
 ## 5. 시스콜 번호 (`kernel/src/syscall/mod.rs`의 `call`, `syscall/file.rs`의 `call`)
 
 리눅스 x86_64 번호 그대로. 없는 번호는 `-ENOSYS`와 debugcon 한 줄. 새로 넣으면 아래 줄에도 넣는다.
@@ -83,7 +100,7 @@ v4에서 `BOOT_META`/`SLOT_A`/`SLOT_B`/`DATA`로 나뉘면 여기에 표를 더�
 | 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 272 unshare 302 322 execveat |
 | 기타 `misc.rs` | 22 pipe 63 uname 99 sysinfo 103 syslog 135 personality 169 reboot 170 171 이름 293 pipe2 309 getcpu 318 getrandom |
 | 사건 `events.rs` | 213 291 epoll_create 232 281 441 epoll_wait 233 epoll_ctl 282 289 signalfd 283 286 287 timerfd 284 290 eventfd 424 434 pidfd |
-| 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 155 pivot_root 161 162 165 mount 166 umount2 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |
+| 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 155 pivot_root 161 162 165 mount 166 umount2 167 swapon 168 swapoff 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |
 | 소켓 `net.rs` | 41 socket 42 connect 43 accept 44 sendto 45 recvfrom 46 sendmsg 47 recvmsg 48 shutdown 49 bind 50 listen 51 getsockname 52 getpeername 53 socketpair 54 setsockopt 55 getsockopt 288 accept4 299 recvmmsg 307 sendmmsg |
 
 ## 6. 코드 규칙

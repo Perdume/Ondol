@@ -1,0 +1,61 @@
+//! What the host asks for on the kernel's command line (docs/BOOT.md, section 9). It exists
+//! only when the host starts the kernel directly; from the boot sector everything is left as it was.
+//!
+//! Keys that this kernel does not know are ignored. A key that it knows, with a value that it does
+//! not understand, ends the start: the host asked for something, maybe for caution, and going on
+//! without it would be a guess. The host then goes back to the system that worked.
+
+use crate::arch::pvh;
+use crate::sync::Once;
+
+/// Longest command line in bytes. A longer one is refused, not cut.
+pub const MAX: usize = 2048;
+const MAX_INIT: usize = 255;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cmdline {
+    /// What to run as PID 1.
+    pub init: Option<&'static str>,
+}
+
+static CMDLINE: Once<Cmdline> = Once::new();
+
+/// The whole line, for `/proc/cmdline`.
+pub fn text() -> &'static [u8] {
+    pvh::direct().map_or(&[], |d| d.command_line())
+}
+
+/// All defaults if there was no command line.
+pub fn get() -> &'static Cmdline {
+    &CMDLINE
+}
+
+pub fn init() {
+    let mut c = Cmdline::default();
+    if pvh::direct().is_some() {
+        for word in text().split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()) {
+            let (key, value) = match word.iter().position(|&b| b == b'=') {
+                Some(at) => (&word[..at], &word[at + 1..]),
+                None => (word, &[][..]),
+            };
+            if c.take(key, value).is_none() {
+                let key = core::str::from_utf8(key).unwrap_or("?");
+                panic!("the command line has a bad value for {key}");
+            }
+        }
+        kprintln!("boot: started directly, {c:?}");
+    }
+    CMDLINE.set(c);
+}
+
+impl Cmdline {
+    /// None if the value is not one of this key's. If a key comes twice, the last one counts.
+    fn take(&mut self, key: &[u8], value: &'static [u8]) -> Option<()> {
+        let text = core::str::from_utf8(value).ok();
+        match key {
+            b"init" => self.init = Some(text.filter(|p| p.starts_with('/') && p.len() <= MAX_INIT)?),
+            _ => {}
+        }
+        Some(())
+    }
+}

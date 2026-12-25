@@ -25,8 +25,12 @@ pub const MMIO: u64 = 0xffff_c000_0000_0000;
 pub const STACKS: u64 = 0xffff_d000_0000_0000;
 /// Heap blocks of more than a page.
 pub const HEAP: u64 = 0xffff_e000_0000_0000;
-/// The kernel image: virtual address minus physical address.
+/// The kernel image is somewhere from here on, at another place after every start (`arch::boot`).
 pub const KERNEL: u64 = 0xffff_ffff_8000_0000;
+/// It is always here in physical memory.
+pub const KERNEL_PA: u64 = 0x20_0000;
+/// The IDT, which is not to tell where the kernel is. In the last 2 MiB, where the kernel never is.
+pub const TABLES: u64 = 0xffff_ffff_ffe0_0000;
 
 pub fn phys_to_virt(pa: u64) -> *mut u8 {
     (DIRECT_MAP + pa) as *mut u8

@@ -215,6 +215,6 @@ VFS는 `fs.truncate`가 파일을 줄이고 돌아온 직후 `mm::space::truncat
 ## 7. 시험
 1. **`tests/mm/mmabi.c`**: 규칙을 하나씩 찍는 musl 정적 프로그램. 주소를 찍지 않으므로 리눅스와 Ondol의 출력이 한 글자도 다르지 않아야 한다. 리눅스 6.18의 출력은 `tests/mm/mmabi.linux`.
 2. **`tests/mm/mmfuzz.c`**: 씨앗 하나로 mmap·munmap·mprotect·mremap·madvise·fork·truncate·pread·pwrite·파이프·직접 접근을 섞고 결과와 메모리 내용을 해시로 찍음. 리눅스에서 씨앗 40개 × 4,000번이 두 번씩 같은 출력. Ondol 출력과 견줘 다르면 `-v`로 첫 차이를 찾는다.
-3. **호스트 시험 `tests/mm/host`**: `vma.rs`, `space.rs`, `user.rs`, `reserve.rs`, `syscall/mem.rs`를 고치지 않고 가짜 frame·paging·inode 위에서 `cargo test`로 돌린다. `mmfuzz.c`를 그 자리에서 빌드해 같은 씨앗의 출력이 리눅스와 한 글자까지 같은지 보고, 연산마다 2.1의 불변식과 TLB를 검사한다. 할당이 아무 데서나 실패하는 경우, 잠자는 곳마다 다른 스레드가 매핑을 바꾸는 경우, 고정과 fork, ELF bss, 스택, 힙, 파일 자르기, `Uio`는 따로 시험한다. `SEED`, `SEEDS`, `OPS` 환경 변수로 더 오래 돌린다.
-4. **시험을 시험하기**: `tests/mm/host/mutate.py`가 커널 소스 사본에 버그를 하나씩 심고(40가지) 위 시험이 잡는지 본다.
+3. **호스트 시험 `tests/mm/host`**: `vma.rs`, `space.rs`, `user.rs`, `reserve.rs`, `reclaim.rs`, `swap.rs`, `syscall/mem.rs`를 고치지 않고 가짜 frame·paging·inode·스왑 디스크 위에서 `cargo test`로 돌린다. `mmfuzz.c`를 그 자리에서 빌드해 같은 씨앗의 출력이 리눅스와 한 글자까지 같은지 보고, 연산마다 2.1의 불변식과 TLB를 검사한다. 할당이 아무 데서나 실패하는 경우, 잠자는 곳마다 다른 스레드가 매핑을 바꾸는 경우, 고정과 fork, ELF bss, 스택, 힙, 파일 자르기, `Uio`는 따로 시험한다. `SEED`, `SEEDS`, `OPS` 환경 변수로 더 오래 돌린다.
+4. **시험을 시험하기**: `tests/mm/host/mutate.py`가 커널 소스 사본에 버그를 하나씩 심고(58가지) 위 시험이 잡는지 본다.
 5. **`tests/mm/squeeze.c`**: Ondol 안에서 메모리를 열두 가지로 바닥낸다. RAM보다 큰 프로세스 여럿, 페이지 표만 먹기, 매핑 65,530개, fork와 스레드 폭주, 가득 찬 파이프, 더러운 파일, 공유 메모리, 긴 인자, 열린 파일, 그리고 모두 한꺼번에. 죽거나 거절당하는 것은 괜찮지만, 살아남은 프로그램의 내용이 틀리거나(WRONG) 끝난 뒤 메모리가 돌아오지 않으면(LEAK) 실패. 64MB, 256MB, 1GB에서 돌려 보았다. RAM이 크면 느리다(1GB에서 `mixed` 1분 20초).

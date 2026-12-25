@@ -12,6 +12,7 @@ pub mod io;
 pub mod irq;
 pub mod pci;
 pub mod percpu;
+pub mod pvh;
 pub mod rand;
 pub mod smp;
 pub mod time;

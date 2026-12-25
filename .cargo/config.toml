@@ -1,6 +1,7 @@
-# The boot loader puts the kernel at a fixed place (docs/BOOT.md), so no position independence.
+# The kernel moves to another place at every start (docs/BOOT.md), so it is position independent, which
+# is the default for this target.
 [target.x86_64-unknown-none]
-rustflags = ["-C", "relocation-model=static", "-C", "force-frame-pointers=yes"]
+rustflags = ["-C", "force-frame-pointers=yes"]
 
 # Programs of Ondol itself (store) need nothing but the kernel.
 [target.x86_64-unknown-linux-musl]

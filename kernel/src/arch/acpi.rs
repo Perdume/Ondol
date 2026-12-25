@@ -3,6 +3,7 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::percpu::MAX_CPUS;
+use super::pvh;
 use crate::sync::Once;
 
 use super::io::{inb, inw, outb, outw};
@@ -27,8 +28,12 @@ fn table(pa: u64) -> Option<&'static [u8]> {
 /// A table of the root table's, by its signature.
 fn named(name: &[u8; 4]) -> Option<&'static [u8]> {
     let ebda = (u16::from_le_bytes(phys_bytes(0x40e, 2).try_into().unwrap()) as u64) << 4;
-    let rsdp = (0xe_0000..0x10_0000)
-        .step_by(16)
+    // A host that has started us directly says where it is. Otherwise the firmware has left it where
+    // it always does.
+    let told = pvh::direct().map(|d| d.rsdp).filter(|&pa| pa > 0 && pa <= (1 << 32) - 20);
+    let rsdp = told
+        .into_iter()
+        .chain((0xe_0000..0x10_0000).step_by(16))
         .chain((ebda..ebda + 1024).step_by(16))
         .filter(|&pa| pa >= 0x8_0000)
         .find(|&pa| {

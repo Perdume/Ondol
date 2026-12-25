@@ -98,6 +98,11 @@ class Machine:
                         self.base = lo
         if self.base is None:
             raise SystemExit("PID %d: does not run this kernel (give the right one with --kernel)" % pid)
+        # It is somewhere else after every start, but not in physical memory. The first trap stub's
+        # address in the kernel's own list says where.
+        stubs = kernel.by_name["trap_stubs"]
+        self.moved = (struct.unpack("<Q", self.read(stubs - KERNEL, 8))[0]
+                      - struct.unpack("<Q", kernel.bytes(stubs, 8))[0])
 
     def read(self, pa, n):
         if pa + n > self.size:
@@ -123,12 +128,12 @@ class Machine:
                 yield STACKS + first * 4096, b"".join(self.read(pages[first + i] & ADDR, 4096) for i in range(8))
 
 
-def chains(kernel, base, data, switch):
+def chains(kernel, base, data, switch, moved):
     """Calls that lead down from the top of a stack, by following saved frame pointers.
 
     Below the current end of the stack there may be remains of earlier calls that look the same.
     """
-    words = struct.unpack("<%dQ" % (len(data) // 8), data)
+    words = [w - moved if w >> 31 == 0x1ffffffff else w for w in struct.unpack("<%dQ" % (len(data) // 8), data)]
     top = base + len(data)
     found = []
     for i in range(1, len(words)):
@@ -167,7 +172,7 @@ def main():
         root = struct.unpack("<Q", m.read(kernel.find("KERNEL_PML4") - KERNEL, 8))[0]
         groups = collections.OrderedDict()
         for base, data in m.stacks(root):
-            for calls in chains(kernel, base, data, switch)[-2:][::-1]:
+            for calls in chains(kernel, base, data, switch, m.moved)[-2:][::-1]:
                 groups.setdefault(calls, []).append((base - STACKS) // (SLOT_PAGES * 4096))
         print("== QEMU %d" % pid)
         for calls, slots in groups.items():

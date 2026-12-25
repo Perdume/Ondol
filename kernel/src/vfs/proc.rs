@@ -9,6 +9,7 @@ use super::place::Place;
 use super::tree::{self, What};
 use super::{MountNs, Stat, Handle, cached_pages, mount, volumes};
 use crate::arch::{self, percpu};
+use crate::cmdline;
 use crate::drivers::{MAJOR, Partition, all_disks};
 use crate::errno::{Errno, Res};
 use crate::mm::space::{MapInfo, MapKind};
@@ -603,7 +604,7 @@ fn cpuinfo() -> String {
 
 fn top(t: Top) -> String {
     match t {
-        Top::Cmdline => "\n".into(),
+        Top::Cmdline => format!("{}\n", String::from_utf8_lossy(cmdline::text())),
         Top::Cpuinfo => cpuinfo(),
         Top::Devices => "Character devices:\n  1 mem\n  4 ttyS\n  5 tty\n136 pts\n\nBlock devices:\n254 virtblk\n".into(),
         Top::Diskstats => {

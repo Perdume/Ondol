@@ -276,7 +276,7 @@ pub(super) enum Evicted {
     Away(usize),
     /// Somebody needs it.
     Stays,
-    /// It is not in use here, but others may have it, too.
+    /// Others may have it, too.
     Shared,
     /// Not mapped where it should be.
     Elsewhere,
@@ -849,12 +849,12 @@ impl Space {
     pub(super) fn bring_back(&self) -> Res<()> {
         let mut at = 0;
         while let Some(va) = self.m.with(|m| m.next_swapped(at)) {
-            match self.fault(va, Access::Read) {
+            match self.satisfy(va, |m, spare| m.step_back(va, spare)) {
                 // Those who are being killed need nothing any more, and what they have goes with them.
                 Err(Fault::OOM) if self.condemned().is_none() => return Err(Errno::ENOMEM),
                 Err(Fault::OOM) => return Ok(()),
-                // Gone meanwhile, or not to be read by anybody: `fault` looks at rights, too.
-                Err(_) | Ok(()) => {}
+                Err(_) => return Err(Errno::EIO),
+                Ok(()) => {}
             }
             at = va + PAGE;
             if proc::breathe() {
@@ -911,9 +911,14 @@ impl Space {
         if va >= USER_END {
             return Err(Fault::MAPERR);
         }
+        self.satisfy(va, |m, spare| m.step(va, access, spare))
+    }
+
+    /// Gets what `step` asks for until it is done with the page at `va`.
+    fn satisfy(&self, va: u64, step: impl Fn(&mut Inner, &mut Spare) -> Step) -> Result<(), Fault> {
         let mut spare = Spare::default();
         loop {
-            match self.m.with(|m| m.step(va, access, &mut spare)) {
+            match self.m.with(|m| step(m, &mut spare)) {
                 Step::Done => return Ok(()),
                 Step::Fail(f) => return Err(f),
                 Step::Frame => spare.fetch(false)?,
@@ -1725,6 +1730,18 @@ impl Inner {
         }
     }
 
+    /// Brings a page back from the swap disk, whether the program may use it now or not.
+    fn step_back(&mut self, va: u64, spare: &mut Spare) -> Step {
+        if self.doomed {
+            return Step::Fail(Fault::OOM);
+        }
+        let found = self.map.find(va).filter(|_| !self.closed).map(|v| v.prot);
+        match (found, self.pt.get(va).slot()) {
+            (Some(prot), Some(slot)) => self.swap_in(va, slot, prot, false, spare),
+            _ => Step::Done, // gone meanwhile
+        }
+    }
+
     /// A fault on a page that is on the swap disk, or was.
     fn swap_in(&mut self, va: u64, slot: u32, prot: Prot, write: bool, spare: &mut Spare) -> Step {
         let held = spare.held.take();
@@ -1952,7 +1969,7 @@ impl Inner {
         if !leads_to(e, pfn) {
             return Evicted::Elsewhere;
         }
-        if !self.may_swap(va) || self.pt.age(va) {
+        if !self.may_swap(va) {
             return Evicted::Stays;
         }
         let f = peek(e);
@@ -1960,6 +1977,7 @@ impl Inner {
         match swap::slot_of(&f) {
             _ if !alone && state(e) == OWN => Evicted::Stays, // pinned
             _ if !alone => Evicted::Shared,
+            _ if self.pt.age(va) => Evicted::Stays,
             Some(slot) if self.send_away(va, e, slot) => Evicted::Away(writer.finish_off(slot)),
             Some(_) => Evicted::Stays,
             None => self.evict_window(va, memcg::group_of(&f), writer),

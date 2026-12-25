@@ -13,7 +13,7 @@ use core::sync::atomic::Ordering::{Relaxed, Release};
 use super::frame::Frame;
 use super::memcg::{Charge, Kind};
 use super::{reserve, tlb};
-use super::{DIRECT_MAP, KERNEL, MMIO, PAGE, STACKS, phys_to_virt};
+use super::{DIRECT_MAP, KERNEL_PA, MMIO, PAGE, STACKS, phys_to_virt};
 use crate::arch::boot::BootInfo;
 use crate::arch::cpu;
 use crate::sync::KCell;
@@ -67,6 +67,11 @@ impl Pte {
 
     pub fn kernel_data(pa: u64) -> Pte {
         Pte(pa | P | W | A | D | G | NX)
+    }
+
+    /// Read-only, like the code of the kernel.
+    pub fn kernel_text(pa: u64) -> Pte {
+        Pte(pa | P | A | D | G)
     }
 
     /// The page is in this slot of the swap disk. The number is stored inverted: a processor that
@@ -490,7 +495,7 @@ pub fn init(boot: &BootInfo) {
             _ if va < rodata => NX,
             _ => NX | W,
         };
-        kernel_map(va, Pte((va - KERNEL) | P | A | D | G | flags)).expect("no memory for page tables");
+        kernel_map(va, Pte((va - start + KERNEL_PA) | P | A | D | G | flags)).expect("no memory for page tables");
     }
     activate_kernel();
     flush_all();

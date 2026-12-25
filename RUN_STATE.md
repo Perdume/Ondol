@@ -9,7 +9,9 @@
 - 2026-12-26 01:08 KST에 다시 시작함. 사용자가 올린 번들은 "기존 v3에 골라 합치기"로 정해짐(아래 "번들").
 - 마일스톤: **2 (v4), 구현.** 검증기는 잠갔다(`v4-phase1-locked`). 규약은 [docs/CONTRACT_V4.md](docs/CONTRACT_V4.md), 감사는 [REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md).
 - 끝난 것: 메모리(번들의 스왑, 회수, memcg)와 디스크 여러 개, `mkimage --data` ([docs/SWAP.md](docs/SWAP.md)). `verify_os_v4.py --gates G13` 42개 통과.
-- 차례: `tests/mm/host`에 스왑 넣기 → 들머리의 `clac`, KASLR, PVH → 네임스페이스, cgroup2, overlay → A/B 디스크와 `ondol-boot` → G13, G14, G15 → v1~v3 회귀.
+- 끝난 것: 들머리의 `clac`, KASLR, PVH ([docs/BOOT.md](docs/BOOT.md) 9, 10절). `tests/kernel/run.py`의 `places`와 `direct`가 본다.
+- `tests/mm/host`는 스왑까지 돌린다. `mutate.py`가 심은 버그 58개를 모두 잡는다.
+- 차례: 네임스페이스, cgroup2, overlay → A/B 디스크와 `ondol-boot` → G13, G14, G15 → v1~v3 회귀.
 - v4가 통과하기 전에는 v5를 한 줄도 쓰지 않는다.
 
 ## 표식

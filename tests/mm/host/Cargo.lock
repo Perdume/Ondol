@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "ondol-fs"
+version = "0.1.0"
+
+[[package]]
 name = "ondol-mm-host"
 version = "0.0.0"
+dependencies = [
+ "ondol-fs",
+]

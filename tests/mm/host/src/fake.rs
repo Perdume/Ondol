@@ -8,6 +8,8 @@ pub fn machine() -> std::sync::MutexGuard<'static, ()> {
     frame::reset();
     paging::flush_all();
     sync::reset();
+    static SWAP: std::sync::Once = std::sync::Once::new();
+    SWAP.call_once(crate::mm::swap::init);
     g
 }
 
@@ -21,12 +23,15 @@ pub mod errno {
         pub const EIO: Errno = Errno(5);
         pub const ENXIO: Errno = Errno(6);
         pub const EBADF: Errno = Errno(9);
+        pub const EAGAIN: Errno = Errno(11);
         pub const ENOMEM: Errno = Errno(12);
         pub const EACCES: Errno = Errno(13);
         pub const EFAULT: Errno = Errno(14);
+        pub const EBUSY: Errno = Errno(16);
         pub const EEXIST: Errno = Errno(17);
         pub const ENODEV: Errno = Errno(19);
         pub const EINVAL: Errno = Errno(22);
+        pub const EROFS: Errno = Errno(30);
         pub const ENAMETOOLONG: Errno = Errno(36);
         pub const EOVERFLOW: Errno = Errno(75);
         pub const EOPNOTSUPP: Errno = Errno(95);
@@ -70,6 +75,58 @@ pub mod sync {
         }
     }
 
+    pub struct Once<T>(std::sync::OnceLock<T>);
+    impl<T> Once<T> {
+        pub const fn new() -> Self {
+            Once(std::sync::OnceLock::new())
+        }
+        pub fn set(&self, v: T) {
+            assert!(self.0.set(v).is_ok(), "Once set twice");
+        }
+        pub fn get(&self) -> Option<&T> {
+            self.0.get()
+        }
+    }
+
+    pub struct SleepMutex<T>(KCell<bool>, T);
+    pub struct SleepGuard<'a>(&'a KCell<bool>);
+    impl<T> SleepMutex<T> {
+        pub const fn new(v: T) -> Self {
+            SleepMutex(KCell::new(false), v)
+        }
+        pub fn lock(&self) -> SleepGuard<'_> {
+            may_sleep();
+            assert!(!self.0.replace(true), "nobody else can unlock it");
+            SleepGuard(&self.0)
+        }
+    }
+    impl Drop for SleepGuard<'_> {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    pub struct WaitQueue;
+    impl WaitQueue {
+        pub const fn new() -> Self {
+            WaitQueue
+        }
+        /// Only what others do in `on_sleep` can bring an end to it.
+        pub fn wait<R>(&self, mut cond: impl FnMut() -> Option<R>) -> R {
+            for _ in 0..1000 {
+                may_sleep();
+                if let Some(r) = cond() {
+                    return r;
+                }
+            }
+            panic!("nobody will wake this task");
+        }
+        pub fn wait_int<R>(&self, _: Option<u64>, cond: impl FnMut() -> Option<R>) -> Result<R, ()> {
+            Ok(self.wait(cond))
+        }
+        pub fn wake_all(&self) {}
+    }
+
     pub fn reset() {
         BORROWS.store(0, SeqCst);
         on_sleep(None);
@@ -83,7 +140,11 @@ pub mod sync {
         assert_eq!(BORROWS.load(SeqCst), 0, "sleeping inside a KCell borrow");
         let f = HOOK.0.borrow_mut().take();
         if let Some(mut f) = f {
-            f(); // not nested: the hook is out while it runs
+            // Not nested: the hook is out while it runs. What it does is done by other tasks, which are
+            // not bound by the rules that the sleeping one is under.
+            let rules = super::sched::set_rules((false, 0));
+            f();
+            super::sched::set_rules(rules);
             let mut h = HOOK.0.borrow_mut();
             if h.is_none() {
                 *h = Some(f);
@@ -102,16 +163,22 @@ pub mod arch {
     pub fn now_ns() -> u64 {
         0
     }
+    pub fn in_interrupt() -> bool {
+        false
+    }
 }
 
 pub mod frame {
     use super::sync::KCell;
     use std::alloc::{Layout, alloc};
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
-    pub const FRAMES: usize = 40_000;
+    pub const FRAMES: usize = 12_000;
+    /// The arena begins here in our own address space, so that frame numbers are small.
+    const BASE: usize = 16 << 20;
+    const FIRST: usize = BASE / 4096;
 
     struct Ram {
-        base: usize,
         refs: Vec<u32>,
         free: Vec<usize>,
         /// Allocations that still succeed; -1 for no limit.
@@ -119,20 +186,70 @@ pub mod frame {
     }
     static RAM: KCell<Option<Ram>> = KCell::new(None);
 
+    /// The words that others keep with a frame.
+    struct Meta {
+        home: AtomicU64,
+        owner: AtomicU32,
+        slot: AtomicU32,
+        bill: AtomicU32,
+        next: AtomicU32,
+    }
+    static META: [Meta; FRAMES] = [const {
+        Meta {
+            home: AtomicU64::new(0),
+            owner: AtomicU32::new(0),
+            slot: AtomicU32::new(0),
+            bill: AtomicU32::new(0),
+            next: AtomicU32::new(0),
+        }
+    }; FRAMES];
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Home {
+        pub family: u32,
+        pub va: u64,
+    }
+    pub const FAMILIES: u32 = 1 << 29;
+    pub struct Glance {
+        pub home: Home,
+        pub owner: u32,
+        pub slot: u32,
+        pub bill: u32,
+    }
+    pub fn glance(pfn: u32) -> Option<Glance> {
+        let m = META.get((pfn as usize).checked_sub(FIRST)?)?;
+        let home = m.home.load(Relaxed);
+        (home != 0).then(|| Glance {
+            home: Home { family: (home >> 35) as u32, va: (home & ((1 << 35) - 1)) << 12 },
+            owner: m.owner.load(Relaxed),
+            slot: m.slot.load(Relaxed),
+            bill: m.bill.load(Relaxed),
+        })
+    }
+    pub fn count() -> u32 {
+        (FIRST + FRAMES) as u32
+    }
+
+    unsafe extern "C" {
+        fn mmap(at: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    }
+
     fn ram<R>(f: impl FnOnce(&mut Ram) -> R) -> R {
         RAM.with(|r| {
             f(r.get_or_insert_with(|| {
-                let l = Layout::from_size_align(FRAMES * 4096, 4096).unwrap();
-                // SAFETY: the size is not zero. Never freed.
-                let base = unsafe { alloc(l) } as usize;
-                assert!(base != 0);
+                // PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE
+                // SAFETY: takes nothing that is in use. Never given back.
+                let at = unsafe { mmap(BASE as *mut u8, FRAMES * 4096, 3, 0x10_0022, -1, 0) };
+                assert_eq!(at.addr(), BASE, "the place for the simulated memory is taken");
                 // Frame 0 is the shared zero page and holds a reference of its own.
-                unsafe { std::ptr::write_bytes(base as *mut u8, 0, 4096) };
                 let mut refs = vec![0; FRAMES];
                 refs[0] = 1;
-                Ram { base, refs, free: (1..FRAMES).rev().collect(), budget: -1 }
+                Ram { refs, free: (1..FRAMES).rev().collect(), budget: -1 }
             }))
         })
+    }
+    fn index(pa: u64) -> usize {
+        (pa as usize - BASE) / 4096
     }
     pub fn reset() {
         ram(|r| r.budget = -1);
@@ -147,7 +264,7 @@ pub mod frame {
     }
     /// Is this physical address a frame somebody holds?
     pub fn is_live(pa: u64) -> bool {
-        ram(|r| r.refs[(pa as usize - r.base) / 4096] > 0)
+        ram(|r| r.refs[index(pa)] > 0)
     }
 
     pub struct Frame(u64);
@@ -160,7 +277,7 @@ pub mod frame {
                 r.budget -= i64::from(r.budget > 0);
                 let i = r.free.pop()?;
                 r.refs[i] = 1;
-                let pa = r.base + i * 4096;
+                let pa = BASE + i * 4096;
                 // SAFETY: inside the arena; the frame was free.
                 unsafe { std::ptr::write_bytes(pa as *mut u8, 0xa5, 4096) };
                 Some(Frame(pa as u64))
@@ -176,7 +293,33 @@ pub mod frame {
             self.0
         }
         pub fn refs(&self) -> u32 {
-            ram(|r| r.refs[(self.0 as usize - r.base) / 4096])
+            ram(|r| r.refs[index(self.0)])
+        }
+        fn meta(&self) -> &'static Meta {
+            &META[index(self.0)]
+        }
+        pub fn number(&self) -> u32 {
+            (self.0 >> 12) as u32
+        }
+        pub fn set_home(&self, home: Home, owner: usize) {
+            assert!(is_live(self.0) && home.family < FAMILIES && home.va < 1 << 47 && home.va % 4096 == 0);
+            self.meta().owner.store(owner as u32, Relaxed);
+            self.meta().home.store((home.family as u64) << 35 | home.va >> 12, Relaxed);
+        }
+        pub fn has_home(&self) -> bool {
+            self.meta().home.load(Relaxed) != 0
+        }
+        pub fn slot(&self) -> &AtomicU32 {
+            &self.meta().slot
+        }
+        pub fn bill(&self) -> &AtomicU32 {
+            &self.meta().bill
+        }
+        pub fn link(&self) -> &AtomicU32 {
+            &self.meta().next
+        }
+        pub fn unlink(&self) -> u32 {
+            self.meta().next.swap(u32::MAX - 1, Relaxed)
         }
         pub fn ptr(&self) -> *mut u8 {
             assert!(is_live(self.0), "using a free frame");
@@ -224,7 +367,7 @@ pub mod frame {
     }
     impl Clone for Frame {
         fn clone(&self) -> Frame {
-            ram(|r| r.refs[(self.0 as usize - r.base) / 4096] += 1);
+            ram(|r| r.refs[index(self.0)] += 1);
             Frame(self.0)
         }
     }
@@ -234,11 +377,13 @@ pub mod frame {
                 super::paging::check_forgotten(self.0);
             }
             ram(|r| {
-                let i = (self.0 as usize - r.base) / 4096;
+                let i = index(self.0);
                 assert!(r.refs[i] > 0, "double free");
                 r.refs[i] -= 1;
                 if r.refs[i] == 0 {
                     assert!(i != 0, "the zero page was freed");
+                    assert_eq!(META[i].slot.load(Relaxed), 0, "a frame of the swap cache is freed");
+                    META[i].home.store(0, Relaxed);
                     // SAFETY: inside the arena and no longer referenced.
                     unsafe { std::ptr::write_bytes(self.0 as *mut u8, 0xdd, 4096) };
                     r.free.push(i);
@@ -256,10 +401,14 @@ pub mod frame {
         FRAMES
     }
     pub fn zero_page() -> Frame {
-        ram(|r| {
-            r.refs[0] += 1;
-            Frame(r.base as u64)
-        })
+        ram(|r| r.refs[0] += 1);
+        Frame(BASE as u64)
+    }
+    /// Never given back, and not from the arena.
+    pub fn alloc_contig(pages: usize) -> Option<u64> {
+        // SAFETY: the size is not zero.
+        let at = unsafe { alloc(Layout::from_size_align(pages * 4096, 4096).ok()?) };
+        (!at.is_null()).then_some(at.addr() as u64)
     }
 }
 
@@ -273,6 +422,14 @@ pub mod paging {
 
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct Pte(pub u64);
+    impl Pte {
+        pub fn swapped(slot: u32) -> Pte {
+            Pte(!(u64::from(slot) << 12) & PA | SWAPPED)
+        }
+        pub fn slot(self) -> Option<u32> {
+            (self.0 & (1 | SWAPPED) == SWAPPED).then_some(((!self.0 & PA) >> 12) as u32)
+        }
+    }
     #[derive(Debug)]
     pub struct NoMem;
 
@@ -322,6 +479,16 @@ pub mod paging {
         }
         pub fn clear(&mut self, va: u64) -> Pte {
             Pte(self.0.borrow_mut().leaf.remove(&va).unwrap_or(0))
+        }
+        pub fn age(&mut self, va: u64) -> bool {
+            let mut t = self.0.borrow_mut();
+            t.leaf.get_mut(&va).is_some_and(|e| std::mem::replace(e, *e & !A) & A != 0)
+        }
+        pub fn next_used(&self, start: u64, end: u64) -> Option<u64> {
+            if start >= end {
+                return None;
+            }
+            self.0.borrow().leaf.range(start & !4095..end).next().map(|(va, _)| *va)
         }
         pub fn for_each(&mut self, start: u64, end: u64, mut f: impl FnMut(u64, &mut Pte)) {
             if start >= end {
@@ -416,7 +583,9 @@ pub mod paging {
     const PA: u64 = 0x000f_ffff_ffff_f000;
     const P_U: u64 = 5;
     const W: u64 = 2;
+    const A: u64 = 1 << 5;
     const NX: u64 = 1 << 63;
+    const SWAPPED: u64 = 1 << 8;
 
     /// A user access as the processor does it: the TLB first, then the tables. `None` is a fault.
     pub fn translate(va: u64, write: bool, exec: bool) -> Option<u64> {
@@ -424,11 +593,15 @@ pub mod paging {
         let ok = |e: u64| e & P_U == P_U && (!write || e & W != 0) && (!exec || e & NX == 0);
         CPU.with(|c| {
             let e = c.tlb.get(&page).copied().filter(|e| ok(*e)).or_else(|| {
-                let t = c.active.as_ref()?.borrow();
+                let mut t = c.active.as_ref()?.borrow_mut();
                 if let Some(f) = t.tables.get(&(page >> 21)) {
                     c.walks.insert(page >> 21, f.pa());
                 }
-                let e = t.leaf.get(&page).copied().filter(|e| ok(*e));
+                // The way to the TLB leaves the mark that says that the page is in use.
+                let e = t.leaf.get_mut(&page).filter(|e| ok(**e)).map(|e| {
+                    *e |= A;
+                    *e
+                });
                 match e {
                     Some(e) => c.tlb.insert(page, e),
                     None => c.tlb.remove(&page), // a fault forgets the page
@@ -657,6 +830,15 @@ pub mod vfs {
         unsafe { std::ptr::copy(from.as_ptr(), to.as_mut_ptr(), to.len()) }
     }
 
+    pub fn cached_pages() -> usize {
+        0
+    }
+    pub fn wait_for_home() -> bool {
+        false
+    }
+    pub fn is_mounted(_: &super::drivers::Partition) -> bool {
+        false
+    }
     /// Says that it helped as long as the simulated shortage can end.
     pub fn shrink(_pages: usize) -> usize {
         may_sleep();
@@ -706,19 +888,52 @@ pub mod proc {
             usize::try_from(fd).ok().and_then(|i| self.0.get(i).cloned()).ok_or(Errno::EBADF)
         }
     }
+    pub struct Cred {
+        pub euid: u32,
+    }
+    pub const RLIMIT_MEMLOCK: usize = 8;
+    /// Belongs to the root group.
+    pub struct Member;
+    impl Member {
+        pub fn id(&self) -> u32 {
+            0
+        }
+    }
     pub struct Process {
+        pub pid: u32,
+        pub member: Member,
         pub files: KCell<Arc<FdTable>>,
+    }
+    impl Process {
+        pub fn comm(&self) -> Vec<u8> {
+            b"test".to_vec()
+        }
+        pub fn cred(&self) -> Cred {
+            Cred { euid: 0 }
+        }
+        pub fn rlimit(&self, _: u32) -> (u64, u64) {
+            (u64::MAX, u64::MAX)
+        }
+        pub fn space(&self) -> Option<Arc<Space>> {
+            Some(super::sched::current().space())
+        }
     }
     static PROCESS: KCell<Option<Arc<Process>>> = KCell::new(None);
     pub fn current() -> Arc<Process> {
         PROCESS.with(|p| {
-            p.get_or_insert_with(|| Arc::new(Process { files: KCell::new(Arc::default()) })).clone()
+            let new = || Arc::new(Process { pid: 1, member: Member, files: KCell::new(Arc::default()) });
+            p.get_or_insert_with(new).clone()
         })
+    }
+    pub fn all() -> Vec<Arc<Process>> {
+        vec![current()]
     }
     pub fn set_files(f: Vec<Arc<File>>) {
         current().files.with(|t| *t = Arc::new(FdTable(f)));
     }
-    pub fn oom_kill(_: &Arc<Space>) {}
+    pub fn oom_kill(_: &Arc<Space>, _: &str) -> Option<Arc<Process>> {
+        None
+    }
     pub fn init_space() -> Option<Arc<Space>> {
         None
     }
@@ -769,5 +984,193 @@ pub mod sched {
     }
     pub fn rest_until(_: u64) {
         may_sleep();
+    }
+    pub fn breathe() {
+        may_sleep();
+    }
+    pub fn hurry(_: &Arc<Task>) {}
+    pub fn spawn_kernel(_: fn() -> !) {}
+
+    /// Whether the running task swaps out, and how many locks of the file system it holds.
+    static RULES: KCell<(bool, u32)> = KCell::new((false, 0));
+    pub fn set_rules(r: (bool, u32)) -> (bool, u32) {
+        RULES.replace(r)
+    }
+    pub fn is_reclaiming() -> bool {
+        RULES.get().0
+    }
+    pub fn set_reclaiming(on: bool) -> bool {
+        RULES.with(|r| std::mem::replace(&mut r.0, on))
+    }
+    pub fn has_fs_lock() -> bool {
+        RULES.get().1 > 0
+    }
+    pub fn count_fs_lock() {
+        RULES.with(|r| r.1 += 1);
+    }
+    pub fn uncount_fs_lock() {
+        RULES.with(|r| r.1 -= 1);
+    }
+}
+
+/// Everybody is in the root group, which nobody counts for. The swap disk may be refused for once.
+pub mod memcg {
+    use super::errno::Res;
+    use super::frame::Frame;
+    use crate::mm::space::Fault;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    pub const MAX_GROUPS: usize = 4096;
+    #[derive(Clone, Copy)]
+    pub enum Kind {
+        Anon,
+        Shmem,
+        PageTables,
+    }
+    pub struct Charge;
+    impl Charge {
+        pub fn now(_: usize, _: Kind) -> Res<Charge> {
+            Ok(Charge)
+        }
+        pub fn pin_to(self, _: &Frame) {}
+    }
+    pub fn page() -> Result<Charge, Fault> {
+        Ok(Charge)
+    }
+    pub fn make_way(_: usize, _: bool) -> Result<(), Fault> {
+        Ok(())
+    }
+    pub fn recast(_: &Frame, _: Kind) {}
+    pub fn group_of(_: &Frame) -> u32 {
+        0
+    }
+    pub fn is_grouped() -> bool {
+        false
+    }
+    pub fn is_within(_: u32, _: u32) -> bool {
+        true
+    }
+    /// After so many more pages the group has all it may have on the disk.
+    pub static SWAP_LEFT: AtomicUsize = AtomicUsize::new(usize::MAX);
+    pub fn try_swap(_: u32) -> bool {
+        SWAP_LEFT.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_ok()
+    }
+    pub fn unswap(_: u32) {}
+}
+
+/// One swap disk, in the memory of the host.
+pub mod drivers {
+    use super::frame::{Frame, is_live};
+    use super::sync::{KCell, may_sleep};
+    use ondol_fs::{Disk, Io};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    type Block = Box<[u8; 4096]>;
+    static BLOCKS: KCell<BTreeMap<u64, Block>> = KCell::new(BTreeMap::new());
+    /// So many more writes go well.
+    pub static GOOD_WRITES: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    /// Is this what the block has?
+    pub fn has(at: u64, page: &[u8; 4096]) -> bool {
+        BLOCKS.with(|b| b.get(&at).is_some_and(|b| **b == *page))
+    }
+
+    pub struct Call;
+    impl Call {
+        pub const fn new() -> Call {
+            Call
+        }
+        pub fn renew(&self) {}
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Partition {
+        pub minor: u32,
+        pub blocks: u64,
+    }
+    impl std::fmt::Display for Partition {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "the simulated disk")
+        }
+    }
+    impl Partition {
+        /// A new disk with the mark that `mkswap` leaves.
+        pub fn swap(blocks: u64) -> Partition {
+            let mut head = Box::new([0; 4096]);
+            head[1024..1028].copy_from_slice(&1u32.to_le_bytes());
+            head[1028..1032].copy_from_slice(&(blocks as u32 - 1).to_le_bytes());
+            head[4086..].copy_from_slice(b"SWAPSPACE2");
+            BLOCKS.set(BTreeMap::from([(0, head as Block)]));
+            Partition { minor: 16, blocks }
+        }
+        pub fn overlaps(&self, o: &Partition) -> bool {
+            self.minor == o.minor
+        }
+        pub fn is_read_only(&self) -> bool {
+            false
+        }
+        pub fn prepare_for_swap(&self, _: usize) -> usize {
+            1
+        }
+        pub fn done_with_swap(&self) {}
+        pub fn poke_swappers(&self) {}
+        pub fn tell_all(&self) {}
+
+        /// Takes one page at a turn, and others run in between.
+        pub fn swap_turn(
+            &self,
+            _: &'static Call,
+            count: usize,
+            done: &mut usize,
+            get: impl Fn(usize) -> (u64, u64),
+        ) -> (Option<Result<(), Io>>, bool) {
+            let (at, pa) = get(*done);
+            assert!(at > 0 && at < self.blocks && is_live(pa), "a write of what is not there");
+            if GOOD_WRITES.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)).is_err() {
+                return (Some(Err(Io)), false);
+            }
+            // SAFETY: a live frame. Whoever wants to write to it takes another one.
+            let page = unsafe { *(pa as *const [u8; 4096]) };
+            BLOCKS.with(|b| b.insert(at, Box::new(page)));
+            *done += 1;
+            ((*done == count).then_some(Ok(())), true)
+        }
+        pub fn wait_for_swap<R>(&self, mut turn: impl FnMut() -> Option<R>) -> R {
+            loop {
+                may_sleep();
+                if let Some(r) = turn() {
+                    return r;
+                }
+            }
+        }
+        /// Nobody else runs meanwhile: he might need one of these pages, and would wait for ever.
+        pub fn swap_read(&self, count: usize, get: impl Fn(usize) -> (u64, u64)) -> Result<(), Io> {
+            for i in 0..count {
+                let (at, pa) = get(i);
+                assert!(at > 0 && is_live(pa));
+                let page = BLOCKS.with(|b| b.get(&at).cloned()).expect("nobody has written this page");
+                // SAFETY: a live frame that nobody has seen yet.
+                unsafe { *(pa as *mut [u8; 4096]) = *page };
+            }
+            Ok(())
+        }
+    }
+    impl Disk<Frame> for Partition {
+        fn blocks(&self) -> u64 {
+            self.blocks
+        }
+        fn read(&self, at: u64, pages: &[Frame]) -> Result<(), Io> {
+            for (i, f) in pages.iter().enumerate() {
+                f.store(0, &BLOCKS.with(|b| b[&(at + i as u64)].clone())[..]);
+            }
+            Ok(())
+        }
+        fn write(&self, _: &[(u64, Frame)]) -> Result<(), Io> {
+            unreachable!("only swapping writes here")
+        }
+        fn flush(&self) -> Result<(), Io> {
+            Ok(())
+        }
     }
 }

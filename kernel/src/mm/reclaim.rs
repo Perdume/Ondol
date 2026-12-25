@@ -170,9 +170,13 @@ fn gather(writer: &mut Writer, want: usize, group: Option<u32>, left: &mut usize
     while freed + (start - writer.room()) < want && writer.room() > 0 && *left > 0 {
         let mut look = Look { last: None, visits: 0 };
         let end = frame::count();
-        let from = HANDS[group.is_some() as usize].fetch_add(STEP, Relaxed) % end;
-        for pfn in (from..end).chain(0..from).take(STEP as usize) {
+        let hand = &HANDS[group.is_some() as usize];
+        let old = hand.fetch_add(STEP, Relaxed);
+        let from = old % end;
+        for (i, pfn) in (0..STEP).zip((from..end).chain(0..from)) {
             if writer.room() == 0 {
+                // The next one begins here, unless somebody has moved the hand meanwhile.
+                let _ = hand.compare_exchange(old.wrapping_add(STEP), old.wrapping_add(i), Relaxed, Relaxed);
                 break;
             }
             if let Some(g) = frame::glance(pfn)
@@ -212,14 +216,16 @@ impl Look {
                 Evicted::Shared | Evicted::Elsewhere => {}
             }
         }
-        // First ask all who may share it, for if one of them needs it, it stays.
-        let mut mapped = false;
-        let idle = self.family(g.home, |s| {
-            let used = s.look_at(g.home.va, pfn);
-            mapped |= used.is_some();
-            used != Some(true)
+        // First ask all who may share it, for if one of them needs it, it stays. The others are asked all
+        // the same: or else it would take as many rounds as there are sharers to clear their marks.
+        let (mut mapped, mut used) = (false, false);
+        self.family(g.home, |s| {
+            let look = s.look_at(g.home.va, pfn);
+            mapped |= look.is_some();
+            used |= look == Some(true);
+            true
         });
-        if !idle {
+        if used {
             return 0;
         }
         let mut slot = swap::slot_in(g.slot).filter(|_| !mapped);

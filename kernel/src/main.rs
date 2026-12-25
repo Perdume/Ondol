@@ -7,6 +7,7 @@ extern crate alloc;
 #[macro_use]
 mod arch;
 mod alarm;
+mod cmdline;
 mod drivers;
 mod errno;
 mod klog;
@@ -24,17 +25,24 @@ mod tty;
 mod vfs;
 
 use arch::boot::BootInfo;
+use arch::pvh;
 
-extern "C" fn kernel_main(boot_pa: u64) -> ! {
+/// From `arch::boot`: what stage2 has left, or if there is none, what the host has.
+extern "C" fn kernel_main(boot_pa: u64, start_info: u64) -> ! {
     arch::desc::init(); // before the first lock
     arch::uart::init();
     arch::trap::init();
     arch::irq::init_early();
     arch::cpu::init();
-    let boot = BootInfo::read(boot_pa);
+    let boot = if boot_pa != 0 { BootInfo::read(boot_pa) } else { pvh::take_over(start_info) };
+    if let Some(why) = pvh::direct().and_then(|d| d.fault) {
+        panic!("{why}");
+    }
     mm::frame::init(&boot);
     arch::acpi::init();
+    arch::trap::init_stubs();
     mm::paging::init(&boot);
+    arch::desc::hide();
     arch::cpu::enable_smap();
     arch::time::init();
     arch::apic::init(arch::irq::is_legacy());
@@ -46,6 +54,7 @@ extern "C" fn kernel_main(boot_pa: u64) -> ! {
         arch::time::tsc_khz() / 1000,
         arch::cpu::describe()
     );
+    cmdline::init();
     sched::init();
     arch::apic::start_timer();
     arch::smp::start_others();

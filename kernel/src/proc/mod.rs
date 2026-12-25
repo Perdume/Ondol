@@ -29,6 +29,7 @@ use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64};
 
 use crate::arch::{self, TrapFrame};
+use crate::cmdline;
 use crate::errno::{Errno, Res};
 use crate::mm::frame;
 use crate::mm::memcg::Member;
@@ -765,14 +766,18 @@ pub fn start_init() {
 /// The rest of PID 1's start. Without it the machine has no purpose, so any failure is final.
 fn become_init(p: &Process, tf: &mut TrapFrame) {
     let files = p.files.with(|f| f.clone());
+    let (path, args): (_, &[&[u8]]) = match cmdline::get().init {
+        Some(path) => (path.as_bytes(), &[path.as_bytes()]),
+        None => (INIT, &[INIT, b"init"]),
+    };
     let mut run = || {
         for _ in 0..3 {
             files.install(vfs::open_console()?, false)?;
         }
-        exec::run_kernel(tf, INIT, &[INIT, b"init"], &[b"HOME=/", b"TERM=linux"])
+        exec::run_kernel(tf, path, args, &[b"HOME=/", b"TERM=linux"])
     };
     if let Err(e) = run() {
-        panic!("cannot start {}: {e:?}", String::from_utf8_lossy(INIT));
+        panic!("cannot start {}: {e:?}", String::from_utf8_lossy(path));
     }
     arch::uart::console_to_user();
 }

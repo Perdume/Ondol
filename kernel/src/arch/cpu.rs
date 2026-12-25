@@ -167,6 +167,15 @@ pub fn flush_global() {
     }
 }
 
+pub fn has_smap() -> bool {
+    has(SMAP)
+}
+
+/// Code that has been changed is seen from here on.
+pub fn serialize() {
+    __cpuid(0);
+}
+
 /// From now on the kernel cannot touch user pages by accident. Must wait until the boot loader's
 /// page tables are gone.
 pub fn enable_smap() {

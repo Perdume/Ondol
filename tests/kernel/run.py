@@ -36,8 +36,9 @@ CRASHES = {
     "breakpoint": "breakpoint ",
     "debug": "debug ",
     # Error code: 1 present, 2 write, 16 instruction.
-    "write-text": "page fault (err 0x3, cr2 0xffffffff80200000)",
-    "write-rodata": "page fault (err 0x3, cr2 0x",      # the address is looked at as well
+    # The kernel is somewhere else after every start, so these addresses are looked at below.
+    "write-text": "page fault (err 0x3, cr2 0x",
+    "write-rodata": "page fault (err 0x3, cr2 0x",
     "run-data": "page fault (err 0x11, cr2 0xffff8000",
     "read-user": "page fault (err 0x1, cr2 0x400000)",
     "run-user": "page fault (err 0x11, cr2 0x400000)",
@@ -78,15 +79,17 @@ class Machine:
     """One QEMU with the verifier's options, running the part of the selftest called `what`."""
     options = []
 
-    def __init__(self, work, image, what=""):
+    def __init__(self, work, image, what="", direct=None):
         self.base = tempfile.mktemp(prefix="run-", dir=work)
         argv = ["qemu-system-x86_64", "-machine", "pc", "-cpu", "max", *self.options,
                 "-nographic", "-serial", "file:" + self.base + ".serial", "-monitor", "none", "-no-reboot", "-nic", "none",
                 "-drive", "file=%s,if=none,id=hd0,format=raw,snapshot=on" % image,
-                "-device", "virtio-blk-pci,drive=hd0,bootindex=0",
+                "-device", "virtio-blk-pci,drive=hd0" + (",bootindex=0" if direct is None else ""),
                 "-d", "cpu_reset,guest_errors", "-D", self.base + ".log",
                 "-qmp", "unix:%s.qmp,server=on,wait=off" % self.base,
                 "-debugcon", "file:" + self.base + ".dbg", "-global", "isa-debugcon.iobase=0xe9"]
+        if direct is not None:      # without boot sector and stage2; this is the command line
+            argv += ["-kernel", self.kernel, "-append", direct]
         if what:
             argv += ["-fw_cfg", "name=opt/ondol/selftest,string=" + what]
         self.p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -104,6 +107,11 @@ class Machine:
                 return f.read().decode("latin-1").replace("\r\n", "\n")
         except FileNotFoundError:
             return ""
+
+    def moved_by(self):
+        """How far the kernel is from where it was linked, once it has said so."""
+        m = re.search(r", moved by 0x([0-9a-f]+), stack:", self.text())
+        return int(m[1], 16) if m else 0
 
     def last_words(self):
         """What follows KERNEL PANIC, once the whole line is there."""
@@ -144,14 +152,16 @@ def run_crash(how):
         words = CRASHES[how.split("@")[0]]
         with Machine(work, image, "crash:" + how) as m:
             end = time.monotonic() + 30
-            while m.p.poll() is None and not m.last_words() and time.monotonic() < end:
+            while m.p.poll() is None and not (m.last_words() and m.moved_by()) and time.monotonic() < end:
                 time.sleep(0.05)
             check(m.last_words(), "no panic: " + m.text()[-300:])
             check(m.last_words().startswith(words) or words in m.last_words(), "died of: " + m.last_words())
-            if how == "write-rodata":
-                start, end = section(Machine.kernel, ".rodata")
-                at = int(re.search(r"cr2 0x([0-9a-f]+)", m.last_words())[1], 16)
-                check(start <= at < end, "%#x is not in .rodata, %#x to %#x" % (at, start, end))
+            check(m.moved_by(), "the kernel is where it was linked")
+            if how in ("write-rodata", "write-text"):
+                name = "." + how.split("-")[1]
+                start, end = section(Machine.kernel, name)
+                at = int(re.search(r"cr2 0x([0-9a-f]+)", m.last_words())[1], 16) - m.moved_by()
+                check(start <= at < end, "%#x is not in %s, %#x to %#x" % (at, name, start, end))
             time.sleep(0.4)     # it must stay stopped, not reset
             check(m.p.poll() is None, "did not stay halted")
             check(m.text().count("KERNEL PANIC") == 1, "panicked while panicking")
@@ -193,6 +203,46 @@ def run_nmi(work, image):
         return "%d NMIs, %d of them in user mode" % (len(seen), user)
 
 
+def run_direct(work, image):
+    """Started as an ELF file by QEMU: the same tests, and a command line that it must not accept."""
+    with Machine(work, image, direct="something=else  quiet") as m:
+        m.wait(90)
+        tests = len(re.findall(r"^selftest: .*: ok in", m.text(), re.M))
+    for line, words in (("init=sh", "the command line has a bad value for init"), ("x" * 2049, "the command line is too long")):
+        with Machine(work, image, direct=line) as m:
+            end = time.monotonic() + 30
+            while not m.last_words() and time.monotonic() < end:
+                time.sleep(0.05)
+            check((m.last_words() or "").startswith(words), "%s... died of: %s" % (line[:20], m.last_words()))
+    return "%d tests" % tests
+
+
+def run_places(work, image):
+    """The kernel is somewhere else after every start, with and without a random number generator."""
+    seen = []
+    for i in range(12):
+        # `busy host` has shown that the clocks do not mind; here half of the processors are old ones.
+        options = Machine.options + (["-cpu", "qemu64"] if i % 2 else [])
+        m = Machine.__new__(Machine)
+        m.options = options
+        m.__init__(work, image, "crash:panic", direct="" if i % 3 == 0 else None)
+        with m:
+            end = time.monotonic() + 30
+            while not m.moved_by() and time.monotonic() < end:
+                time.sleep(0.05)
+            seen.append(m.moved_by())
+    first, last = 0xffffffffc0000000 - 0xffffffff80200000, 0xffffffffffe00000 - 0xffffffff80200000
+    check(all(first <= at < last and at % 4096 == 0 for at in seen), "in the wrong place: " + " ".join("%#x" % at for at in seen))
+    # 2^18 places: two equal ones in twelve starts happen once in 4000 runs.
+    check(len(set(seen)) == len(seen), "twice in the same place: " + " ".join("%#x" % at for at in seen))
+    # All bits vary, apart from those within a page.
+    either, both = 0, -1
+    for at in seen:
+        either, both = either | at - first, both & at - first
+    check((either & ~both) >> 12 & 0xffff == 0xffff, "some bits are always the same: %#x, %#x" % (either, both))
+    return "%d starts, from %#x to %#x" % (len(seen), min(seen), max(seen))
+
+
 def run_busy(work, image):
     machines = [Machine(work, image, "clock") for _ in range(4 * os.cpu_count())]
     try:
@@ -214,7 +264,7 @@ def main():
     parser.add_argument("names", nargs="*", metavar="NAME")
     args = parser.parse_args()
     Machine.options = machine_options(args)
-    cases = {"all": run_all, "nmi": run_nmi, "busy host": run_busy}
+    cases = {"all": run_all, "direct": run_direct, "places": run_places, "nmi": run_nmi, "busy host": run_busy}
     cases.update(("crash:" + how, run_crash(how)) for how in CRASHES)
     for i, how in enumerate(ELSEWHERE if args.smp > 1 else []):
         name = "%s@%d" % (how, 1 + i % (args.smp - 1))

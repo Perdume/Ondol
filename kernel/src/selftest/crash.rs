@@ -2,10 +2,10 @@
 
 use core::arch::asm;
 
-use crate::arch::now_ns;
+use crate::arch::{boot, now_ns};
 use crate::mm::frame::Frame;
 use crate::mm::paging::{self, Pte};
-use crate::mm::{KERNEL, phys_to_virt};
+use crate::mm::phys_to_virt;
 use crate::sched;
 use crate::sync::{KCell, Once, SleepMutex};
 
@@ -30,7 +30,7 @@ pub fn run(how: &str) -> ! {
             "divide" => asm!("div ecx", in("ecx") 0, inout("eax") 1 => _, inout("edx") 0 => _),
             "breakpoint" => asm!("int3"),
             "debug" => asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop"),
-            "write-text" => (KERNEL as *mut u8).add(0x20_0000).write_volatile(0),
+            "write-text" => (boot::start() as *mut u8).write_volatile(0),
             "write-rodata" => ("text".as_ptr() as *mut u8).write_volatile(0),
             "run-data" => {
                 let f = Frame::zeroed().unwrap();

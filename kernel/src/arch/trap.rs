@@ -126,6 +126,7 @@ global_asm!(
     .macro STUB vec
         .align 16
     stub_\vec:
+        .byte 0x0f, 0x1f, 0x00      /* a nop of the length of `clac`, which `init_stubs` puts here */
         .if (\vec == 8) || ((\vec >= 10) && (\vec <= 14)) || (\vec == 17) || (\vec == 21) || (\vec == 29) || (\vec == 30)
         .else
             push 0
@@ -235,7 +236,7 @@ resume_user:
     mov rsp, rdi
     jmp trap_restore
 
-    .section .rodata.trap, "a"
+    .section .data.rel.ro.trap, "aw"    /* addresses, which `boot::slide` changes */
     .align 8
     .global trap_stubs
 trap_stubs:
@@ -300,6 +301,26 @@ mod program {
             true => user::return_to_user(tf),
             false => proc::return_to_user(tf),
         }
+    }
+}
+
+/// The CPU lets the user's AC through when it enters the kernel, and AC would switch SMAP off. `trap_common`
+/// clears it with all other flags, but that takes a few instructions. With SMAP, there is one that does
+/// nothing else, and it comes first. To be called while the kernel's code can still be written to.
+pub fn init_stubs() {
+    if !cpu::has_smap() {
+        return; // the instruction does not exist either
+    }
+    unsafe extern "C" {
+        static trap_stubs: [*mut [u8; 3]; 256];
+    }
+    // SAFETY: each stub begins with three bytes that are kept for this, and none is running.
+    unsafe {
+        for stub in trap_stubs {
+            assert!(stub.read_unaligned() == [0x0f, 0x1f, 0x00], "a trap stub does not begin with the nop");
+            stub.write_unaligned([0x0f, 0x01, 0xca]);
+        }
+        cpu::serialize();
     }
 }
 

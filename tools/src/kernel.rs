@@ -48,8 +48,9 @@ impl Kernel {
         if elf.get(..7) != Some(b"\x7fELF\x02\x01\x01") || u16_at(elf, 18)? != 62 {
             return Err("not a little-endian x86-64 ELF file".into());
         }
-        if u16_at(elf, 16)? != 2 {
-            return Err("not ET_EXEC; build the kernel with relocation-model=static".into());
+        // ET_EXEC, or ET_DYN for a kernel that moves itself to another place (arch/boot.rs).
+        if !matches!(u16_at(elf, 16)?, 2 | 3) {
+            return Err("not an executable".into());
         }
         let entry = u64_at(elf, 24)?;
         let (phoff, phentsize, phnum) = (u64_at(elf, 32)?, u16_at(elf, 54)?, u16_at(elf, 56)?);
@@ -189,6 +190,7 @@ mod tests {
         let k = Kernel::from_elf(&elf(2, BASE + 4, &good())).unwrap();
         assert_eq!((k.image.len(), k.mem_bytes), (0x2005, 0x8000));
         assert_eq!((k.image[99], k.image[100], k.image[0x1000], k.image[0x100a], k.image[0x2004]), (1, 0, 2, 0, 3));
+        assert_eq!(Kernel::from_elf(&elf(3, BASE + 4, &good())).unwrap().image, k.image);
         let d = k.to_disk();
         assert_eq!(d.len(), 512 + 0x2200);
         assert_eq!(&d[..8], b"ONDOLKRN");
@@ -207,7 +209,7 @@ mod tests {
             assert!(e.contains(why), "expected {why:?}, got {e:?}");
         };
         let entry = BASE + 4;
-        reject("ET_EXEC", 3, entry, &|_| {});
+        reject("not an executable", 1, entry, &|_| {});
         reject("dynamic linker", 2, entry, &|p| p.push((PT_DYNAMIC, R, BASE, vec![], 0)));
         reject("dynamic linker", 2, entry, &|p| p.push((PT_INTERP, R, BASE, vec![], 0)));
         reject("writable and executable", 2, entry, &|p| p[0].1 = 7);

@@ -7,6 +7,12 @@ publish = false
 
 [workspace]
 
+[features]
+selftest = []
+
+[dev-dependencies]
+ondol-fs = { path = "../../../fs" }
+
 [profile.test]
 opt-level = 2
 debug-assertions = true

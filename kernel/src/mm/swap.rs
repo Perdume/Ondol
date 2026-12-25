@@ -28,6 +28,10 @@ use core::sync::atomic::Ordering::{Relaxed, Release, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use ondol_fs::{Disk, Io};
 
+#[cfg(test)]
+#[path = "../../../tests/mm/host/src/audit_swap.rs"]
+pub mod audit;
+
 /// Pages written at a time.
 pub const BATCH: usize = 32;
 /// Pages read at a time: the one that is wanted and those around it.
