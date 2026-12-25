@@ -23,6 +23,8 @@ impl Ip {
     pub const ANY4: Ip = Ip(V4);
     /// ::
     pub const ANY6: Ip = Ip(0);
+    /// The last one of all.
+    pub const HIGHEST: Ip = Ip(u128::MAX);
     pub const LOOPBACK6: Ip = Ip(1);
     pub const BROADCAST: Ip = Ip(V4 | 0xffff_ffff);
 
