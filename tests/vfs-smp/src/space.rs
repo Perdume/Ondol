@@ -211,6 +211,8 @@ pub struct SpaceStats {
     pub text: u64,
     pub data: u64,
     pub stack: u64,
+    pub locked: u64,
+    pub swapped: u64,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MapKind {

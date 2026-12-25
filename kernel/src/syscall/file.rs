@@ -22,6 +22,20 @@ const MAX_RW: u64 = 0x7fff_f000;
 
 /// Runs a file system call. None if the number is not one of them.
 pub fn call(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
+    loop {
+        match call_once(nr, a) {
+            // Nothing has happened yet.
+            Some(Err(Errno::ECOPYUP)) => {
+                if let Err(e) = vfs::provide() {
+                    return Some(Err(e));
+                }
+            }
+            r => return r,
+        }
+    }
+}
+
+fn call_once(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
     let fd = a[0] as i32;
     let cwd = AT_FDCWD;
     Some(match nr {

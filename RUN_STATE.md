@@ -14,7 +14,6 @@
 - 끝난 것: 네임스페이스, OverlayFS, cgroup v2, 커널 객체의 셈 ([docs/CONTAINERS.md](docs/CONTAINERS.md)). `--gates G14` 74개 통과(46bc0b8의 코드).
 - 끝난 것: 서명된 패키지, A/B 디스크, `ondol-init`·`ondol-update`·`ondol-boot-confirm`, `ondol-boot` ([docs/UPDATE.md](docs/UPDATE.md)). `--gates G15` 147개 통과. 거절의 까닭은 `tests/v4/update.py`가 본다([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 4절).
 - 차례: v1~v3 검증기와 저장소의 모든 시험 → `verify_os_v4.py` 전체를 한 번에 → `verify_smoke.py`에 v4를 더함 → 표식 `v4-pass`.
-- `tests/vfs-smp`는 v3 뒤로 컴파일이 안 된다(커널이 바뀌어 대역이 낡음). 회귀 단계에서 옮긴다.
 - v4가 통과하기 전에는 v5를 한 줄도 쓰지 않는다.
 
 ## 표식

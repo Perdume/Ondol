@@ -6,15 +6,18 @@
 For work between two official runs, and never a verdict: the locked verifiers alone say PASS or FAIL.  One boot:
     current    a little of everything the milestone at hand is about
     leaks      the same twice, and the second time leaves no memory, socket or process behind
-    reclaim    nothing was allocated on the way of memory reclaim (from v4 on, when the kernel counts it)
+    reclaim    pages went to the swap disk, and not one call to the heap was made on the way
+    update     another machine: a disk with two slots, an update, and its data (tests/v4/update.py twice)
     scaling    system calls of four processes at once against one (G6 of v2, at least 1.5 times)
 """
 import argparse
+import hashlib
 import os
 import re
 import secrets
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -24,8 +27,9 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 import verify_os_v2 as v2  # noqa: E402
 import verify_os_v3 as v3  # noqa: E402
+import verify_os_v4 as v4  # noqa: E402
 
-RECLAIM = "/sys/kernel/debug/ondol/reclaim_allocations"
+SWAP_MIB = 64
 PY = ("import json, sqlite3, threading, hashlib; d = sqlite3.connect(':memory:'); d.execute('create table t(x)'); "
       "d.executemany('insert into t values(?)', [(i,) for i in range(1000)]); "
       "t = [threading.Thread(target=hashlib.sha256, args=(b'x' * 100000,)) for _ in range(8)]; "
@@ -33,13 +37,32 @@ PY = ("import json, sqlite3, threading, hashlib; d = sqlite3.connect(':memory:')
 GIT = ("rm -rf /tmp/r; git init -q -b main /tmp/r 2> /dev/null && cd /tmp/r && git config user.name a && git config user.email a@b && echo 1 > f && git add f && "
        "git commit -q -m 1 && git checkout -q -b b && echo 2 > g && git add g && git commit -q -m 2 && git checkout -q main && "
        "git merge -q --no-ff -m m b && git fsck --full 2>&1 | grep -v notice; git log --oneline | wc -l; cd /data; rm -rf /tmp/r")
+SUM = hashlib.sha256(b"".join(bytes([i % 251]) * 4096 for i in range(4096))).hexdigest()[:8]
+# Twice as much as its group may have in memory, read again after it has been away.
+SWAPPED = ("mkdir /sys/fs/cgroup/s; echo 16M > /sys/fs/cgroup/s/memory.max; sh -c 'echo $$ > /sys/fs/cgroup/s/cgroup.procs; exec python3 -c \"$1\"' - \""
+           "import hashlib; b = [bytes([i % 251]) * 4096 for i in range(8192)]; "
+           "print(hashlib.sha256(b''.join(b[:4096])).hexdigest()[:8], sum(x[9] == i % 251 for i, x in enumerate(b)))\"; "
+           "grep '^oom_kill ' /sys/fs/cgroup/s/memory.events; rmdir /sys/fs/cgroup/s")
+JAILED = ("mkdir -p /tmp/c/u /tmp/c/w /tmp/c/m; unshare -m -u -n -p -f sh -c 'hostname jail; mount -t overlay o -o lowerdir=/etc,upperdir=/tmp/c/u,workdir=/tmp/c/w /tmp/c/m; "
+          "rm /tmp/c/m/group; echo x > /tmp/c/m/new; mount -t proc proc /proc; set -- /proc/[0-9]*; echo $$ $(hostname) $* $(ls -A /tmp/c/u)'; "
+          "hostname | grep -c jail; ls /etc/group; rm -r /tmp/c")
+
+
+class Machine(v4.Machine):
+    """The machine of v3 with a disk to swap to."""
+
+    def __init__(self, image, workdir, name, scale, net):
+        self.memory, self.disks = v3.MEMORY, (os.path.join(workdir, "swap.img"),)
+        with open(self.disks[0], "wb") as f:
+            f.truncate(SWAP_MIB << 20)
+        super(v4.Machine, self).__init__(image, workdir, name, scale, net)
 
 
 class Smoke(v3.Verifier):
     def current(self):
         # All at the same time: it takes half as long, and four CPUs have something to share.
         vm = self.vm
-        for n, job in enumerate(("python3 -c \"%s\"" % PY, GIT, "ondol-store list; echo $?; ls -1A /store | cat"), 1):
+        for n, job in enumerate(("python3 -c \"%s\"" % PY, GIT, "ondol-store list; echo $?; ls -1A /store | cat", SWAPPED, JAILED), 1):
             vm.run("{ (%s) > /tmp/%d 2>&1 & }" % (job, n))
         self.net.ask(cmd="attack", rates={"syn": v3.SYN_RATE, "fragment": v3.FRAGMENT_RATE}, port=6379)
         r = self.peer("churn", "--seed", secrets.randbelow(1 << 30), "--count", 32, timeout=60)
@@ -47,7 +70,9 @@ class Smoke(v3.Verifier):
         self.check(not r["errors"] and not r["wrong"] and r["turned_away"] <= 1, "32 clients of redis-server during a SYN flood",
                    "%.0f SYNs/s, %d pieces, slowest connection %.1f s %s" % (a.get("syn", 0) / max(1, a.get("seconds", 1)), a["fragments"], r["connect"], r["errors"][:2]))
         for n, (name, want) in enumerate((("python3: json, sqlite3, threads, hashlib", "[499500]\n"), ("git: commit, branch, merge, fsck", "3\n"),
-                                          ("ondol-store is there, and /store is empty", "0\n")), 1):
+                                          ("ondol-store is there, and /store is empty", "0\n"),
+                                          ("a cgroup with half the memory that it needs", "%s 8192\noom_kill 0\n" % SUM),
+                                          ("namespaces and an overlay", "1 jail /proc/1 group new\n0\n/etc/group\n")), 1):
             out, _ = vm.run("wait; cat /tmp/%d; rm /tmp/%d" % (n, n))
             self.same(out, want, name)
 
@@ -78,11 +103,14 @@ class Smoke(v3.Verifier):
                    "%+.1f MiB, processes %d and %d, sockets %d and %d" % ((now[0] - first[0]) / v3.MIB, first[1], now[1], first[2], now[2]))
 
     def reclaim(self):
-        out, status = self.vm.run("cat %s 2> /dev/null" % RECLAIM)
-        if status:
-            v3.log("  --    reclaim: this kernel does not count allocations during reclaim (v4 will)")
-        else:
-            self.same(out, "0\n", "no allocation during reclaim")
+        r, out = v4.Verifier.reclaim(self), self.vm.run("grep pswp /proc/vmstat")[0]
+        went = int(out.split()[out.split().index("pswpout") + 1])
+        self.check(went > 4096 and r["entered"] > 0 and r["allocs"] == 0, "no allocation during reclaim", "%d calls, %d pages swapped out in %d turns" % (
+            r["allocs"], went, r["entered"]))
+
+    def update(self):
+        out, _ = self.updating.communicate()
+        self.check(self.updating.returncode == 0, "an update, and its data", "; ".join(line.strip() for line in out.splitlines() if "FAIL" in line))
 
     def scaling(self):
         def seconds(processes, count):
@@ -96,14 +124,15 @@ class Smoke(v3.Verifier):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mkimage", default=os.path.join(HERE, "mkimage"))
-    p.add_argument("--only", help="comma-separated: current, leaks, reclaim, scaling")
+    p.add_argument("--only", help="comma-separated: current, leaks, reclaim, scaling, update")
     args = p.parse_args()
-    parts = args.only.split(",") if args.only else ["current", "leaks", "reclaim", "scaling"]
+    parts = args.only.split(",") if args.only else ["current", "leaks", "reclaim", "update", "scaling"]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     work = tempfile.mkdtemp(prefix="ondol-smoke-")
     s = Smoke(secrets.token_hex(4), os.path.abspath(args.mkimage), work, 1)
     s.blobs["/verify/scale.sh"] = v2.SCALE_SH.encode()
     s.gate = "smoke"
+    v3.Machine = Machine
     try:
         s.build()
         started = time.monotonic()          # building the kernel does not count
@@ -112,8 +141,13 @@ def main():
         s.installed = False
         s.net = v3.Net(secrets.randbelow(1 << 30), work + "/wire.jsonl")
         s.boot()
+        if "update" in parts:           # it mostly waits
+            s.updating = subprocess.Popen([sys.executable, os.path.join(HERE, "tests/v4/update.py"), "twice"], stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT, text=True)
         s.vm.run("(redis-server --port 6379 --bind 0.0.0.0 --protected-mode no --save '' > /dev/null 2>&1 &); "
                  "until redis-cli ping > /dev/null 2>&1; do sleep 0.2; done")
+        s.vm.run("mkswap /dev/vdb > /dev/null; swapon /dev/vdb; mkdir -p /sys/fs/cgroup; mount -t cgroup2 cgroup2 /sys/fs/cgroup; "
+                 "echo +memory > /sys/fs/cgroup/cgroup.subtree_control")
         if "leaks" in parts and "current" in parts:
             s.current()
             s.randomized()
