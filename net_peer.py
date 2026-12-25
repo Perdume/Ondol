@@ -7,9 +7,13 @@ network namespace of the wire; it prints one JSON object when it is done.
     net_peer.py idle                                is anything left on the server?
     net_peer.py udp    --seed N --port P            datagrams to an echo server, and to nobody
     net_peer.py ping   --seed N                     large ICMP echo requests
+    net_peer.py pieces --seed N                     ICMP echo requests in IPv4 fragments that come late,
+                                                    in crowds, too large, or on top of each other
     net_peer.py https  --dir DIR --port P           TLS 1.3 server; runs until its input closes
+    net_peer.py dns    --dir DIR                    DNS server for DIR/zone.json, UDP and TCP; the same
 """
 import argparse
+import errno
 import hashlib
 import http.server
 import json
@@ -17,6 +21,7 @@ import os
 import random
 import select
 import socket
+import socketserver
 import ssl
 import struct
 import sys
@@ -32,18 +37,32 @@ CHUNK = MIB             # of the binary stream, for each client
 
 
 class Client:
-    """One Redis connection.  Remembers the longest silence while it was waiting for an answer."""
+    """One Redis connection.  Remembers the longest silence while it was waiting for an answer.
+
+    A server whose table of half-open connections overflows may have to break off one that was about
+    to open.  A client that is reset before it has heard anything tries again; that is counted."""
+    turned_away = 0
 
     def __init__(self, timeout=120):
-        self.s = socket.socket()
-        self.s.settimeout(timeout)
         started = time.monotonic()
-        self.s.connect((GUEST_IP, PORT))
-        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        while True:
+            self.s = socket.socket()
+            self.s.settimeout(timeout)
+            self.buf = bytearray()
+            self.silence = 0.0
+            self.ops = 0
+            try:
+                self.s.connect((GUEST_IP, PORT))
+                self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                if self.do("PING") != "PONG":
+                    raise ValueError("no PONG")
+                break
+            except (ConnectionResetError, BrokenPipeError):
+                Client.turned_away += 1
+                if Client.turned_away > 20:
+                    raise
+                self.s.close()
         self.connect_time = time.monotonic() - started
-        self.buf = bytearray()
-        self.silence = 0.0
-        self.ops = 0
 
     def fill(self):
         t = time.monotonic()
@@ -190,16 +209,30 @@ def crowd(args):
     for t in threads:
         t.join()
     if not report["errors"]:
+        # New connections, one for each part, made while the flood goes on.
+        parts = [b""] * args.clients
+
+        def fetch(i):
+            c = Client()
+            parts[i] = c.do("GETRANGE", "stream:%d" % i, 0, -1)
+            with lock:
+                report["silence"] = max(report["silence"], c.silence)
+                report["connect"] = max(report["connect"], c.connect_time)
+            c.s.close()
+
+        threads = [threading.Thread(target=fetch, args=(i,)) for i in range(args.clients)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        report["stream_sha256"] = hashlib.sha256(b"".join(parts)).hexdigest()
         c = Client()
-        whole = hashlib.sha256()
-        for i in range(args.clients):
-            whole.update(c.do("GETRANGE", "stream:%d" % i, 0, -1))
-        report["stream_sha256"] = whole.hexdigest()
         report["counters"] = sum(int(v or 0) for v in c.do("MGET", "shared:0", "shared:1", "shared:2"))
         c.s.close()
     report["want_stream_sha256"] = hashlib.sha256(b"".join(stream)).hexdigest()
     report["want_counters"] = sum(added)
     report["stream_bytes"] = CHUNK * args.clients
+    report["turned_away"] = Client.turned_away
     report["seconds"] = time.monotonic() - started
     return report
 
@@ -207,7 +240,7 @@ def crowd(args):
 def churn(args):
     """Most let the server close first (it keeps TIME_WAIT), some break off, some are closed here."""
     rng = random.Random(args.seed)
-    report = {"errors": [], "wrong": 0, "quit": 0, "reset": 0, "closed": 0}
+    report = {"errors": [], "wrong": 0, "quit": 0, "reset": 0, "closed": 0, "connect": 0.0}
     lock, todo = threading.Lock(), [rng.randrange(1 << 60) for _ in range(args.count)]
 
     def work():
@@ -229,6 +262,7 @@ def churn(args):
                 with lock:
                     report[how] += 1
                     report["wrong"] += not good
+                    report["connect"] = max(report["connect"], c.connect_time)
             except (OSError, ValueError) as e:
                 with lock:
                     report["errors"].append("%s: %s" % (type(e).__name__, e))
@@ -237,6 +271,7 @@ def churn(args):
         t.start()
     for t in threads:
         t.join()
+    report["turned_away"] = Client.turned_away
     s = socket.socket()
     s.settimeout(60)
     try:
@@ -266,8 +301,10 @@ def udp(args):
     s.settimeout(1.0)
     s.connect((GUEST_IP, args.port))
     sent, back, wrong, big = {}, set(), 0, 0
-    for n in range(120):
-        size = rng.choice((rng.randrange(8, 1400), rng.randrange(1500, 6000), rng.randrange(8000, 20000)))
+    # Few large ones: most of them lose a piece, and what is left of them fills the guest's 256 KiB.
+    sizes = [(8, 1400)] * 70 + [(1500, 4500)] * 45 + [(8000, 20000)] * 5
+    rng.shuffle(sizes)
+    for n, size in enumerate(rng.randrange(*s) for s in sizes):
         body = struct.pack("!I", n) + rng.randbytes(size)
         sent[n] = body
         s.send(body)
@@ -275,7 +312,12 @@ def udp(args):
         while (left := until - time.monotonic()) > 0 or n == 119:
             if not select.select([s], [], [], max(left, 1.0 if n == 119 else 0))[0]:
                 break
-            got = s.recv(65536)
+            try:
+                got = s.recv(65536)
+            except OSError as e:
+                if e.errno != errno.EMSGSIZE:       # a router has told us that 1280 bytes fit through
+                    raise
+                continue
             k, = struct.unpack_from("!I", got)
             if got != sent.get(k):
                 wrong += 1
@@ -307,12 +349,14 @@ def ping(args):
     s.settimeout(0.3)
     sent, back, wrong, big = {}, set(), 0, 0
     ident = rng.randrange(1, 65536)
-    for n in range(60):
-        body = rng.randbytes(rng.choice((56, 1000, 4000, 9000)))
+    sizes = [56] * 18 + [1000] * 18 + [2000] * 12 + [4000] * 6 + [9000] * 6
+    rng.shuffle(sizes)
+    for n, size in enumerate(sizes):
+        body = rng.randbytes(size)
         head = struct.pack("!BBHHH", 8, 0, 0, ident, n)
         s.sendto(struct.pack("!BBHHH", 8, 0, checksum(head + body), ident, n) + body, (GUEST_IP, 0))
         sent[n] = body
-        until = time.monotonic() + (0.05 if n < 59 else 1)
+        until = time.monotonic() + (0.05 if n + 1 < len(sizes) else 1)
         while (left := until - time.monotonic()) > 0 and select.select([s], [], [], left)[0]:
             data, who = s.recvfrom(65536)
             data = data[(data[0] & 15) * 4:]
@@ -327,9 +371,166 @@ def ping(args):
     return {"sent": len(sent), "back": len(back), "big": big, "wrong": wrong}
 
 
-def https(args):
-    """Serves the files of DIR and takes uploads.  Every connection is written down."""
+def pieces(args):
+    """How the guest puts IPv4 packets together: for how long it waits, how many at a time it holds,
+    and that it does not mix what overlaps.  The answer to an echo request shows that it was whole."""
+    rng = random.Random(args.seed)
+    ear = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+    ear.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 * MIB)
+    mouth = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    src, dst = socket.inet_aton(HOST_IP), socket.inet_aton(GUEST_IP)
+    echo, number = rng.randrange(1, 65536), rng.randrange(1, 30000)
+    sent, back, wrong = {}, set(), 0
+
+    def request(size):
+        """A new echo request: (its number, the ICMP message)."""
+        nonlocal number
+        number += 1
+        body = rng.randbytes(size)
+        head = struct.pack("!BBHHH", 8, 0, 0, echo, number)
+        sent[number] = body
+        return number, struct.pack("!BBHHH", 8, 0, checksum(head + body), echo, number) + body
+
+    def send(ident, data, at, more):
+        head = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(data), ident, at // 8 | (0x2000 if more else 0), 64, 1, 0, src, dst)
+        mouth.sendto(head + data, (GUEST_IP, 0))
+
+    def listen(seconds):
+        nonlocal wrong
+        until = time.monotonic() + seconds
+        while (left := until - time.monotonic()) > 0 and select.select([ear], [], [], left)[0]:
+            data = ear.recv(70000)
+            data = data[(data[0] & 15) * 4:]
+            kind, code, _, i, n = struct.unpack_from("!BBHHH", data)
+            if kind == 0 and i == echo:
+                if checksum(data) or data[8:] != sent.get(n):
+                    wrong += 1
+                back.add(n)
+
+    def halves(count, size=64):
+        made = [request(size) for _ in range(count)]
+        for n, data in made:
+            send(n, data[:40], 0, True)
+            time.sleep(0.002)
+        return made
+
+    def finish(made):
+        # The newest first: whoever threw away old ones or refused new ones, what he kept becomes whole.
+        for n, data in reversed(made):
+            send(n, data[40:], 40, False)
+            time.sleep(0.002)
+        return [n for n, _ in made]
+
+    def answered(numbers):
+        return len(back.intersection(numbers))
+
+    report = {}
+    made = halves(10)
+    listen(1)
+    numbers = finish(made)
+    listen(3)
+    report["plain"] = answered(numbers)
+    # Two pieces of the same place that do not agree.  Whichever wins, the packet was forged.
+    numbers = []
+    for i in range(10):
+        n, data = request(600)
+        cuts = [(0, 400, True), (200, 400, True), (400, 208, False)] if i % 2 else [(0, 400, True), (392, 16, True), (400, 208, False)]
+        for at, size, more in cuts:
+            piece = data[at:at + size]
+            send(n, piece if at != 200 and at != 392 else bytes(b ^ 0xff for b in piece), at, more)
+        numbers.append(n)
+    listen(3)
+    report["overlapping"] = answered(numbers)
+    early, late = halves(10), halves(10)
+    listen(12)
+    numbers = finish(early)
+    listen(5)
+    report["after_12s"] = answered(numbers)
+    numbers = finish(late)          # 17 seconds after the first piece
+    listen(3)
+    report["after_17s"] = answered(numbers)
+    listen(17)
+    made = halves(200)
+    listen(2)
+    numbers = finish(made)
+    listen(4)
+    report["of_200_at_once"] = answered(numbers)
+    listen(17)
+    made = [request(60000 - 8) for _ in range(16)]
+    for n, data in made:
+        for at in range(0, len(data) - 1200, 1200):
+            send(n, data[at:at + 1200], at, True)
+            time.sleep(0.001)
+    listen(2)
+    for n, data in reversed(made):
+        send(n, data[-1200:], len(data) - 1200, False)
+        time.sleep(0.02)
+    listen(8)
+    report["of_16_with_60000_bytes"] = answered([n for n, _ in made])
+    report["wrong"] = wrong
+    return report
+
+
+def dns(args):
+    """Answers for the names in zone.json: {name: {"A": [...], "AAAA": [...], "tcp": only over TCP}}."""
+    with open(os.path.join(args.dir, "zone.json")) as f:
+        zone = json.load(f)
     seen, lock = [], threading.Lock()
+    kinds = {1: ("A", socket.AF_INET), 28: ("AAAA", socket.AF_INET6)}
+
+    def reply(query, way):
+        ident, flags, questions = struct.unpack_from("!HHH", query)
+        labels, i = [], 12
+        while query[i]:
+            labels.append(query[i + 1:i + 1 + query[i]].decode("latin-1").lower())
+            i += 1 + query[i]
+        kind, _ = struct.unpack_from("!HH", query, i + 1)
+        question, name = query[12:i + 5], ".".join(labels)
+        with lock:
+            seen.append([name, kinds.get(kind, (str(kind),))[0], way])
+        record = zone.get(name)
+        out, code, cut = [], 0 if record else 3, 0
+        if record and record.get("tcp") and way == "udp":
+            cut = 0x200
+        elif record and kind in kinds:
+            what, family = kinds[kind]
+            for a in record.get(what, []):
+                data = socket.inet_pton(family, a)
+                out.append(struct.pack("!HHHIH", 0xc00c, kind, 1, 60, len(data)) + data)
+        return struct.pack("!HHHHHH", ident, 0x8480 | cut | flags & 0x100 | code, 1, len(out), 0, 0) + question + b"".join(out)
+
+    class Datagram(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request[1].sendto(reply(self.request[0], "udp"), self.client_address)
+
+    class Stream(socketserver.StreamRequestHandler):
+        timeout = 60
+
+        def handle(self):
+            try:
+                while size := self.rfile.read(2):
+                    answer = reply(self.rfile.read(int.from_bytes(size, "big")), "tcp")
+                    self.wfile.write(struct.pack("!H", len(answer)) + answer)
+            except OSError:
+                pass
+
+    socketserver.ThreadingTCPServer.allow_reuse_address = True
+    for server, handler in ((socketserver.ThreadingUDPServer, Datagram), (socketserver.ThreadingTCPServer, Stream)):
+        s = server((HOST_IP, 53), handler)
+        s.daemon_threads = True
+        s.handle_error = lambda *a: None
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+    print("ready", flush=True)
+    sys.stdin.read()
+    return {"seen": seen}
+
+
+def https(args):
+    """Serves the files of DIR and takes uploads.  Which certificate it shows depends on the name the
+    client asks for (SNI), DIR/names.json.  Every connection is written down."""
+    seen, lock = [], threading.Lock()
+    with open(os.path.join(args.dir, "names.json")) as f:
+        names = json.load(f)
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -343,8 +544,9 @@ def https(args):
 
         def record(self, **more):
             c = self.connection
+            c.asked = True
             with lock:
-                seen.append(dict(method=self.command, path=self.path, agent=self.headers.get("User-Agent", ""),
+                seen.append(dict(method=self.command, path=self.path, agent=self.headers.get("User-Agent", ""), sni=c.sni,
                                  version=c.version(), cipher=c.cipher()[0], peer=self.client_address, **more))
 
         def do_GET(self):
@@ -366,34 +568,46 @@ def https(args):
 
         def finish_request(self, request, address):
             request.settimeout(300)
+            tls = contexts[""].wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+            tls.sni, tls.asked = None, False
             try:
-                with context.wrap_socket(request, server_side=True) as tls:
+                with tls:
+                    tls.do_handshake()
                     self.RequestHandlerClass(tls, address, self)
+                    if not tls.asked:
+                        raise OSError("closed without a request")
             except (OSError, ssl.SSLError) as e:
                 with lock:
-                    seen.append({"error": "%s: %s" % (type(e).__name__, e)})
+                    seen.append({"error": "%s: %s" % (type(e).__name__, e), "sni": tls.sni, "peer": address})
 
         def handle_error(self, request, address):
             with lock:
                 seen.append({"error": traceback.format_exc()})
 
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(os.path.join(args.dir, "server.pem"), os.path.join(args.dir, "server.key"))
-    context.keylog_filename = os.path.join(args.dir, "keylog")
+    def choose(tls, name, _):
+        tls.sni = name
+        tls.context = contexts.get(name, contexts[""])
+
+    contexts = {}
+    for name, cert in names.items():            # "" is for who does not say whom he wants
+        context = contexts[name] = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.load_cert_chain(os.path.join(args.dir, cert + ".pem"), os.path.join(args.dir, cert + ".key"))
+        context.keylog_filename = os.path.join(args.dir, "keylog")
+    contexts[""].sni_callback = choose
     server = Server((HOST_IP, args.port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print("ready", flush=True)
     sys.stdin.read()
     randoms = []
-    with open(context.keylog_filename) as f:
+    with open(contexts[""].keylog_filename) as f:
         randoms = sorted({l.split()[1] for l in f if l.startswith("CLIENT_HANDSHAKE_TRAFFIC_SECRET")})
     return {"seen": seen, "client_randoms": randoms}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("what", choices=("redis", "churn", "idle", "udp", "ping", "https"))
+    p.add_argument("what", choices=("redis", "churn", "idle", "udp", "ping", "pieces", "https", "dns"))
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--clients", type=int, default=16)
     p.add_argument("--single", type=int, default=260)

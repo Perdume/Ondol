@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Black-box verifier for Ondol v3: dynamic linking, TCP/IP from scratch, real Linux programs.
+"""Black-box verifier for Ondol v3: dynamic linking, /store, TCP/IP under attack, DNS and TLS.
 
     python3 verify_os_v3.py                   the real thing; last line is PASS or FAIL
     python3 verify_os_v3.py --gates G11       while developing; never prints PASS
@@ -7,10 +7,13 @@
 
 Gates:
     G10    python3 and git from Alpine Linux, dynamically linked and unchanged: CPython's own tests
-           for six modules, known work, a repository with branches and merges, address randomization
-    G11    redis-server behind net_adversary.py: sixteen clients, a binary stream, and what is left
-           in the kernel afterwards; UDP and ICMP in fragments
-    G12    curl and python3 speak TLS 1.3 with a server on the host, over the same wire
+           for six modules, known work, a repository with branches and merges, address randomization;
+           both once more as apps of `ondol-store`: nothing twice, nothing left behind
+    G11    redis-server behind net_adversary.py and a link of 1280 bytes: sixteen clients and a binary
+           stream while strangers flood it with half-open connections and incomplete packets, the
+           limits the kernel keeps meanwhile, and what is left in the kernel afterwards
+    G12    curl and python3 find a server by DNS and speak TLS 1.3 with it, over the same wire; they
+           refuse certificates that are out of date or belong to somebody else; IPv6
 
 It builds on the locked verify_os.py and verify_os_v2.py: the machine with four CPUs, the serial
 console, the bookkeeping of checks.  Everything expected is computed on the host from a random seed,
@@ -29,6 +32,7 @@ import os
 import random
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -54,7 +58,7 @@ MEMORY = "1024M"
 T_CMD, T_HEAVY = 300, 2700
 
 STATIC = ("targets/busybox", "targets/faulttest")
-GUEST = ("work.py", "abi.py", "aslr.py", "udp_echo.py", "fetch.py")
+GUEST = ("work.py", "abi.py", "aslr.py", "auxv.py", "udp_echo.py", "fetch.py", "sampler.py", "view.sh")
 PYTHON_TESTS = json.loads(read_file(os.path.join(HERE, "targets_v3/python_tests.json")))
 MAX_SILENCE = 25        # seconds a Redis client may wait for the next byte.  A lost packet costs about 0.3
 MIN_LOSS, MAX_LOSS = 0.035, 0.065
@@ -62,10 +66,22 @@ MIN_REORDER = 0.07               # of the 10 % that get a delay of their own
 MAX_FIRST_FLIGHT = 20 * 1460
 PAYLOAD = 4 * MIB
 MEMORY_SLACK = 24 * MIB
+SYN_RATE, FRAGMENT_RATE = 900, 300      # strangers' frames per second
+MIN_SYN_RATE = 500              # good, never finished SYNs per second that must have reached the guest
+MAX_HALF_OPEN = 4096            # the largest table for them that still counts as a limit
+HALF_OPEN_SECONDS = 15          # and for how long they may stay
+FRAGMENT_PACKETS, FRAGMENT_BYTES, FRAGMENT_SECONDS = 64, 256 << 10, 15
+MAX_CONNECT = 15                # seconds for a client's handshake during the flood
+MAX_TURNED_AWAY = 3             # connections of 33, and of 160, that are reset at the door during the flood
+MEMORY_UNDER_ATTACK = 128 * MIB         # redis-server's 20 MiB of data and the buffers of its clients are in there
+CLOCK = 1.5                     # seconds the guest's clock may be wrong; the RTC only knows whole ones
 TCP_PAGES = 4 * 256             # Linux keeps up to 1 MiB of socket memory at hand on each processor, and counts it as used
 
 SERVICES = "http 80/tcp\nhttps 443/tcp\nssh 22/tcp\nftp 21/tcp\ntelnet 23/tcp\nsmtp 25/tcp\ndomain 53/udp\n"
-HOSTS = "127.0.0.1 localhost\n%s ondol.test\n" % wire.HOST_IP
+HOSTS = "127.0.0.1 localhost\n"
+# musl spreads its attempts over the timeout: one each second.
+RESOLV = "nameserver %s\noptions timeout:5 attempts:5\n" % wire.HOST_IP
+APPS = {"py": "python3", "scm": "git"}          # what ondol-store installs, and from which package
 
 NETSTAT_SH = """\
 # netstat.sh: every TCP socket of this kernel (local remote state txq:rxq), and the sums
@@ -77,6 +93,20 @@ METER_SH = """\
 # meter.sh: what is in use right now
 grep -E '^(MemFree|MemAvailable|MemTotal|Cached|Buffers):' /proc/meminfo
 echo "procs $(ls -d /proc/[0-9]* | wc -l)"
+"""
+
+# How many packets lack a piece, by the kernel's account.
+INCOMPLETE = "sed -n 's/^FRAG: inuse \\([0-9]*\\) .*/\\1/p' /proc/net/sockstat"
+INTERRUPT_SH = """\
+# interrupt.sh SECONDS: the power goes off in the middle of an installation, so to speak
+ondol-store install scm git --from /verify/apk > /dev/null 2>&1 &
+sleep $1
+kill -9 $! 2> /dev/null
+wait $! 2> /dev/null
+ondol-store list | wc -l
+ondol-store remove scm > /dev/null 2>&1
+ondol-store gc
+ls -1A /store | cat
 """
 
 PYTESTS_SH = """\
@@ -354,38 +384,77 @@ class Verifier(v2.Verifier):
         self.foreign = assets.guest_files()
         self.blobs.update(self.foreign)
         self.make_certificates()
-        texts = {"netstat.sh": NETSTAT_SH, "meter.sh": METER_SH, "pytests.sh": PYTESTS_SH, "gitwork.py": GIT_PY,
-                 "ca.pem": read_file(self.tls + "/ca.pem"), "wrong.pem": read_file(self.tls + "/wrong.pem"),
+        self.packages, self.closures = {}, {}
+        for app, package in APPS.items():
+            closure = assets.closure(package)
+            self.packages.update((o.object, o) for o in closure)
+            self.closures[app] = sorted(o.object for o in closure)
+        texts = {"netstat.sh": NETSTAT_SH, "interrupt.sh": INTERRUPT_SH, "meter.sh": METER_SH, "pytests.sh": PYTESTS_SH, "gitwork.py": GIT_PY,
+                 "ca.pem": read_file(self.tls + "/ca.pem"), "stranger.pem": read_file(self.tls + "/stranger.pem"),
                  "upload": self.rng.randbytes(MIB)}
         texts.update((n, read_file(os.path.join(HERE, "targets_v3/guest", n))) for n in GUEST)
         self.blobs.update(("/verify/" + n, t if isinstance(t, bytes) else t.encode()) for n, t in texts.items())
+        self.blobs.update(("/verify/apk/" + o.file, o.raw) for o in self.packages.values())
+        git = self.packages[self.main_package("git")]
+        self.blobs["/verify/forged.apk"] = git.forged(self.rng.randrange(1 << 30))
         self.blobs["/etc/hosts"], self.blobs["/etc/services"] = HOSTS.encode(), SERVICES.encode()
         self.blobs["/verify/sums"] = "".join(
             "%s  %s\n" % (sha256(b), p) for p, b in sorted(self.blobs.items())).encode()
 
+    def main_package(self, name):
+        return next(o for o, p in self.packages.items() if p.name == name)
+
     def make_certificates(self):
-        """A certificate authority for this run, one that nobody trusts, and the server's certificate."""
+        """A certificate authority for this run, one that nobody trusts, and certificates of the server
+        for names that the guest has never heard of: what is right, out of date, too early, somebody else's."""
         self.tls = os.path.join(self.workdir, "tls")
         os.makedirs(self.tls + "/public")
+        base = "%s.ondol.test" % self.rng.randbytes(4).hex()
+        self.names = {k: "%s.%s" % (k, base) for k in ("www", "expired", "early", "other", "six", "long", "nobody")}
 
         def openssl(*args):
             r = subprocess.run(["openssl", *args], cwd=self.tls, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if r.returncode:
                 raise Failure("openssl %s: %s" % (args[0], r.stdout[-500:].decode()))
         curve = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
-        for name in ("ca", "wrong"):
+        for name in ("ca", "stranger"):
             openssl("req", "-x509", *curve, "-keyout", name + ".key", "-out", name + ".pem", "-days", "3650",
                     "-subj", "/CN=Ondol %s authority %s" % (name, secrets.token_hex(4)),
                     "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
-        openssl("req", *curve, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=ondol.test")
-        with open(self.tls + "/ext", "w") as f:
-            f.write("subjectAltName=DNS:ondol.test\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
-        openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-set_serial",
-                str(self.rng.randrange(1 << 60)), "-days", "3650", "-extfile", "ext", "-out", "server.pem")
+        with open(self.tls + "/ca.cnf", "w") as f:
+            f.write("[ca]\ndefault_ca=x\n[x]\ndatabase=index\nnew_certs_dir=.\nserial=serial\ndefault_md=sha256\npolicy=p\n"
+                    "copy_extensions=copy\nunique_subject=no\n[p]\ncommonName=supplied\n")
+        open(self.tls + "/index", "w").close()
+        with open(self.tls + "/serial", "w") as f:
+            f.write("%016X\n" % self.rng.randrange(1 << 60, 1 << 62))
+        # The good one is only good today: a clock that is wrong by hours refuses it, or takes one of the others.
+        hour, now = 3600, time.time()
+        for name, names, start, end in (("good", ("www", "six", "long"), -hour, 24 * hour), ("late", ("expired",), -30 * 24 * hour, -120),
+                                        ("early", ("early",), 6 * hour, 24 * hour), ("other", ("nobody",), -hour, 24 * hour)):
+            when = [time.strftime("%Y%m%d%H%M%SZ", time.gmtime(now + d)) for d in (start, end)]
+            openssl("req", *curve, "-keyout", name + ".key", "-out", name + ".csr", "-subj", "/CN=" + self.names[names[0]],
+                    "-addext", "subjectAltName=" + ",".join("DNS:" + self.names[n] for n in names),
+                    "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "extendedKeyUsage=serverAuth")
+            openssl("ca", "-batch", "-notext", "-config", "ca.cnf", "-cert", "ca.pem", "-keyfile", "ca.key", "-in", name + ".csr",
+                    "-out", name + ".pem", "-startdate", when[0], "-enddate", when[1])
+        chosen = {"www": "good", "six": "good", "long": "good", "expired": "late", "early": "early", "other": "other"}
+        with open(self.tls + "/names.json", "w") as f:
+            json.dump({"": "other", **{self.names[k]: v for k, v in chosen.items()}}, f)
+        zone = {self.names[k]: {"A": [wire.HOST_IP]} for k in ("www", "expired", "early", "other", "long")}
+        zone[self.names["six"]] = {"AAAA": [wire.HOST_IP6]}
+        zone[self.names["long"]]["tcp"] = True          # over UDP this answer is always cut off
+        with open(self.tls + "/zone.json", "w") as f:
+            json.dump(zone, f)
 
     # -- machines and disks ----------------------------------------------
 
     def build(self):
+        # `--system` adds Ondol's own programs, here /sbin/ondol-store.
+        builder = os.path.join(self.workdir, "mkimage")
+        with open(builder, "w") as f:
+            f.write("#!/bin/sh\nexec %s --system \"$@\"\n" % shlex.quote(self.mkimage))
+        os.chmod(builder, 0o755)
+        self.mkimage = builder
         saved = v2.IMAGE_MIB, v2.OLD_TARGETS, v2.NEW_TARGETS
         v2.IMAGE_MIB, v2.OLD_TARGETS, v2.NEW_TARGETS = IMAGE_MIB, list(STATIC), []
         try:
@@ -421,12 +490,19 @@ class Verifier(v2.Verifier):
             vm.run("/bin/busybox --install -s /bin")
             vm.run("[ -e /etc/passwd ] || echo root:x:0:0:root:/root:/bin/sh > /etc/passwd; "
                    "[ -e /etc/group ] || echo root:x:0: > /etc/group; mkdir -p /root /tmp /var")
-        out, status = vm.run("export PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/root; cd /data; ifconfig lo 127.0.0.1 up")
+        out, status = vm.run("export PATH=/usr/bin:/bin:/sbin LANG=C.UTF-8 HOME=/root; cd /data; ifconfig lo 127.0.0.1 up")
         self.check((out, status) == ("", 0), "the loopback interface goes up", repr(out) if out else "")
-        now = int(vm.run("date +%s")[0] or 0)
-        self.check(abs(now - time.time()) < 300, "the guest knows the time", "off by %.0f s" % (now - time.time()))
+        self.clock("the guest knows the time")
         if self.net:
             self.network_up()
+
+    def clock(self, what):
+        """CLOCK_REALTIME comes from the RTC and may be off by less than two of its ticks."""
+        before = time.time()
+        out, _ = self.vm.run("python3 -c 'import time; print(time.time())'")
+        after = time.time()
+        now = float(out) if re.fullmatch(r"\d+\.\d+\n", out) else 0.0
+        self.check(before - CLOCK <= now <= after + CLOCK, what, "between %+.2f and %+.2f s" % (now - after, now - before))
 
     def drop_machine(self):
         super().drop_machine()
@@ -441,6 +517,10 @@ class Verifier(v2.Verifier):
                    "eth0 has the address %s" % wire.GUEST_IP, "" if status == 0 else out[-300:])
         out, _ = vm.run("route add default gw %s; route -n" % wire.HOST_IP)
         self.check(re.search(r"^0\.0\.0\.0 +%s " % re.escape(wire.HOST_IP), out, re.M), "default route")
+        if self.gate == "G12":
+            out, status = vm.run("ifconfig eth0 add %s/64 && route -A inet6 add default gw %s dev eth0 && ifconfig eth0" % (wire.GUEST_IP6, wire.ROUTER_IP6))
+            self.check(status == 0 and wire.GUEST_IP6 + "/64" in out, "eth0 has the address %s" % wire.GUEST_IP6, "" if status == 0 else out[-300:])
+            vm.run("printf '%s' > /etc/resolv.conf" % RESOLV.replace("\n", "\\n"))
 
     def files_intact(self, when):
         out, _ = self.vm.run("sha256sum /verify/sums; sha256sum -c /verify/sums > /tmp/sums 2>&1; "
@@ -458,16 +538,29 @@ class Verifier(v2.Verifier):
             out, status = vm.run(command)
             self.check(status == 0 and re.search(pattern, out), command, out.split("\n")[0][:100])
         self.randomized()
+        self.auxiliary_vector()
         self.known_work()
         self.git()
+        self.store()
         self.python_tests()
         out, _ = vm.run("echo $((6 * 7)); ls -d /proc/[0-9]* | wc -l")
         self.check(out.startswith("42\n"), "the machine is still well")
         self.switch_off()
         self.boot()
         self.git_again("after a cold boot")
+        self.store_again()
         self.files_intact("at the end")
         self.switch_off()
+
+    def auxiliary_vector(self):
+        runs = [self.vm.run("python3 /verify/auxv.py")[0].splitlines() for _ in range(2)]
+        want = ["same True", "page 4096", "phdr 56 True True True True", "base True ld-musl-x86_64.so.1", "entry True True True",
+                "execfn /usr/bin/python3"]
+        self.check(runs[0][:6] == want, "the auxiliary vector: program headers, base, entry, page size",
+                   "" if runs[0][:6] == want else "got %s" % runs[0])
+        words = {r[-1] for r in runs}
+        self.check(len(words) == 2 and all(re.fullmatch("random [0-9a-f]{32}", w) for w in words), "AT_RANDOM is new every time",
+                   " ".join(sorted(w[7:] for w in words)))
 
     def randomized(self):
         out, _ = self.vm.run("for i in 1 2 3 4 5; do python3 /verify/aslr.py; done; "
@@ -563,6 +656,156 @@ class Verifier(v2.Verifier):
                 out, _ = self.vm.run("grep -aE '^(FAIL|ERROR|test .* failed|[A-Za-z.]*Error)|skipped|Timeout' /data/pytest.%s | sort | uniq | head -n 40" % name)
                 log("    " + out.replace("\n", "\n    "))
 
+    # -- G10: /store -----------------------------------------------------
+
+    def space(self):
+        """Free blocks and free inodes of the disk.  A folder does not always shrink with what is in it:
+        the blocks of the three folders themselves, where packages and apps come and go, count as free.
+        So do those of the shell's own history, which grows with every line the verifier types."""
+        out, _ = self.vm.run("sync; sync; stat -f -c '%f %d %S' /store; stat -c '%b' /store /data/apps /var/lib/ondol-store; "
+                             "stat -c '%b' /.ash_history /root/.ash_history 2> /dev/null")
+        free, inodes, size, *own = (int(n) for n in out.split())
+        if len(own) < 3:
+            raise Failure("cannot measure the disk: %r" % out)
+        return free + sum(own) * 512 // size, inodes
+
+    def objects(self, *apps):
+        return sorted({o for a in apps for o in self.closures[a]})
+
+    def store_holds(self, apps, when):
+        """/store against the packages, file by file and link by link."""
+        want = self.objects(*apps)
+        out, _ = self.vm.run("ls -1A /store | cat")
+        self.same(out, "".join(o + "\n" for o in want), "%s: /store holds the %d packages of %s and nothing else" % (
+            when, len(want), " and ".join(apps) or "nobody"))
+        files, links = [], []
+        for o in want:
+            files += ["%s  /store/%s/%s" % (sha256(b), o, n) for n, b in self.packages[o].files.items()]
+            links += ["/store/%s/%s %s" % (o, n, t) for n, t in self.packages[o].links.items()]
+        out, _ = self.vm.run("find /store -type f -print0 | xargs -0 sha256sum > /tmp/s; LC_ALL=C sort -k 2 /tmp/s | sha256sum; wc -l < /tmp/s; "
+                             "find /store -type l | while read -r l; do echo \"$l $(readlink \"$l\")\"; done | LC_ALL=C sort | sha256sum; rm /tmp/s", T_HEAVY)
+        lines = lambda l, key: "".join(x + "\n" for x in sorted(l, key=key)).encode()
+        self.same(out, "%s  -\n%d\n%s  -\n" % (sha256(lines(files, lambda x: x[66:].encode())), len(files), sha256(lines(links, str.encode))),
+                  "%s: every file and link in it as in the package" % when)
+
+    def install(self, app, package=None, folder="/verify/apk"):
+        return self.vm.run("ondol-store install %s %s --from %s 2>&1" % (app, package or APPS[app], folder), T_HEAVY)
+
+    def store(self):
+        """Two apps, what they share, what each of them sees, and what is left when one goes."""
+        vm, late = self.vm, self.late
+        out, status = vm.run("cd /data; ondol-store gc && ls -1A /store | cat && ondol-store list", T_HEAVY)
+        self.check((out, status) == ("", 0), "ondol-store: /store is there and empty", out[-300:])
+        empty = self.space()
+        # What goes wrong must leave nothing: a damaged package, a missing one, a power switch in the middle.
+        package = self.packages[self.main_package("git")]
+        damage = late.randrange(len(package.raw) // 10, len(package.raw) * 9 // 10)
+        for what, how in (("a damaged package", "printf %s | dd of=/tmp/apk/%s bs=1 seek=%d conv=notrunc 2> /dev/null" % (
+                              "X" if package.raw[damage] != 88 else "Y", package.file, damage)),
+                          ("a forged package, whole but for its hash,", "cp /verify/forged.apk /tmp/apk/" + package.file)):
+            out, status = vm.run("cp -r /verify/apk /tmp/apk; %s; ondol-store install scm git --from /tmp/apk 2>&1; s=$?; rm -r /tmp/apk; echo --; "
+                                 "ls -1A /store | cat; ondol-store list; (exit $s)" % how, T_HEAVY)
+            self.check(status != 0 and "git" in out and out.endswith("--\n"), "%s is refused, nothing of it stays" % what, out.strip()[-160:])
+        out, status = vm.run("mkdir /tmp/apk; cp /verify/apk/git-*.apk /verify/apk/musl-*.apk /tmp/apk; "
+                             "ondol-store install scm git --from /tmp/apk 2>&1; s=$?; rm -r /tmp/apk; echo --; ls -1A /store | cat; ondol-store list; (exit $s)", T_HEAVY)
+        self.check(status != 0 and re.search("libcurl|libexpat|pcre2|libz", out) and out.endswith("--\n"), "and one whose libraries are missing",
+                   out.strip()[-160:])
+        for wait in ("0.4", "1.5", "4"):
+            out, _ = vm.run("sh /verify/interrupt.sh %s" % wait, T_HEAVY)
+            self.check(out in ("0\n", "1\n"), "killed after %s s, then gc: nothing stays" % wait, out[-200:].strip())
+        now = self.space()
+        self.check(now == empty, "after all that not one block and not one inode is missing", "%d blocks, %d inodes free" % now
+                   + ("" if now == empty else ", before %d, %d" % empty))
+
+        # One app alone, to know what it takes.
+        out, status = self.install("scm")
+        self.check(status == 0, "install scm", out[-300:])
+        alone = self.space()
+        vm.run("ondol-store remove scm; ondol-store gc")
+        self.check(self.space() == empty and vm.run("ls -1A /store | cat; ls -1A /data/apps | cat")[0] == "", "install, remove, gc: the disk is as before")
+        for app in APPS:
+            out, status = self.install(app)
+            self.check(status == 0, "install %s" % app, out[-300:])
+        self.store_holds(list(APPS), "both apps")
+        shared = set(self.closures["py"]) & set(self.closures["scm"])
+        out, _ = vm.run("ondol-store refs | LC_ALL=C sort -k 2; ondol-store list | sort")
+        self.same(out, "".join("%d %s\n" % (1 + (o in shared), o) for o in self.objects(*APPS)) + "".join(a + "\n" for a in sorted(APPS)),
+                  "%d packages have two users" % len(shared))
+        out, _ = vm.run("find /store -type f -name '*.so*' -print0 | xargs -0 sha256sum | sort | uniq -d -w 64; "
+                        "find /store -type f -name '*.so*' | wc -l")
+        libraries = sum(".so" in os.path.basename(n) for o in self.objects(*APPS) for n in self.packages[o].files)
+        self.same(out, "%d\n" % libraries, "no shared library is there twice")
+
+        number, secret = late.randrange(10**6), late.randbytes(6).hex()
+        for app in APPS:
+            self.view(app, shared)
+        text = ("import ctypes, hashlib, json, sqlite3, ssl, sys; db = sqlite3.connect('own.db'); db.execute('create table if not exists t(x)'); "
+                "db.execute('insert into t values(?)', (%d,)); db.commit(); print(hashlib.sha256(b'%s').hexdigest(), "
+                "db.execute('select sum(x) from t').fetchone()[0], json.dumps(sys.argv[1:]))" % (number, secret))
+        out, status = vm.run("ondol-store run py -- python3 -c \"%s\" 'a b' ''" % text, T_HEAVY)
+        self.same(out, "%s %d %s\n" % (sha256(secret.encode()), number, json.dumps(["a b", ""])), "python3 works from /store")
+        script = ("export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b GIT_AUTHOR_DATE='1700000000 +0000' "
+                  "GIT_COMMITTER_DATE='1700000000 +0000'; git init -q -b main r && cd r && echo %s > f && git add f && git commit -q -m m && git fsck --full "
+                  "&& git rev-parse HEAD" % secret)
+        out, status = vm.run("ondol-store run scm -- sh -c \"%s\" 2>&1 | grep -v '^notice'" % script, T_HEAVY)
+        name = Repository.name
+        tree = name(b"tree", b"100644 f\0" + bytes.fromhex(name(b"blob", secret.encode() + b"\n")))
+        self.commit = name(b"commit", b"tree %s\nauthor a <a@b> 1700000000 +0000\ncommitter a <a@b> 1700000000 +0000\n\nm\n" % tree.encode())
+        self.same(out, self.commit + "\n", "git works from /store, with a repository of its own")
+        out, status = vm.run("ondol-store run scm -- sh -c 'exit 37'; echo $?; ondol-store run scm -- python3 -V > /dev/null 2>&1; echo $?; "
+                             "ondol-store run nobody -- true > /dev/null 2>&1; echo $?; grep -c /store/ /proc/mounts")
+        self.check(re.fullmatch(r"37\n12[67]\n[1-9]\d*\n0\n", out), "exit status, a program of the other app, an unknown app, no mount is left", repr(out))
+
+        # One goes.  The other is running meanwhile.
+        vm.run("rm -r /data/apps/scm/r /data/apps/py/own.db*")
+        vm.run("(ondol-store run scm -- sh -c 'sleep 8; git --version; ls /store | wc -l' > /data/meanwhile 2>&1 &); sleep 1")
+        out, status = vm.run("ondol-store gc && ondol-store remove py && ondol-store list && (ls -1A /data/apps | cat) && ondol-store gc", T_HEAVY)
+        self.check((out, status) == ("scm\nscm\n", 0), "remove py, gc", out[-300:])
+        self.store_holds(["scm"], "after gc")
+        out, _ = vm.run("i=0; until [ \"$(wc -l < /data/meanwhile)\" = 2 ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; cat /data/meanwhile; rm /data/meanwhile")
+        self.check(re.fullmatch(r"git version 2\.\S+\n%d\n" % len(self.closures["scm"]), out), "scm ran on while py was removed", repr(out[-200:]))
+        now = self.space()
+        self.check(now == alone, "not one byte is left of py", "%d blocks, %d inodes free" % now + (
+            "" if now == alone else ", with scm alone %d, %d" % alone))
+        self.view("scm", shared)
+        out, status = vm.run("ondol-store run scm -- sh -c \"%s\" 2>&1 | grep -v '^notice'" % script, T_HEAVY)
+        self.same(out, self.commit + "\n", "scm still works")
+        out, status = vm.run("ondol-store run py -- python3 -V 2>&1")
+        self.check(status != 0 and "Python 3" not in out, "py is gone", out.strip()[-160:])
+
+    def store_again(self):
+        out, status = self.vm.run("ondol-store run scm -- git -C r rev-parse HEAD")
+        self.same(out, self.commit + "\n", "after a cold boot scm has its repository")
+        self.store_holds(["scm"], "after a cold boot")
+
+    def view(self, app, shared):
+        """From inside: only its own packages, only for reading, and the same files as everybody's."""
+        watched = ["/lib/ld-musl-x86_64.so.1", "/usr/lib/libz.so.1", "/usr/lib/libcrypto.so.3", "/usr/lib/libexpat.so.1",
+                   {"py": "/usr/bin/python3.14", "scm": "/usr/bin/git"}[app]]
+        out, _ = self.vm.run("ondol-store run %s -- sh -c \"$(cat /verify/view.sh)\" view %s 2>&1" % (app, " ".join(watched)))
+        lines = out.splitlines()
+        first = lambda word: next((l[len(word) + 1:] for l in lines if l.startswith(word + " ")), "?")
+        self.check(first("home") == "/data/apps/%s /data/apps/%s" % (app, app) and first("apps") == app, "%s has a folder of its own" % app,
+                   "%s; /data/apps: %s" % (first("home"), first("apps")))
+        self.check(first("store").split() == self.closures[app], "%s sees its own %d packages in /store" % (app, len(self.closures[app])),
+                   "" if first("store").split() == self.closures[app] else first("store")[:300])
+        inode = {l.split()[2]: l.split()[1] for l in lines if l.startswith("file ")}
+        again = collections.defaultdict(set)
+        for l in lines:
+            if l.startswith("same "):
+                again[l.split()[2]].add(l.split()[1])
+        self.check(set(inode) == set(watched) and all(again[f] == {inode[f]} for f in watched), "%s: what it runs are the files in /store" % app,
+                   "" if set(inode) == set(watched) else out[-300:])
+        seen = self.__dict__.setdefault("inodes", {})
+        for f in watched[:4]:
+            self.check(seen.setdefault(f, inode.get(f)) == inode.get(f), "%s: %s is everybody's, inode %s" % (app, f, inode.get(f)))
+        tries = [l for l in lines if l.startswith(("ALLOWED", "refused"))]
+        packages = len(self.closures[app])
+        self.check(len(tries) == 5 + packages + 4 * (1 + packages) and set(tries) == {"refused 1"}, "%s cannot change any of it" % app,
+                   "%d attempts" % len(tries) + "".join("; " + t for t in tries if t != "refused 1")[:300])
+        self.check("writable" in lines and first("mounts").isdigit() and int(first("mounts")) >= packages, "%s: mounted for reading only" % app,
+                   "%s mounts below /store; %s" % (first("mounts"), first("writable") if "writable" not in lines else "none writable"))
+
     # -- G11 -------------------------------------------------------------
 
     def meter(self):
@@ -616,7 +859,9 @@ class Verifier(v2.Verifier):
         if not self.same(out, "PONG\n", "redis-server answers inside the guest"):
             raise Failure("redis-server does not run: %s" % vm.run("tail -n 5 /data/redis.log")[0])
 
-        samples = []
+        # From here on strangers flood the guest, and a program in it watches what the kernel holds.
+        vm.run("rm -f /data/watch*; (python3 /verify/sampler.py /data/watch > /data/watch.err 2>&1 &)")
+        self.net.ask(cmd="attack", rates={"syn": SYN_RATE, "fragment": FRAGMENT_RATE}, port=6379)
         started = time.monotonic()
         r = self.peer("redis", "--seed", late.randrange(1 << 60))
         took = time.monotonic() - started
@@ -630,9 +875,14 @@ class Verifier(v2.Verifier):
         self.check(r.get("counters") == r["want_counters"], "counters shared by all clients", "%s" % r.get("counters"))
         self.check(0 < r["silence"] < MAX_SILENCE * self.scale, "nobody waited long", "the longest silence was %.1f s, "
                    "the slowest connection took %.1f s" % (r["silence"], r["connect"]))
+        self.check(r["connect"] < MAX_CONNECT * self.scale and r["turned_away"] <= MAX_TURNED_AWAY, "nobody waited long to be let in",
+                   "%.1f s from SYN to the first answer, %d turned away once" % (r["connect"], r["turned_away"]))
         self.rough_ride(self.net.ask(cmd="stats"), "redis", True)
 
         r = self.peer("churn", "--seed", late.randrange(1 << 60), timeout=900)
+        self.under_attack(self.net.ask(cmd="attack", rates={}), before)
+        self.check(r["connect"] < MAX_CONNECT * self.scale and r["turned_away"] <= MAX_TURNED_AWAY, "the listener takes new connections all the time",
+                   "%d in all, the slowest after %.1f s, %d turned away once" % (r["quit"] + r["closed"] + r["reset"], r["connect"], r["turned_away"]))
         self.check(not r["errors"] and not r["wrong"] and min(r["quit"], r["reset"], r["closed"]) > 5,
                    "connections come and go", "%(quit)d closed by the server, %(closed)d by the client, %(reset)d broken off" % r
                    + "".join(" " + e for e in r["errors"][:3]))
@@ -648,16 +898,32 @@ class Verifier(v2.Verifier):
         vm.run("(python3 /verify/udp_echo.py %d &) ; i=0; until grep -qi ':%04X ' /proc/net/udp || [ $i = 60 ]; do sleep 1; i=$((i+1)); done"
                % (port, port))
         r = self.peer("udp", "--seed", late.randrange(1 << 60), "--port", port, timeout=300)
-        self.check(r["back"] >= 20 and r["big"] >= 5 and not r["wrong"], "UDP datagrams up to 20000 bytes come back whole or not at all",
+        self.check(r["back"] >= 40 and r["big"] >= 8 and not r["wrong"], "UDP datagrams up to 20000 bytes come back whole or not at all",
                    "%(back)d of %(sent)d, %(big)d of them larger than a frame, %(wrong)d wrong" % r)
         self.check(r["refused"], "a datagram to a closed port is answered with ICMP port unreachable")
         vm.run("python3 -c \"import socket; socket.socket(type=socket.SOCK_DGRAM).sendto(b'stop', ('127.0.0.1', %d))\"" % port)
+        # What is left of the datagrams takes up room until then, and a kernel may turn away others for that.
+        self.given_up("datagrams that lack a piece", INCOMPLETE, time.monotonic(), FRAGMENT_SECONDS + 3)
         r = self.peer("ping", "--seed", late.randrange(1 << 60), timeout=300)
         self.check(r["back"] >= 15 and r["big"] >= 3 and not r["wrong"], "ICMP echo up to 9000 bytes",
                    "%(back)d of %(sent)d, %(big)d of them larger than a frame, %(wrong)d wrong" % r)
         out, _ = vm.run("ping -c 40 -i 0.2 -s 1400 %s | tail -n 2" % wire.HOST_IP)
         m = re.search(r"(\d+) packets received", out)
         self.check(m and int(m[1]) >= 20, "ping from the guest", out.split("\n")[0])
+
+        # What the kernel does with pieces of packets, on a wire that adds nothing of its own.
+        rates = self.net.ask(cmd="rates", rates={**{k: 0 for k in wire.RATES}, "min_ms": 1, "max_ms": 2})["rates"]
+        r = self.peer("pieces", "--seed", late.randrange(1 << 60), timeout=300)
+        log("    pieces: %s" % json.dumps(r))
+        self.check(rates["loss"] == 0 and r["plain"] == 10 and not r["wrong"], "packets in two pieces become whole", "%d of 10" % r["plain"])
+        self.check(r["overlapping"] == 0, "pieces that overlap never do", "%d of 10" % r["overlapping"])
+        self.check(r["after_12s"] == 10 and r["after_17s"] == 0, "a missing piece is waited for, but not longer than %d s" % FRAGMENT_SECONDS,
+                   "after 12 s %d of 10, after 17 s %d of 10" % (r["after_12s"], r["after_17s"]))
+        # Whoever holds more can complete more.  (Linux, once its table is full, completes none at all.)
+        self.check(r["of_200_at_once"] <= FRAGMENT_PACKETS, "at most %d incomplete packets are kept" % FRAGMENT_PACKETS,
+                   "%d of 200 could be completed" % r["of_200_at_once"])
+        self.check(r["of_16_with_60000_bytes"] <= FRAGMENT_BYTES // 60000, "and at most %d KiB of them" % (FRAGMENT_BYTES >> 10),
+                   "%d of 16 with 60000 bytes" % r["of_16_with_60000_bytes"])
 
         # Afterwards nothing may be left.
         deadline = time.monotonic() + 150 * self.scale
@@ -685,8 +951,53 @@ class Verifier(v2.Verifier):
         self.check(lost <= MEMORY_SLACK, "no memory is lost", "%.1f MiB less available than before" % (lost / MIB))
         self.check(took < 900 * self.scale, "in reasonable time", "%.1f s, %.0f KiB/s in all" % (
             took, 3 * 16 * 1024 / took))
-        del samples
+        self.clock("the clock has kept time")
         self.switch_off()
+
+    def given_up(self, what, command, since, limit):
+        """Soon after `since`, `command` in the guest has to count none of them any more."""
+        while True:
+            left = self.vm.run(command)[0].strip()
+            waited = time.monotonic() - since
+            if left == "0" or waited > 2 * limit * self.scale:
+                break
+            time.sleep(0.5)
+        self.check(left == "0" and waited <= limit * self.scale, "%s are given up" % what, "%s left after %.1f s" % (left, waited))
+
+    def under_attack(self, stats, before):
+        """What strangers have done, what they got for it, and what the kernel held meanwhile."""
+        vm, a = self.vm, stats["attack"]
+        ended = time.monotonic()
+        rate = a.get("syn", 0) / max(1, a.get("seconds", 0))
+        self.check(rate >= MIN_SYN_RATE and a["delivered"] > 0.95 * (a["fragments"] + sum(v for k, v in a.items() if k.startswith("syn"))),
+                   "SYN flood", "%d good SYNs in %.0f s, %.0f/s; closed ports %d, nonsense %d, martians %d, damaged %d" % (
+                       a.get("syn", 0), a.get("seconds", 0), rate, a.get("syn_closed_port", 0), a.get("syn_nonsense", 0), a.get("syn_martian", 0),
+                       a.get("syn_damaged", 0)))
+        bombs = {k[5:]: v for k, v in a.items() if k.startswith("bomb_")}
+        self.check(len(bombs) == 7 and a["fragments"] > 100 * a["seconds"], "packets that never become whole",
+                   "%d pieces: %s" % (a["fragments"], " ".join("%s %d" % kv for kv in sorted(bombs.items()))))
+        self.check(not a.get("answers_to_damaged") and not a.get("answers_to_martians"), "nobody answers damaged SYNs or impossible senders",
+                   "%d and %d answers" % (a.get("answers_to_damaged", 0), a.get("answers_to_martians", 0)))
+        self.check(a.get("answers_synack", 0) <= 3 * a["syn"], "the guest does not amplify", "%.2f SYN-ACKs for each SYN, %d resets, %d ICMP" % (
+            a.get("answers_synack", 0) / a["syn"], a.get("answers_rst", 0), a.get("answers_other", 0)))
+        # Soon nothing of all this may be left.
+        self.given_up("half-open connections", "grep -c '^ *[0-9]*: [0-9A-F:]* [0-9A-F:]* 03' /proc/net/tcp", ended, HALF_OPEN_SECONDS)
+        self.given_up("incomplete packets", INCOMPLETE, ended, FRAGMENT_SECONDS + 3)
+        out, _ = vm.run("echo > /data/watch.stop; i=0; until [ -e /data/watch ] || [ $i = 30 ]; do sleep 1; i=$((i+1)); done; cat /data/watch /data/watch.err")
+        try:
+            w = json.loads(out)
+        except ValueError:
+            raise Failure("sampler.py: %r" % out[-400:])
+        most, limits = w["most"], w["limits"]
+        self.check(w["samples"] >= w["seconds"] / 4 >= 5, "the kernel's own account", "%d samples in %.0f s" % (w["samples"], w["seconds"]))
+        self.check(0 < most["half_open"] <= limits["half_open"] <= MAX_HALF_OPEN, "half-open connections stay below their limit",
+                   "at most %d of %d" % (most["half_open"], limits["half_open"]))
+        self.check(most["frag_inuse"] <= FRAGMENT_PACKETS and 0 < most["frag_memory"] <= FRAGMENT_BYTES and 0 < limits["frag_memory"] <= FRAGMENT_BYTES
+                   and 0 < limits["frag_seconds"] <= FRAGMENT_SECONDS, "incomplete packets stay below theirs",
+                   "at most %d packets, %d of %d bytes, %d s" % (most["frag_inuse"], most["frag_memory"], limits["frag_memory"], limits["frag_seconds"]))
+        self.check(most["tcp_mem"] <= limits["tcp_mem"], "and so does the memory of all TCP sockets", "at most %d of %d pages" % (most["tcp_mem"], limits["tcp_mem"]))
+        used = before["MemAvailable"] - w["available"]
+        self.check(used < MEMORY_UNDER_ATTACK, "the machine never runs short", "at most %.0f MiB more in use than before" % (used / MIB))
 
     def rough_ride(self, answer, name, server):
         """The wire's own account: was it really that bad, and did the guest cope by the rules?"""
@@ -704,7 +1015,11 @@ class Verifier(v2.Verifier):
                        "%d frames, %.1f %% lost, %.1f %% sent out of turn, %d overtaken, %d twice, %d cut into %d fragments, %.1f ms late on average" % (
                            c["frames"], loss * 100, own * 100, c.get("overtaken", 0), c.get("duplicated", 0), c.get("fragmented", 0),
                            c.get("fragments", 0), c["mean_delay_ms"]))
-        self.check(not t.get("guest_bad_packets"), "every packet of the guest is well-formed, checksums included",
+        way, frames = answer["router"][wire.TO_HOST], w[wire.TO_HOST]["frames"]
+        large = way.get("too_big", 0) + way.get("cut", 0)
+        self.check(answer["router"]["mtu"] == 1280 and large <= max(60, frames // 50), "the guest learns that only 1280 bytes fit through",
+                   "largest packet %d, %d were too large of %d" % (answer["router"]["largest"][wire.TO_HOST], large, frames))
+        self.check(not t.get("guest_bad_packets") and not answer["router"]["v6_bad"], "every packet of the guest is well-formed, checksums included",
                    "%d packets" % sum(v for k, v in t.items() if k.startswith("to_host_") and isinstance(v, int))
                    + "".join("; " + b for b in t["bad"][:3]))
         options = t["guest_syn_options"]
@@ -730,53 +1045,102 @@ class Verifier(v2.Verifier):
     # -- G12 -------------------------------------------------------------
 
     def g12(self):
-        vm, late = self.vm, self.late
+        vm, late, names = self.vm, self.late, self.names
         port = late.randrange(20000, 40000)
         payload = late.randbytes(PAYLOAD)
         name = "payload-%s" % late.randbytes(6).hex()
         with open(os.path.join(self.tls, "public", name), "wb") as f:
             f.write(payload)
-        server = self.net.popen("https", "--dir", self.tls, "--port", port, stdin=subprocess.PIPE)
+        servers = {k: self.net.popen(k, "--dir", self.tls, "--port", port, stdin=subprocess.PIPE) for k in ("dns", "https")}
+        reports = {}
         try:
-            if server.stdout.readline() != b"ready\n":
-                raise Failure("the HTTPS server does not start")
-            url = "https://ondol.test:%d/%s" % (port, name)
+            for kind, server in servers.items():
+                if server.stdout.readline() != b"ready\n":
+                    raise Failure("the %s server does not start" % kind)
+            url = lambda who: "https://%s:%d/%s" % (names[who], port, name)
             curl = "curl -sS --tlsv1.3 --max-time 600 --connect-timeout 60 --cacert /verify/ca.pem"
             digest = sha256(payload)
-            for i in range(3):
+
+            def download(what, who="www", options="", retries=1):
                 started = time.monotonic()
-                out, status = vm.run("%s -o /data/got -w '%%{http_code} %%{ssl_verify_result} %%{size_download}\\n' %s; "
-                                     "sha256sum /data/got; rm -f /data/got" % (curl, url), T_HEAVY)
-                self.same(out, "200 0 %d\n%s  /data/got\n" % (PAYLOAD, digest), "curl downloads 4 MiB, sha256 %s, %.0f KiB/s" % (
-                    digest[:16], PAYLOAD / 1024 / (time.monotonic() - started)))
-            out, status = vm.run("python3 /verify/fetch.py %s /verify/ca.pem" % url, T_HEAVY)
+                out, _ = vm.run("%s %s -o /data/got -w '%%{http_code} %%{ssl_verify_result} %%{size_download} %%{remote_ip}\\n' %s; "
+                                "sha256sum /data/got; rm -f /data/got" % (curl, options, url(who)), T_HEAVY)
+                self.same(out, "200 0 %d %s\n%s  /data/got\n" % (PAYLOAD, wire.HOST_IP6 if who == "six" else wire.HOST_IP, digest),
+                          "%s, 4 MiB, sha256 %s, %.0f KiB/s" % (what, digest[:16], PAYLOAD / 1024 / (time.monotonic() - started)))
+
+            out, _ = vm.run("cat /etc/hosts; grep -c . /etc/resolv.conf")
+            self.check(".ondol.test" not in out, "the guest has never heard of %s" % names["www"])
+            for _ in range(3):
+                download("curl finds %s and downloads" % names["www"])
+            download("over IPv6 as well", "six")
+            download("a name whose addresses only come over TCP", "long")
+            out, status = vm.run("python3 /verify/fetch.py %s /verify/ca.pem" % url("www"), T_HEAVY)
             self.same(out, "200 %d %s\n" % (PAYLOAD, digest), "python3's ssl module gets the same")
-            out, _ = vm.run("%s --data-binary @/verify/upload https://ondol.test:%d/up" % (curl, port), T_HEAVY)
+            out, _ = vm.run("%s --data-binary @/verify/upload https://%s:%d/up" % (curl, names["www"], port), T_HEAVY)
             self.same(out, sha256(self.blobs["/verify/upload"]) + "\n", "curl uploads 1 MiB")
-            out, status = vm.run("for i in 1 2 3 4; do %s -o /data/got$i %s & done; wait; sha256sum /data/got?; rm /data/got?" % (curl, url), T_HEAVY)
+            out, status = vm.run("for i in 1 2 3 4; do %s -o /data/got$i %s & done; wait; sha256sum /data/got?; rm /data/got?" % (curl, url("www")), T_HEAVY)
             self.same(out, "".join("%s  /data/got%d\n" % (digest, i) for i in range(1, 5)), "four downloads at once")
-            out, status = vm.run("%s -o /data/got %s 2>&1" % (curl.replace("ca.pem", "wrong.pem"), url), T_HEAVY)
+
+            # What must be refused, and why.  (what it is, name, curl's words, code and words of python3)
+            refused = (("a certificate that ran out two minutes ago", "expired", "expired", 10),
+                       ("one that is not valid yet", "early", "not yet valid", 9),
+                       ("one that was made out to another name", "other", "subject name|subjectAltName|match", 62))
+            for what, who, words, code in refused:
+                out, status = vm.run("%s -o /data/got %s 2>&1; s=$?; [ -e /data/got ] && echo SOMETHING; (exit $s)" % (curl, url(who)), T_HEAVY)
+                self.check(status == 60 and re.search(words, out) and "SOMETHING" not in out, "curl refuses %s" % what,
+                           "exit status %d, %s" % (status, out.split("\n")[0][:150]))
+                out, status = vm.run("python3 /verify/fetch.py %s /verify/ca.pem" % url(who), T_HEAVY)
+                self.check(status == 0 and out.startswith("refused %d " % code), "python3 too", out.strip()[-150:])
+                # The same server, asked by somebody who does not care: nothing else was wrong.
+                out, _ = vm.run("%s -k %s | sha256sum" % (curl, url(who)), T_HEAVY)
+                self.same(out, digest + "  -\n", "only the certificate is wrong with %s" % names[who])
+            out, status = vm.run("%s -o /data/got %s 2>&1" % (curl.replace("ca.pem", "stranger.pem"), url("www")), T_HEAVY)
             self.check(status == 60 and "certificate" in out, "a server signed by somebody else is refused",
-                       "curl exit status %d, %s" % (status, out.strip()[-120:]))
+                       "curl exit status %d, %s" % (status, out.split("\n")[0][:120]))
+            out, status = vm.run("%s -o /data/got %s 2>&1" % (curl, url("nobody")), T_HEAVY)
+            self.check(status == 6, "a name that does not exist", "curl exit status %d, %s" % (status, out.strip()[-120:]))
+            out, status = vm.run("nslookup -type=a %s | tail -n +3; nslookup -type=aaaa %s | tail -n +3" % (names["www"], names["six"]), T_HEAVY)
+            self.check("Address: %s\n" % wire.HOST_IP in out and "Address: %s\n" % wire.HOST_IP6 in out, "nslookup knows both kinds of addresses",
+                       out.replace("\n", " ")[-200:])
+            out, _ = vm.run("ping6 -c 20 -i 0.2 -s 1100 %s | tail -n 2" % wire.HOST_IP6)
+            m = re.search(r"(\d+) packets received", out)
+            self.check(m and int(m[1]) >= 10, "ping over IPv6, through the default gateway", out.split("\n")[0])
             stats = self.net.ask(cmd="stats")
         finally:
-            try:
-                report, _ = server.communicate(timeout=60)
-            except (subprocess.TimeoutExpired, ValueError):
-                os.killpg(server.pid, signal.SIGKILL)
-                server.wait()
-                report = b"{}"
-        report = json.loads(report or b"{}")
-        seen = [s for s in report.get("seen", []) if "error" not in s]
+            for kind, server in servers.items():
+                try:
+                    reports[kind] = json.loads(server.communicate(timeout=60)[0] or b"{}")
+                except (subprocess.TimeoutExpired, ValueError):
+                    if server.poll() is None:
+                        os.killpg(server.pid, signal.SIGKILL)
+                    server.wait()
+                    reports[kind] = {}
+        seen = [s for s in reports["https"].get("seen", []) if "error" not in s]
+        errors = [s for s in reports["https"].get("seen", []) if "error" in s]
         gets = [s for s in seen if s["method"] == "GET"]
-        self.check(len(gets) == 8 and len(seen) == 9 and all(s["version"] == "TLSv1.3" for s in seen), "the server saw TLS 1.3 only",
+        self.check(len(gets) == 13 and len(seen) == 14 and all(s["version"] == "TLSv1.3" for s in seen), "the server saw TLS 1.3 only",
                    "%d requests, %s" % (len(seen), " ".join(sorted({s["version"] + "/" + s["cipher"] for s in seen}))))
-        self.check(sum(s["agent"].startswith("curl/8") for s in seen) == 8 and sum("Python-urllib" in s["agent"] for s in seen) == 1
-                   and all(s["peer"][0] == wire.GUEST_IP for s in seen), "from curl and Python in the guest")
-        randoms = report.get("client_randoms", [])
-        self.check(len(randoms) >= 9 and all(len(r) == 64 and len(set(r)) > 4 for r in randoms), "no two handshakes used the same random numbers",
+        six = [s for s in seen if s["sni"] == names["six"]]
+        self.check(sum(s["agent"].startswith("curl/8") for s in seen) == 13 and sum("Python-urllib" in s["agent"] for s in seen) == 1
+                   and len(six) == 1 and all(s["peer"][0] == (wire.SHADOW_IP if s in six else wire.GUEST_IP) for s in seen),
+                   "from curl and Python in the guest, once over IPv6")
+        counts = collections.Counter(s["sni"] for s in seen)
+        self.check(counts == {names["www"]: 9, names["six"]: 1, names["long"]: 1, names["expired"]: 1, names["early"]: 1, names["other"]: 1},
+                   "every client said which name it wanted (SNI)", " ".join("%s %d" % (str(k).split(".")[0], v) for k, v in counts.items()))
+        self.check(all(sum(e["sni"] == names[w] for e in errors) >= 2 for w in ("expired", "early", "other")), "and the server heard the refusals",
+                   "; ".join(sorted({"%s: %s" % (str(e["sni"]).split(".")[0], e["error"][:90]) for e in errors})))
+        asked = {tuple(q) for q in reports["dns"].get("seen", [])}
+        self.check({(names["www"], "A", "udp"), (names["six"], "AAAA", "udp"), (names["long"], "A", "udp"), (names["long"], "A", "tcp"),
+                    (names["nobody"], "A", "udp")} <= asked, "the DNS server was asked over UDP, and over TCP where that is too small",
+                   "%d questions" % len(reports["dns"].get("seen", [])))
+        v6 = stats["router"]["v6"]
+        self.check(v6.get("solicited", 0) > 0 and v6.get("advertised", 0) > 0 and v6.get("packets", 0) > 100, "neighbours find each other by NDP",
+                   json.dumps(v6))
+        randoms = reports["https"].get("client_randoms", [])
+        self.check(len(randoms) >= 14 and all(len(r) == 64 and len(set(r)) > 4 for r in randoms), "no two handshakes used the same random numbers",
                    "%d different, %s…" % (len(randoms), randoms[0][:16] if randoms else ""))
         self.rough_ride(stats, "https", False)
+        self.clock("the clock has kept time")
         self.switch_off()
 
 
@@ -790,7 +1154,7 @@ def main():
     ap.add_argument("--gates", help="comma-separated subset of %s (never prints PASS)" % ",".join(Verifier.GATES))
     ap.add_argument("--workdir", help="where logs and images go (default: a new directory in ./verify-out)")
     ap.add_argument("--keep", action="store_true", help="keep disk images even after a good run")
-    ap.add_argument("--timeout-scale", type=float, default=1.0, metavar="X", help="multiply all time limits")
+    ap.add_argument("--timeout-scale", type=float, default=1.0, metavar="X", help="multiply all time limits (above 1: never prints PASS)")
     args = ap.parse_args()
 
     gates = list(Verifier.GATES)
@@ -799,7 +1163,7 @@ def main():
         if set(gates) - set(Verifier.GATES):
             ap.error("unknown gate in %s" % args.gates)
     seed = args.seed or secrets.token_hex(8)
-    partial = bool(args.seed or args.gates)
+    partial = bool(args.seed or args.gates or args.timeout_scale > 1)
     workdir = os.path.abspath(args.workdir or os.path.join(
         HERE, "verify-out", time.strftime("v3-%Y%m%d-%H%M%S-") + secrets.token_hex(2)))
     os.makedirs(workdir, exist_ok=False)

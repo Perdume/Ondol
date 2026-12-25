@@ -71,10 +71,13 @@ def epoll():
 def epoll_wakes():
     ep, r, w = select.epoll(), *os.pipe()
     ep.register(r, IN)
-    threading.Timer(0.1, os.write, (w, b"x")).start()
+    timer = threading.Timer(0.1, os.write, (w, b"x"))
+    timer.start()
     t = time.monotonic()
     got = ep.poll(30)
-    return len(got), 0.05 < time.monotonic() - t < 20
+    took = time.monotonic() - t
+    timer.join()                                # a thread that is still there would take the signal of poll()
+    return len(got), 0.05 < took < 20
 
 
 def poll():
@@ -150,9 +153,11 @@ def signals():
     signal.setitimer(signal.ITIMER_REAL, 0.05, 0.05)
     buf = ctypes.create_string_buffer(16)
     # Python's handlers only run between its own instructions, so the restarted read needs a second thread.
-    threading.Timer(0.3, os.write, (w, b"data")).start()
+    timer = threading.Timer(0.3, os.write, (w, b"data"))
+    timer.start()
     n = libc.read(r, buf, 16)
     signal.setitimer(signal.ITIMER_REAL, 0)
+    timer.join()
     out.append((n >= 4, buf.raw[:4]))
     while select.select([r], [], [], 0)[0]:
         os.read(r, 100)
@@ -271,8 +276,10 @@ def flock():
     if pid == 0:
         os._exit(0 if error(fcntl.flock, g, fcntl.LOCK_EX | fcntl.LOCK_NB) == "no error" else 1)
     out.append(os.waitpid(pid, 0)[1])
-    threading.Timer(0.1, g.close).start()
+    timer = threading.Timer(0.1, g.close)
+    timer.start()
     out.append(error(fcntl.flock, f, fcntl.LOCK_EX))
+    timer.join()
     return out
 
 

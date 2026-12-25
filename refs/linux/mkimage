@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Reference image builder: a real Linux that follows the Ondol image contract.
 
-    ./mkimage OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+    ./mkimage [--system] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+
+--system adds what Ondol brings along itself: /sbin/ondol-store, here ondol-store.py.
 
 This is the positive control for verify_os.py ("a correct OS must PASS") and,
 through ONDOL_REF_SABOTAGE, the negative controls ("a broken OS must FAIL").
@@ -47,7 +49,14 @@ and, for verify_os_v3.py:
     nosack         TCP without selective acknowledgements (nowscale: without window scaling)
     noreassembly   IPv4 fragments are thrown away
     leaksock       eight sockets nobody closes
-    wrongclock     the clock is a year behind
+    wrongclock     the clock is a year behind (clock3: three seconds ahead)
+    nodefence      Linux's own limits for incomplete packets: 4 MiB, 30 s
+    synlinger      half-open connections stay for a minute
+    starving       a table for 32 half-open connections, and nothing when it is full
+    nopmtu         no path MTU discovery: large packets, to be cut on the way
+    noip6          no IPv6
+    hoarder        a program that keeps taking memory while the network is busy
+    store:WORD     ondol-store.py is broken: twice, writable, everything, lazy, greedy, crumbs, trusting
 """
 import glob
 import os
@@ -66,7 +75,8 @@ KNOWN = {"ramroot", "nofsync", "lazydir", "segvpanic", "leakmem", "leakproc",
          "onecpu", "noshootdown", "noack", "lockleak", "nofutexwake", "nomprotect", "bigkernellock", "privmap", "nolock", "nobarrier",
          "noflush", "flipstage3", "flipoutput", "tmpfs",
          "noaslr", "fliplibrary", "flipobject", "noepoll", "notimerfd", "nosack", "nowscale", "noreassembly",
-         "leaksock", "wrongclock"}
+         "leaksock", "wrongclock", "clock3", "nodefence", "synlinger", "starving", "nopmtu", "noip6", "hoarder",
+         *("store:" + w for w in ("twice", "writable", "everything", "lazy", "greedy", "crumbs", "trusting"))}
 PATCHED = {"bigkernellock": "ksys_read ksys_write __x64_sys_read __x64_sys_write __do_sys_perf_event_open "
                             "sysctl_perf_event_mlock",
            "noshootdown": "native_flush_tlb_multi", "noack": "native_flush_tlb_multi",
@@ -91,6 +101,8 @@ $B ln -s /proc/self/fd /dev/fd
 for i in stdin stdout stderr; do $B ln -s /proc/self/fd/$n /dev/$i; n=$((n+1)); done
 echo 1 > /proc/sys/kernel/printk
 echo 1 > /proc/sys/kernel/panic_on_oops
+# At most 1 MiB of free pages in the hands of the processors: they are missing from MemAvailable.
+echo 1000 > /proc/sys/vm/percpu_pagelist_high_fraction
 %s
 """
 
@@ -132,8 +144,11 @@ def helper(tmp):
 
 
 def main():
+    system = "--system" in sys.argv[1:2]
+    if system:
+        del sys.argv[1]
     if len(sys.argv) < 3:
-        sys.exit("usage: mkimage OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]")
+        sys.exit("usage: mkimage [--system] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]")
     out, size = sys.argv[1], int(sys.argv[2])
     files = [a.split("=", 1) for a in sys.argv[3:]]
     sab = set(filter(None, os.environ.get("ONDOL_REF_SABOTAGE", "").split(",")))
@@ -153,6 +168,30 @@ def main():
             os.chmod(path, 0o755)
 
         rc = ""
+        if system:
+            os.makedirs(root + "/sbin")
+            shutil.copy(os.path.join(HERE, "ondol-store.py"), root + "/sbin/ondol-store")
+            os.chmod(root + "/sbin/ondol-store", 0o755)
+            with open(root + "/etc/store-sabotage", "w") as f:
+                f.write(" ".join(n[6:] for n in sab if n.startswith("store:")))
+            # The limits that verify_os_v3.py asks for.  Linux counts a small fragment as 2304 bytes.
+            for name, value in (("ipfrag_time", 15), ("ipfrag_low_thresh", 100 * 2304 - 1), ("ipfrag_high_thresh", 100 * 2304),
+                                ("tcp_synack_retries", 1), ("tcp_max_syn_backlog", 1024)):
+                if "nodefence" not in sab:
+                    rc += "echo %d > /proc/sys/net/ipv4/%s\n" % (value, name)
+            rc += "echo 1 > /proc/sys/net/ipv4/conf/all/rp_filter\necho 1 > /proc/sys/net/ipv4/conf/default/rp_filter\n"
+        for name, settings in (("synlinger", "tcp_synack_retries=5"), ("nopmtu", "ip_no_pmtu_disc=1"),
+                               ("starving", "tcp_syncookies=0 tcp_max_syn_backlog=32 tcp_synack_retries=3")):
+            if name in sab:
+                for setting in settings.split():
+                    rc += "echo %s > /proc/sys/net/ipv4/%s\n" % tuple(setting.split("=")[::-1])
+        if "noip6" in sab:
+            rc += "echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\necho 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6\n"
+        if "clock3" in sab:
+            rc += "$B date -s @$(( $($B date +%s) + 4 ))\n"
+        if "hoarder" in sab:
+            rc += ("(until $B grep -q ':18EB' /proc/net/tcp; do $B sleep 1; done; "
+                   "$B mount -t tmpfs tmpfs /root; $B dd if=/dev/zero of=/root/x bs=1M count=300 2> /dev/null) &\n")
         first = next((d for d, _ in files if d.startswith("/verify/")), None)
         for name, dest in (("flipbyte", "/bin/sqlite3"), ("flipscript", first), ("fliplibrary", "/usr/lib/libz.so.1")):
             if name in sab:

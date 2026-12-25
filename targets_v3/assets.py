@@ -4,13 +4,17 @@ The packages in apk/ are byte for byte what dl-cdn.alpinelinux.org served, signa
 `guest_files()` unpacks them in memory: {guest path: bytes}.  Nothing is changed on the way.  A
 symbolic link in a package becomes a copy of what it points to, because `mkimage` only knows files.
 
+`closure(name)` are the packages that one of them needs, itself included, for `ondol-store`.
+
     python3 targets_v3/assets.py            list every guest file with its SHA-256
     python3 targets_v3/assets.py --verify   check the RSA signature of every package (needs openssl)
 """
+import gzip
 import hashlib
 import io
 import os
 import posixpath
+import re
 import subprocess
 import sys
 import tarfile
@@ -42,7 +46,10 @@ def packages():
 def members(path):
     """The three gzip streams of an .apk: (compressed, plain) for signature, control data, files."""
     with open(path, "rb") as f:
-        rest = f.read()
+        return streams(f.read(), path)
+
+
+def streams(rest, path):
     out = []
     while rest:
         d = zlib.decompressobj(31)
@@ -78,6 +85,56 @@ def guest_files():
         if target in files and (".so" in name or name in PROGRAMS):
             files[name] = files[target]
     return files
+
+
+class Package:
+    """What is in one .apk, for /store: every file and link, and what it needs and provides."""
+
+    def __init__(self, path):
+        self.file = os.path.basename(path)
+        with open(path, "rb") as f:
+            self.raw = f.read()
+        _, control, data = members(path)
+        self.files, self.links = {}, {}
+        with tarfile.open(fileobj=io.BytesIO(control[1] + bytes(1024))) as tar:
+            self.files[".PKGINFO"] = tar.extractfile(".PKGINFO").read()
+        pairs = [l.split(" = ", 1) for l in self.files[".PKGINFO"].decode().splitlines() if " = " in l]
+        self.name, self.version = (next(v for k, v in pairs if k == w) for w in ("pkgname", "pkgver"))
+        self.object = "%s-%s-%s" % (hashlib.sha256(self.raw).hexdigest(), self.name, self.version)
+        self.needs = {re.split("[<>=~]", v)[0] for k, v in pairs if k == "depend"}
+        self.provides = {re.split("[<>=~]", v)[0] for k, v in pairs if k == "provides"} | {self.name}
+        with tarfile.open(fileobj=io.BytesIO(data[1])) as tar:
+            for m in tar:
+                if m.isreg():
+                    self.files[m.name] = tar.extractfile(m).read()
+                elif m.issym():
+                    self.links[m.name] = m.linkname
+                elif not m.isdir():
+                    raise ValueError("%s: %s is neither file, link nor folder" % (path, m.name))
+
+    def forged(self, at):
+        """The package with one byte of its largest file changed, and packed again without a fault: only
+        the hash in .PKGINFO tells."""
+        sign, control, data = streams(self.raw, self.file)
+        plain = bytearray(data[1])
+        with tarfile.open(fileobj=io.BytesIO(data[1])) as tar:
+            m = max(tar, key=lambda m: m.size)
+        plain[m.offset_data + at % m.size] ^= 1
+        return sign[0] + control[0] + gzip.compress(plain, 6, mtime=0)
+
+
+def closure(name):
+    everything = [Package(p) for p in packages()]
+    found, todo = {}, [name]
+    while todo:
+        need = todo.pop()
+        if need.startswith("/"):        # /bin/sh is part of the system
+            continue
+        package = next(p for p in everything if need in p.provides)
+        if package.name not in found:
+            found[package.name] = package
+            todo += sorted(package.needs)
+    return list(found.values())
 
 
 def check_signatures():
