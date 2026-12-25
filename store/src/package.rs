@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::tar::{Entry, Kind, Taker, Tar};
-use crate::{Error, Res, fail, gzip, sha256};
+use crate::{Error, Res, fail, gzip};
+use ondol_ab::sha256;
 
 pub const INFO: &str = ".PKGINFO";
 

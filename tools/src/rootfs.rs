@@ -160,7 +160,7 @@ const DEVICES: [(&str, u32, u32, u32); 9] = [
 ];
 
 /// Disks and partitions that have a name, by major and minor number. Those that are not there cannot be opened.
-const DISKS: u32 = 4;
+const DISKS: u32 = 16;
 const PARTITIONS: u32 = 4;
 const DISK_MAJOR: u32 = 254;
 const MINORS: u32 = 16;
@@ -182,8 +182,8 @@ const FILES: [(&str, &str); 3] = [
 type RootFs<'a> = Fs<Tool, Partition<'a>>;
 
 /// Formats `blocks` blocks of the image from `first_block` on and puts in the standard
-/// directories and devices and then `files`, given as (path in the guest, path here).
-pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, PathBuf)]) -> io::Result<()> {
+/// directories and devices and then `files`, given as (path in the guest, path here), and symbolic `links`.
+pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, PathBuf)], links: &[(String, &str)]) -> io::Result<()> {
     let part = Partition { image, first: first_block, blocks };
     format(&part)?;
     let (fs, _) = RootFs::mount(part, LIMITS).map_err(|e| failed("mounting", e))?;
@@ -200,7 +200,7 @@ pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, Path
         let rdev = DISK_MAJOR << 8 | disk * MINORS + part;
         at(&fs, &name, |fs, dir, name| fs.create(dir, name, S_IFBLK | 0o600, rdev, 0, 0).map(drop))?;
     }
-    for (path, target) in LINKS {
+    for (path, target) in LINKS.into_iter().chain(links.iter().map(|(path, to)| (path.as_str(), *to))) {
         at(&fs, path, |fs, dir, name| fs.symlink(dir, name, target.as_bytes(), 0, 0).map(drop))?;
     }
     for (path, content) in FILES {
@@ -215,9 +215,18 @@ pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, Path
     fs.unmount().map_err(|e| failed("finishing", e))
 }
 
-/// Formats the blocks and leaves them empty.
-pub fn build_empty(image: &File, first_block: u64, blocks: u64) -> io::Result<()> {
-    format(&Partition { image, first: first_block, blocks })
+/// Formats the blocks and puts nothing in but these directories.
+pub fn build_empty(image: &File, first_block: u64, blocks: u64, dirs: &[&str]) -> io::Result<()> {
+    let part = Partition { image, first: first_block, blocks };
+    format(&part)?;
+    if dirs.is_empty() {
+        return Ok(());
+    }
+    let (fs, _) = RootFs::mount(part, LIMITS).map_err(|e| failed("mounting", e))?;
+    for path in dirs {
+        at(&fs, path, |fs, dir, name| fs.mkdir(dir, name, 0o755, 0, 0).map(drop))?;
+    }
+    fs.unmount().map_err(|e| failed("finishing", e))
 }
 
 fn format(part: &Partition) -> io::Result<()> {
@@ -283,7 +292,7 @@ mod tests {
             fs::write(&src, content)?;
             list.push((dest.to_string(), src));
         }
-        let built = build(&image, FIRST, blocks, &list);
+        let built = build(&image, FIRST, blocks, &list, &[("/sbin/link".into(), "bin")]);
         for at in [0, FIRST - 1, FIRST + blocks, FIRST + blocks + 6] {
             let mut b = [1; BLOCK];
             image.read_exact_at(&mut b, at * BLOCK as u64)?;
@@ -337,7 +346,7 @@ mod tests {
                 let a = walk(fs, &format!("/dev/{name}"));
                 assert_eq!((a.mode, a.rdev), (0o020000 | mode, major << 8 | minor), "{name}");
             }
-            for (name, minor) in [("vda", 0), ("vda1", 1), ("vda4", 4), ("vdb", 16), ("vdc1", 33), ("vdd4", 52)] {
+            for (name, minor) in [("vda", 0), ("vda1", 1), ("vda4", 4), ("vdb", 16), ("vdc1", 33), ("vdd4", 52), ("vdp4", 244)] {
                 let a = walk(fs, &format!("/dev/{name}"));
                 assert_eq!((a.mode, a.rdev), (0o060600, 254 << 8 | minor), "{name}");
             }

@@ -170,7 +170,8 @@ impl Closing {
 
 /// Mounts the root file system, /proc, /sys and /dev/pts.
 pub fn init() {
-    volume::open_root(crate::drivers::root_disk(), false);
+    let (part, read_only) = crate::drivers::root_disk();
+    volume::open_root(part, read_only);
     // Half of what the file system may cache: what the indexes hold it cannot throw out.
     index::set_limit((frame::total_pages() / 16).min(4096));
     tree::init();

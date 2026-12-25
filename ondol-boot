@@ -1,0 +1,14 @@
+#!/bin/bash
+# Start a disk made by `./mkimage --device` (docs/UPDATE.md, section 5).
+#
+#   ./ondol-boot run [--smp N] [--memory MIB] [--watchdog SECONDS] [--attach FILE]... [--qmp SOCKET] [--debug-log FILE] DISK
+#
+# Builds launcher/ if necessary and becomes it.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+export PATH="$PATH:$HOME/.cargo/bin"
+command -v cargo >/dev/null || { echo "ondol-boot: cargo is missing; install Rust with rustup" >&2; exit 1; }
+(cd "$here" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS -u CARGO_BUILD_TARGET \
+    CARGO_TARGET_DIR="$here/target" cargo build --quiet --release --offline -p ondol-launcher) >&2
+exec "$here/target/release/ondol-boot" "$@"

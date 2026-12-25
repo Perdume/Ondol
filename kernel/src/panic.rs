@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::percpu::{self, cpu_id};
 use crate::arch::{TrapFrame, acpi, boot, cpu, smp, uart};
+use crate::launcher::{self, Word};
 use crate::mm::{KERNEL, STACKS, HEAP};
 
 /// Number of the CPU that is dying, plus 1.
@@ -76,6 +77,11 @@ pub fn die(what: Arguments, tf: Option<&TrapFrame>) -> ! {
             break;
         }
         rbp = next;
+    }
+    if launcher::listens() {
+        // Whoever has started this machine starts it again, or the system that worked before.
+        launcher::say(Word::Panic);
+        acpi::reset()
     }
     acpi::halt()
 }

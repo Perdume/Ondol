@@ -1,0 +1,19 @@
+# /sbin/ondol-init, ondol-update and ondol-boot-confirm: what makes a system out of a slot (docs/UPDATE.md).
+[package]
+name = "ondol-system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ondol-init"
+path = "src/main.rs"
+
+[dependencies]
+ondol-ab = { path = "../ab" }
+ondol-calls = { path = "../calls" }

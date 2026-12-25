@@ -7,6 +7,7 @@ use super::pvh;
 use crate::sync::Once;
 
 use super::io::{inb, inw, outb, outw};
+use crate::launcher::{self, Word};
 use crate::mm::phys_bytes;
 
 /// PM1a control port (low half) and the sleep type of S5 (high half).
@@ -181,6 +182,7 @@ pub fn init() {
 /// Switches the machine off. Whoever calls this has made sure the disk has everything.
 pub fn power_off() -> ! {
     super::smp::stop_others();
+    launcher::say(Word::PowerOff);
     let p = POWER.load(Ordering::Relaxed);
     // SAFETY: SLP_TYP and SLP_EN in the PM1a control register: the end.
     unsafe { outw(p as u16, (p >> 16 << 10 | 1 << 13) as u16) };
@@ -195,6 +197,12 @@ pub fn power_off() -> ! {
 
 pub fn reboot() -> ! {
     super::smp::stop_others();
+    launcher::say(Word::Reboot);
+    reset()
+}
+
+/// Lets the machine begin again without a word about it.
+pub fn reset() -> ! {
     // SAFETY: the keyboard controller pulses the CPU's reset line; if there is none, the chipset's
     // reset register does it.
     unsafe {

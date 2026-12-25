@@ -11,6 +11,7 @@ mod cmdline;
 mod drivers;
 mod errno;
 mod klog;
+mod launcher;
 mod mm;
 mod net;
 mod panic;

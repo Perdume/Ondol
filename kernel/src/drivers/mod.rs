@@ -10,6 +10,7 @@ mod virtio_net;
 #[cfg(feature = "selftest")]
 pub use test::disk as selftest;
 
+use crate::cmdline;
 use crate::mm::Frame;
 use crate::sync::Once;
 use alloc::vec::Vec;
@@ -22,6 +23,8 @@ pub use virtio_net::network_card;
 /// The device number of a disk: this, and 16 for each one before it plus the number of the partition.
 pub const MAJOR: u32 = 254;
 const MINORS: u32 = 16;
+/// The number, among those of its disk, of a system that is only a part of its partition.
+const IN_A_SLOT: u32 = 15;
 const BLOCK: usize = 4096;
 
 /// A disk or a part of one, in blocks of 4096 bytes.
@@ -40,6 +43,9 @@ static DISKS: Once<Vec<[Option<Partition>; 5]>> = Once::new();
 /// Its name in /dev.
 impl fmt::Display for Partition {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        if self.minor % MINORS == IN_A_SLOT {
+            return f.write_str("root");
+        }
         write!(f, "vd{}", (b'a' + (self.minor / MINORS) as u8) as char)?;
         match self.minor % MINORS {
             0 => Ok(()),
@@ -161,9 +167,16 @@ pub fn init() {
     DISKS.set(virtio_blk::disks().iter().enumerate().map(look).collect());
 }
 
-/// The first partition of the first disk, from which the boot loader has come.
-pub fn root_disk() -> Partition {
-    DISKS[0][1].expect("the first disk has no partition for the system")
+/// Where the system is, and whether somebody has asked for it by name, who then wants it unchanged. Otherwise it
+/// is the first partition of the first disk, from which the boot loader has come.
+pub fn root_disk() -> (Partition, bool) {
+    let Some(r) = cmdline::get().root else {
+        return (DISKS[0][1].expect("the first disk has no partition for the system"), false);
+    };
+    let p = disk(r.minor).expect("there is no such partition as the command line has for the system");
+    let last = r.first.checked_add(r.blocks).filter(|n| *n <= p.blocks);
+    assert!(last.is_some(), "the partition for the system is smaller than the command line says");
+    (Partition { minor: r.minor / MINORS * MINORS + IN_A_SLOT, first: p.first + r.first, blocks: r.blocks, ..p }, true)
 }
 
 /// The disk or partition with this number.

@@ -39,6 +39,7 @@
 - `KCell` 안에서는 잠들지 않고, 같은 것을 겹쳐 잡지 않는다. `Arc`는 락 밖에서 놓는다. `File`의 `Drop`은 잠들지 않는다.
 - 상태를 락 안에서 바꿈 → 락을 놓음 → 깨움. 기다리는 쪽은 `WaitQueue::wait*`에 조건을 넘긴다.
 - 스핀하는 고리는 모두 `sync::relax()`(그 안에서 `tlb::service()`)를 부른다.
+- `ECOPYUP`은 겹친 파일시스템이 "먼저 베껴야 한다"고 물러나는 번호다. 시스콜의 끝에서 락 없이 베끼고 처음부터 다시 한다. 프로그램에게 나가지 않는다.
 - 시그널로 끊긴 호출은 `ERESTARTSYS`/`ERESTARTNOHAND`/`ERESTART_BLOCK`을, 다시 하면 안 되는 것만 `EINTR`을 낸다.
 - 틱은 코어마다 100 Hz. 마감 시각의 눈금은 10 ms.
 - 유저의 x87·SSE·AVX 레지스터는 태스크를 바꿀 때 XSAVE로 옮긴다(`arch/cpu.rs`의 `Fpu`, 832바이트, XCR0 = 7). 커널은 이 레지스터를 쓰지 않는다. AVX-512는 꺼 둔다.
@@ -46,16 +47,18 @@
 ## 3. 락 순서 (바깥에서 안으로)
 
 잠자는 락: 열린 파일의 `pos` → `Inode.wlock` → 유저 페이지 고정 → 이름 나무(`NAMES`) → 파일시스템 → 디스크 큐.
+겹친 파일시스템의 `copying`은 다른 락 없이 잡고, 그 안에서 `Inode.wlock`부터 다시 잡는다.
 이름 나무는 마운트의 나무도 지킨다(`InTree`, [docs/MOUNTS.md](docs/MOUNTS.md)). 쥔 채로 유저 메모리를 만지지 않고, 겹쳐 잡지 않는다. 떼어 낸 마운트와 `Place`는 락을 놓은 뒤에 버린다.
 스핀락(`KCell`)은 잠자는 락 안에서 잡을 수 있고 거꾸로는 안 된다.
 
 | 층 | 락 |
 |---|---|
-| 1 | `proc::TREE` |
+| 1 | `proc::TREE` → 끝잎 `PidNs.ids` |
 | 2 | 터미널(`Terminal.t`), PTY 표 |
 | 3 | `Process.sig`, 그 안의 끝잎 `itimers` → `ALARMS` |
 | 4 | `FdTable`, `FsCtx`, 파이프, 레코드 락, futex 통, inode 표, epoll 집합, eventfd류, 유닉스 소켓, UDP 표(`NetNs.udp`) → UDP 소켓 |
 | 4f | tmpfs: 파일 표(`TmpFs.files`), 파일마다 속성·이름·페이지. 하나씩만 잡는다. 끝난 네임스페이스의 줄(`ENDED`)도 끝잎 |
+| 4o | overlay의 표와 `Entry`의 칸, cgroup의 표(`memcg::GROUPS`): 이름 나무 안의 끝잎 |
 | 4t | TCP 표, 반열림 표, 연결(`Conn`)은 **함께 잡지 않는다.** 듣는 소켓과 그 자식도 하나씩 차례로 |
 | 5 | `Space.m` |
 | 5s | 스왑의 표(`swap::TABLE`). `Space.m` 안에서 잡고, 안에서는 프레임 창고만 |
@@ -82,9 +85,19 @@
 
 OFS(4096바이트 블록): 0 슈퍼블록 `ONDOLFS1` 판 2 · 1, 2 저널 머리 A/B `ONDOLJHD` · 3.. 저널 · 비트맵 · inode 표(256바이트씩) · 데이터 · 마지막 블록 슈퍼블록 사본.
 디스크에 닿는 순서: 저널 본문 → FLUSH → 커밋 블록 → FLUSH → 제자리 → FLUSH → 저널 머리.
-v4에서 `BOOT_META`/`SLOT_A`/`SLOT_B`/`DATA`로 나뉘면 여기에 표를 더한다. v1~v3의 이미지 배치는 그대로 부팅되어야 한다.
 
-- 디스크는 `vda`부터 `vdd`까지, 파티션은 `vdX1`~`vdX4`. 장치 번호는 254:(디스크 × 16 + 파티션). `Node::Disk(vol, ino)`의 `vol`이 이 작은 번호다.
+| 파티션 | A/B 디스크 ([docs/UPDATE.md](docs/UPDATE.md), `ab/`) |
+|---|---|
+| 1 | `BOOT_META` 1 MiB. 0과 65536에 기록(4096바이트, 뜻은 첫 섹터에만), 131072에 믿는 공개 키 32바이트와 CRC-32C |
+| 2, 3 | 슬롯 A, B. 길이 같음. 패키지 그대로: 머리 4096 · 커널 ELF · 시스템의 OFS. 뒤의 둘은 4096의 배수로 0을 채움 |
+| 4 | `DATA`: OFS. `/epochs/<번호>/`, `/current` |
+
+기록: `ONDOLBM1`, seq u64@8, active u8@16, pending u8@17(0xff 없음), tries u8@18, epoch u64@24, pending_epoch u64@32, min_security u64@40, CRC-32C@252.
+바꿀 때는 **다른 쪽 기록 하나만** `seq + 1`로 쓰고 FLUSH 한 번. 슬롯의 내용이 디스크에 닿고 다시 읽어 확인한 다음에만 `pending`을 적는다. `min_security`는 줄지 않는다.
+v1~v3의 이미지 배치도 그대로 부팅되어야 한다(부트 섹터를 거치는 길).
+
+- 디스크는 `vda`부터 `vdp`까지(16개), 파티션은 `vdX1`~`vdX4`. 장치 번호는 254:(디스크 × 16 + 파티션). `Node::Disk(vol, ino)`의 `vol`이 이 작은 번호다.
+- 슬롯 안의 시스템은 파티션의 일부이고 작은 번호는 디스크 × 16 + 15, 이름은 `root`다. 겹치는 파티션을 쓰려고 열면 `EBUSY`.
 - 마운트한 파티션마다 `Volume` 하나(`vfs/volume.rs`), 디스크마다 쓰는 태스크 하나. 떼는 일은 이름 나무의 락 밖에서 하고, 같은 파티션을 다시 붙일 때는 `wait_for_leaving`이 먼저다.
 - 스왑은 한 번에 디스크 하나. 자리는 4 KiB, 0번은 머리(`SWAPSPACE2`).
 
@@ -97,7 +110,7 @@ v4에서 `BOOT_META`/`SLOT_A`/`SLOT_B`/`DATA`로 나뉘면 여기에 표를 더�
 | 메모리 `mem.rs` | 9 mmap 10 mprotect 11 munmap 12 brk 25 mremap 26 msync 27 mincore 28 madvise 149~152 mlock류 325 mlock2 |
 | 시그널 `signal.rs` | 13 sigaction 14 sigprocmask 15 sigreturn 34 pause 62 kill 127 sigpending 128 sigtimedwait 129 sigqueueinfo 130 sigsuspend 131 sigaltstack 200 tkill 234 tgkill |
 | 시간 `time.rs` | 35 nanosleep 36~38 itimer와 alarm 96 gettimeofday 164 settimeofday 201 time 227~230 clock_* |
-| 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 272 unshare 302 322 execveat |
+| 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 101 ptrace(아무도 추적 못 함) 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 272 unshare(NEWNS NEWUTS NEWNET NEWPID) 302 308 setns 322 execveat |
 | 기타 `misc.rs` | 22 pipe 63 uname 99 sysinfo 103 syslog 135 personality 169 reboot 170 171 이름 293 pipe2 309 getcpu 318 getrandom |
 | 사건 `events.rs` | 213 291 epoll_create 232 281 441 epoll_wait 233 epoll_ctl 282 289 signalfd 283 286 287 timerfd 284 290 eventfd 424 434 pidfd |
 | 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 155 pivot_root 161 162 165 mount 166 umount2 167 swapon 168 swapoff 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |

@@ -9,3 +9,7 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+ondol-ab = { path = "../ab" }
+ondol-calls = { path = "../calls" }

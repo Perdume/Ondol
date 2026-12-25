@@ -44,14 +44,14 @@ fn check(block: u64, f: &Frame) {
 
 fn read_and_check(at: u64, count: usize) {
     let frames: Vec<Frame> = (0..count).map(|_| Frame::zeroed().unwrap()).collect();
-    root_disk().read(at, &frames).unwrap();
+    root_disk().0.read(at, &frames).unwrap();
     for (b, f) in (at..).zip(&frames) {
         check(b, f);
     }
 }
 
 pub fn disk() {
-    let d = root_disk();
+    let (d, _) = root_disk();
     let end = d.blocks();
     let first = [Frame::alloc().unwrap()];
     d.read(0, &first).unwrap();
@@ -119,7 +119,7 @@ fn reader() -> ! {
 fn writer() -> ! {
     let n = NUMBER.with(|n| core::mem::replace(n, *n + 1));
     let start = 1 + MANY + n * OWN;
-    let d = root_disk();
+    let (d, _) = root_disk();
     for round in 0..ROUNDS {
         // Contents that belong elsewhere until the last round.
         let of = |b: u64| if round + 1 == ROUNDS { b } else { b + (round + 1) * 10_000 };

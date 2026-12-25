@@ -22,6 +22,11 @@ unsafe extern "C" {
     fn flock(fd: c_int, how: c_int) -> c_int;
     fn execve(path: *const c_char, args: *const *const c_char, env: *const *const c_char) -> c_int;
     fn signal(n: c_int, how: usize) -> usize;
+    fn fork() -> c_int;
+    fn reboot(how: c_int) -> c_int;
+    fn mknod(path: *const c_char, mode: u32, device: u64) -> c_int;
+    fn utimensat(dir: c_int, path: *const c_char, times: *const [i64; 4], flags: c_int) -> c_int;
+    fn mlockall(flags: c_int) -> c_int;
 }
 
 fn c(s: impl AsRef<[u8]>) -> io::Result<CString> {
@@ -88,4 +93,44 @@ pub fn exec(path: &str, args: &[String], env: &[String]) -> io::Error {
         execve(path.as_ptr(), pointers(&args).as_ptr(), pointers(&env).as_ptr());
     }
     io::Error::last_os_error()
+}
+
+/// Goes on twice: true for the new process. The caller must have no other threads.
+pub fn split() -> io::Result<bool> {
+    // SAFETY: there is no other thread that could have left something half done.
+    match unsafe { fork() } {
+        -1 => Err(io::Error::last_os_error()),
+        n => Ok(n == 0),
+    }
+}
+
+/// Starts the machine again, without a word to anybody.
+pub fn restart() -> io::Error {
+    const AUTOBOOT: c_int = 0x0123_4567;
+    // SAFETY: there are no pointers.
+    unsafe { reboot(AUTOBOOT) };
+    io::Error::last_os_error()
+}
+
+/// A device, a pipe or a socket with this type, these rights and this number.
+pub fn make_node(path: &Path, mode: u32, device: u64) -> io::Result<()> {
+    let path = c(path.as_os_str().as_encoded_bytes())?;
+    // SAFETY: a string that lives until the call is over.
+    done(unsafe { mknod(path.as_ptr(), mode, device) } as c_long)
+}
+
+/// Seconds and nanoseconds of the last access and the last change, also of a link itself.
+pub fn set_times(path: &Path, times: [i64; 4]) -> io::Result<()> {
+    const HERE: c_int = -100;
+    const NOFOLLOW: c_int = 0x100;
+    let path = c(path.as_os_str().as_encoded_bytes())?;
+    // SAFETY: a string and two times that live until the call is over.
+    done(unsafe { utimensat(HERE, path.as_ptr(), &times, NOFOLLOW) } as c_long)
+}
+
+/// Nothing of this process goes to the swap, now or later.
+pub fn stay_in_memory() -> io::Result<()> {
+    const CURRENT_AND_FUTURE: c_int = 3;
+    // SAFETY: there are no pointers.
+    done(unsafe { mlockall(CURRENT_AND_FUTURE) } as c_long)
 }

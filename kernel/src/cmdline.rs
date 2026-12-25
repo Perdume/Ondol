@@ -16,6 +16,31 @@ const MAX_INIT: usize = 255;
 pub struct Cmdline {
     /// What to run as PID 1.
     pub init: Option<&'static str>,
+    /// Where the file system of `/` lies. It is mounted for reading only.
+    pub root: Option<Root>,
+    /// Somebody listens to `launcher::say`.
+    pub launcher: bool,
+}
+
+/// So many blocks of a partition, from one on: a slot has a kernel in front of its system.
+#[derive(Clone, Copy, Debug)]
+pub struct Root {
+    /// The low part of the partition's device number.
+    pub minor: u32,
+    pub first: u64,
+    pub blocks: u64,
+}
+
+impl Root {
+    /// `vdXN@OFFSET+LENGTH`, in bytes.
+    fn parse(text: &str) -> Option<Root> {
+        let (name, place) = text.split_once('@')?;
+        let (first, blocks) = place.split_once('+')?;
+        let &[disk @ b'a'..=b'p', part @ b'1'..=b'4'] = name.strip_prefix("vd")?.as_bytes() else { return None };
+        let blocks_in = |n: &str| n.parse::<u64>().ok().filter(|n| n % 4096 == 0).map(|n| n / 4096);
+        let minor = u32::from(disk - b'a') * 16 + u32::from(part - b'0');
+        Some(Root { minor, first: blocks_in(first)?, blocks: blocks_in(blocks).filter(|n| *n > 0)? })
+    }
 }
 
 static CMDLINE: Once<Cmdline> = Once::new();
@@ -28,6 +53,11 @@ pub fn text() -> &'static [u8] {
 /// All defaults if there was no command line.
 pub fn get() -> &'static Cmdline {
     &CMDLINE
+}
+
+/// Has the line been read? Until then `get` has nothing to give.
+pub fn is_known() -> bool {
+    CMDLINE.get().is_some()
 }
 
 pub fn init() {
@@ -53,6 +83,8 @@ impl Cmdline {
     fn take(&mut self, key: &[u8], value: &'static [u8]) -> Option<()> {
         let text = core::str::from_utf8(value).ok();
         match key {
+            b"ondol.root" => self.root = Some(Root::parse(text?)?),
+            b"ondol.launcher" => self.launcher = true,
             b"init" => self.init = Some(text.filter(|p| p.starts_with('/') && p.len() <= MAX_INIT)?),
             _ => {}
         }

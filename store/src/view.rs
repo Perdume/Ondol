@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::package::INFO;
-use crate::sys::{self, BIND, PRIVATE, RDONLY, RECURSIVE, REMOUNT};
+use ondol_calls::{self as sys, BIND, PRIVATE, RDONLY, RECURSIVE, REMOUNT};
 use crate::{DATA, Error, Res, STATE, STORE};
 
 fn at<T>(path: &Path, r: io::Result<T>) -> Res<T> {

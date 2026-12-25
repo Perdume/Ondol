@@ -3,8 +3,6 @@
 
 mod gzip;
 mod package;
-mod sha256;
-mod sys;
 mod tar;
 mod view;
 
@@ -15,6 +13,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ondol_calls as sys;
 use package::Package;
 
 const STORE: &str = "/store";

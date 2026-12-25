@@ -8,7 +8,7 @@ use crate::arch::{self, percpu::cpu_count};
 use crate::errno::{Errno, Res};
 use crate::mm::reclaim;
 use crate::proc::{self, uname};
-use crate::{net, pipe};
+use crate::{launcher, net, pipe};
 use crate::sync::Once;
 use crate::syscall::misc;
 use ondol_fs::Disk;
@@ -31,6 +31,7 @@ use What::{Dir, Knob, Report, Secret, Value};
 static TREE: &[(&str, What)] = &[
     // For the verifier: docs/CONTRACT_V4.md.
     ("proc/ondol", Dir),
+    ("proc/ondol/launcher", Report(String::new, launcher::command)),
     ("proc/ondol/reclaim", Report(reclaim::report, reclaim::command)),
     // The kernel reaches the memory of programs by its own mapping of all memory, and never lifts SMAP. So
     // there is no code that may run with AC set.

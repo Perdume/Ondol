@@ -9,6 +9,7 @@ name = "ondol-mkimage"
 path = "src/main.rs"
 
 [dependencies]
+ondol-ab = { path = "../ab" }
 ondol-fs = { path = "../fs" }
 
 [lints]

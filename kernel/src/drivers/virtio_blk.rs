@@ -33,8 +33,8 @@ const MAX_SEGMENTS: usize = MAX_QUEUE as usize / 2 - 2;
 /// `mm::swap` writes at a time. Without them the way to free memory could be blocked by requests
 /// whose makers wait for memory themselves.
 const FOR_SWAP: u16 = 32 + 2;
-/// Disks beyond these are left alone.
-const MAX_DISKS: usize = 8;
+/// Disks beyond these are left alone. There are no numbers for more, and `mkimage` makes names for as many.
+const MAX_DISKS: usize = 16;
 /// How long to wait before looking at the queue even without an interrupt.
 const LOOK_AGAIN: u64 = 1_000_000_000;
 /// The device is given up when it has not finished anything for this long.
