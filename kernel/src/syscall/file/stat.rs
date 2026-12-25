@@ -6,7 +6,7 @@ use crate::arch;
 use crate::errno::{Errno, Res};
 use crate::proc::Cred;
 use crate::vfs::abi::*;
-use crate::vfs::{Base, File, NOEXEC, Names, RDONLY, Spot, Stat, Target, Want, edit, may, names, stat_node, walk, without_set_id};
+use crate::vfs::{Base, File, NOEXEC, Names, RDONLY, Spot, Stat, Target, Want, check_ours, edit, may, names, stat_node, walk, without_set_id};
 use ondol_fs::SetAttr;
 
 const STAT_FLAGS: u32 = AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | AT_STATX_SYNC_TYPE;
@@ -107,6 +107,7 @@ fn asking(c: &Cred, flags: u32) -> Cred {
 
 /// Changes attributes of a file, which the user must own.
 fn change(g: &Names, c: &Cred, at: Spot, set: impl FnOnce(&Stat) -> Res<SetAttr>) -> Res {
+    check_ours(g, at)?;
     at.mount.may_change()?;
     let s = stat_node(at.node)?;
     if c.euid != 0 && c.euid != s.uid {
@@ -188,6 +189,7 @@ impl Times {
     }
 
     fn set(&self, g: &Names, c: &Cred, at: Spot) -> Res {
+        check_ours(g, at)?;
         at.mount.may_change()?;
         let s = stat_node(at.node)?;
         if c.euid != 0 && c.euid != s.uid {

@@ -17,6 +17,7 @@ mod exec;
 mod exit;
 mod fork;
 pub mod futex;
+pub mod ns;
 pub mod signal;
 mod timer;
 
@@ -43,11 +44,13 @@ pub use exit::{
     Selector, WALL, WCLONE, WCONTINUED, WEXITED, WNOHANG, WNOTHREAD, WNOWAIT, WUNTRACED, Waited, exit_group, exit_one, wait,
 };
 pub use fork::{VFORK_FLAGS, clone, unshare};
+pub use ns::PidNs;
 pub use signal::{breathe, fatal_pending, raise, return_to_user, signal_pending, temp_sigmask, user_trap};
 pub use timer::{ITIMER_REAL, Itimer, deadline, tick};
 
 pub use crate::syscall::uname;
 
+use ns::{Pid, Spaces};
 use signal::{SigAction, SigQueue, SigState};
 
 /// Process and thread numbers go from 1 to here and then start over.
@@ -94,10 +97,13 @@ pub struct SigMasks {
 }
 
 pub struct Process {
+    /// Its number in the kernel. What programs call it is in `id`.
     pub pid: u32,
+    pub id: Arc<Pid>,
     pub files: KCell<Arc<FdTable>>,
     pub fs: KCell<Arc<KCell<FsCtx>>>,
 
+    spaces: KCell<Spaces>,
     family: InTree<Family>,
     /// Woken when a child has news.
     child_news: WaitQueue,
@@ -153,11 +159,15 @@ struct Family {
     parent: Weak<Process>,
     /// Living and dead children; a dead one stays until somebody waits for it.
     children: Vec<Arc<Process>>,
+    /// Keep the numbers of its group and its session from being used for somebody else.
+    group: Option<Arc<Pid>>,
+    session: Option<Arc<Pid>>,
 }
 
 /// What a thread has of its own. Lives inside its scheduler task. Others look at the atomic parts
 /// at any time; the rest is for the thread itself.
 pub struct Thread {
+    id: KCell<Arc<Pid>>,
     blocked: AtomicU64,
     /// The mask to go back to when a temporary one (`sigsuspend`, `ppoll`) has served, or `NO_MASK`.
     saved_mask: AtomicU64,
@@ -189,8 +199,9 @@ const STAYS: i32 = -1;
 const NO_MASK: u64 = u64::MAX;
 
 impl Thread {
-    fn new(blocked: u64) -> Self {
+    fn new(id: Arc<Pid>, blocked: u64) -> Self {
         Thread {
+            id: KCell::new(id),
             blocked: AtomicU64::new(blocked),
             saved_mask: AtomicU64::new(NO_MASK),
             pending: SigQueue::new(),
@@ -207,6 +218,11 @@ impl Thread {
         }
     }
 
+    /// The number that it knows itself by.
+    pub fn own_number(&self) -> u32 {
+        self.id.with(|i| i.own())
+    }
+
     pub fn set_clear_tid(&self, va: u64) {
         self.clear_tid.store(va, Relaxed);
     }
@@ -220,12 +236,9 @@ impl Thread {
 struct Tree {
     pids: BTreeMap<u32, Arc<Process>>,
     tids: BTreeMap<u32, Arc<Task>>,
-    next_id: u32,
-    held_ids: Vec<u32>,
 }
 
-static TREE: KCell<Tree> =
-    KCell::new(Tree { pids: BTreeMap::new(), tids: BTreeMap::new(), next_id: 2, held_ids: Vec::new() });
+static TREE: KCell<Tree> = KCell::new(Tree { pids: BTreeMap::new(), tids: BTreeMap::new() });
 
 /// A part of a process that belongs to the tree. It can be reached only through the locked tree.
 struct InTree<T>(UnsafeCell<T>);
@@ -246,48 +259,10 @@ impl<T> InTree<T> {
     }
 }
 
-/// A number nobody uses, held until the process or thread is in the tables.
-struct FreshId(u32);
-
 /// As many threads as fit in a quarter of the memory, for each needs about 32 pages of the
 /// kernel's. Without a limit, a process that only forks would take the machine down.
 fn threads_max() -> usize {
     frame::total_pages() / 128 * 4
-}
-
-impl FreshId {
-    fn new() -> Res<FreshId> {
-        let me = current();
-        let cred = me.cred();
-        let limit = me.rlimit(RLIMIT_NPROC as u32).0;
-        TREE.with(|t| {
-            if t.tids.len().max(t.pids.len()) + t.held_ids.len() >= threads_max()
-                || cred.euid != 0 && t.tids.values().filter(|t| t.proc().uid() == cred.uid).count() as u64 >= limit
-            {
-                return Err(Errno::EAGAIN);
-            }
-            for _ in 0..PID_MAX {
-                // After the first round, small numbers stay with the long-lived processes.
-                let next = if t.next_id >= PID_MAX - 1 { 300 } else { t.next_id + 1 };
-                let id = core::mem::replace(&mut t.next_id, next);
-                let used = t.tids.contains_key(&id)
-                    || t.pids.contains_key(&id)
-                    || t.held_ids.contains(&id)
-                    || t.pids.values().any(|p| p.pgid() == id || p.sid() == id);
-                if !used {
-                    t.held_ids.push(id);
-                    return Ok(FreshId(id));
-                }
-            }
-            Err(Errno::EAGAIN)
-        })
-    }
-}
-
-impl Drop for FreshId {
-    fn drop(&mut self) {
-        TREE.with(|t| t.held_ids.retain(|&id| id != self.0));
-    }
 }
 
 /// The process of the running task. Kernel tasks have none.
@@ -305,8 +280,26 @@ pub fn find(pid: u32) -> Option<Arc<Process>> {
     TREE.with(|t| t.pids.get(&pid).cloned())
 }
 
-pub fn find_thread(tid: u32) -> Option<Arc<Task>> {
+/// The number in the kernel of what the running process calls by this one: a process, thread, group or session.
+/// One that nobody has if there is no such thing.
+pub fn id_of(number: u32) -> u32 {
+    current().id.ns.who(number).unwrap_or(i32::MAX as u32)
+}
+
+/// Whom the running process calls by this number.
+pub fn by_number(number: u32) -> Option<Arc<Process>> {
+    find(id_of(number))
+}
+
+pub fn thread_by_number(number: u32) -> Option<Arc<Task>> {
+    let tid = id_of(number);
     TREE.with(|t| t.tids.get(&tid).cloned())
+}
+
+/// What the running process calls the process, thread or group with this number of the kernel's. 0 if it cannot
+/// see it.
+pub fn number_of(id: u32) -> u32 {
+    current().id.ns.number_of(id)
 }
 
 pub fn pid_list() -> Vec<u32> {
@@ -363,6 +356,14 @@ impl Tree {
     }
 }
 
+/// May the running process do things to the machine itself: its disks, its clock, its log? Being root in a PID
+/// namespace of one's own is not enough.
+pub fn rules_machine() -> bool {
+    let p = current();
+    p.id.ns.is_first() && p.cred.with(|c| c.euid) == 0
+}
+
+/// The first process of all.
 pub fn init_process() -> Option<Arc<Process>> {
     find(1)
 }
@@ -394,7 +395,18 @@ pub fn oom_kill(space: &Arc<Space>, why: &str) -> Option<Arc<Process>> {
 }
 
 impl Process {
-    fn new(pid: u32, parent: Weak<Process>, files: Arc<FdTable>, fs: Arc<KCell<FsCtx>>, acts: Arc<KCell<[SigAction; 64]>>, cred: Cred, member: Member) -> Process {
+    #[allow(clippy::too_many_arguments, reason = "all that a process needs from the start")]
+    fn new(
+        id: Arc<Pid>,
+        parent: Weak<Process>,
+        files: Arc<FdTable>,
+        fs: Arc<KCell<FsCtx>>,
+        spaces: Spaces,
+        acts: Arc<KCell<[SigAction; 64]>>,
+        cred: Cred,
+        member: Member,
+    ) -> Process {
+        let pid = id.id();
         let mut rlimits = [(RLIM_INFINITY, RLIM_INFINITY); RLIM_COUNT];
         rlimits[RLIMIT_STACK].0 = 8 << 20;
         rlimits[RLIMIT_CORE].0 = 0;
@@ -403,9 +415,11 @@ impl Process {
         rlimits[RLIMIT_MEMLOCK] = (8 << 20, 8 << 20);
         Process {
             pid,
+            id,
             files: KCell::new(files),
             fs: KCell::new(fs),
-            family: InTree(UnsafeCell::new(Family { parent, children: Vec::new() })),
+            spaces: KCell::new(spaces),
+            family: InTree(UnsafeCell::new(Family { parent, children: Vec::new(), group: None, session: None })),
             child_news: WaitQueue::new(),
             thread_gone: WaitQueue::new(),
             resume: WaitQueue::new(),
@@ -443,6 +457,22 @@ impl Process {
 
     pub fn ppid(&self) -> u32 {
         self.parent().map_or(0, |p| p.pid)
+    }
+
+    /// Is it the first process of its PID namespace? Then it gets only the signals that it has asked for, and
+    /// nobody there outlives it.
+    pub fn is_init(&self) -> bool {
+        self.id.own() == 1
+    }
+
+    pub fn spaces(&self) -> Spaces {
+        self.spaces.with(|s| s.clone())
+    }
+
+    pub fn change_spaces(&self, f: impl FnOnce(&mut Spaces)) {
+        let mut s = self.spaces();
+        f(&mut s);
+        drop(self.spaces.replace(s));
     }
 
     pub fn pgid(&self) -> u32 {
@@ -543,6 +573,11 @@ impl Process {
         self.sig.with(|s| s.die(self, status));
     }
 
+    /// Ends it as if by this signal, whatever it has to say about that.
+    pub fn end_by(&self, sig: u32) {
+        self.die(sig as i32);
+    }
+
     // --- what /proc shows -----------------------------------------------------------------
 
     /// The letter `ps` prints.
@@ -569,9 +604,9 @@ impl Process {
         crate::tty::of(self).map_or(0, |t| t.dev() as i32)
     }
 
-    /// Foreground group of the controlling terminal, -1 without one.
-    pub fn tpgid(&self) -> i32 {
-        crate::tty::of(self).map_or(-1, |t| t.foreground() as i32)
+    /// Foreground group of the controlling terminal.
+    pub fn tpgid(&self) -> Option<u32> {
+        crate::tty::of(self).map(|t| t.foreground())
     }
 
     pub fn times(&self) -> Times {
@@ -706,10 +741,13 @@ pub fn setsid() -> Res<u32> {
         p.sid.store(p.pid, Relaxed);
         p.pgid.store(p.pid, Relaxed);
         p.no_tty.store(false, Relaxed);
-        Ok(p.pid)
+        let f = p.family.get_mut(t);
+        (f.group, f.session) = (Some(p.id.clone()), Some(p.id.clone()));
+        Ok(p.id.own())
     })
 }
 
+/// Takes numbers of the kernel's.
 pub fn setpgid(pid: u32, pgid: u32) -> Res<()> {
     let me = current();
     let pid = if pid == 0 { me.pid } else { pid };
@@ -733,6 +771,9 @@ pub fn setpgid(pid: u32, pgid: u32) -> Res<()> {
         if p.is_session_leader() || (pgid != p.pid && !t.group_exists(pgid, me.sid())) {
             return Err(Errno::EPERM);
         }
+        let p = p.clone();
+        let id = if pgid == p.pid { Some(p.id.clone()) } else { t.group(pgid).find_map(|m| m.family.get(t).group.clone()) };
+        p.family.get_mut(t).group = id;
         p.pgid.store(pgid, Relaxed);
         Ok(())
     })
@@ -745,15 +786,16 @@ const INIT: &[u8] = b"/bin/busybox";
 /// Starts PID 1. It begins as a process without a program and loads its own on its first way to
 /// user mode, so that opening files and loading work as for everybody else.
 pub fn start_init() {
+    let id = Pid::take(&PidNs::first()).expect("no number for PID 1");
     let ctx = FsCtx::initial();
     let root = Cred { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: Arc::from([0u32; 0]) };
     let acts = Arc::new(KCell::new([SigAction::DEFAULT; 64]));
-    let p = Arc::new(Process::new(1, Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), acts, root, Member::first()));
+    let p = Arc::new(Process::new(id.clone(), Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), Spaces::first(), acts, root, Member::first()));
     // Outside any group or session, so that init can found its own with setsid.
     p.pgid.store(0, Relaxed);
     p.sid.store(0, Relaxed);
     let nowhere = TrapFrame::new_user(0, 0);
-    let task = sched::new_task(1, p.clone(), Thread::new(0), Space::kernel(), &nowhere, 0, &arch::cpu::Fpu::new())
+    let task = sched::new_task(1, p.clone(), Thread::new(id, 0), Space::kernel(), &nowhere, 0, &arch::cpu::Fpu::new())
         .expect("no memory for PID 1");
     TREE.with(|t| {
         p.sig.with(|s| s.threads.push(task.clone()));

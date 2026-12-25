@@ -7,7 +7,7 @@ use crate::mm::swap;
 use crate::proc::{self, Cred};
 use crate::vfs::abi::*;
 use crate::vfs::{
-    self, Base, File, Found, Last, Names, Node, Opening, PATH_MAX, Place, Request, Spot, Target, Want, access_of, change, check_uncovered, find_or_create,
+    self, Base, File, Found, Last, Names, Node, Opening, PATH_MAX, Place, Request, Spot, Target, Want, access_of, change, check_ours, check_uncovered, find_or_create, is_handed_in,
     group_for, make, may, may_add, may_change_dir, names, open_node, stat_node, walk,
 };
 use alloc::sync::Arc;
@@ -146,6 +146,10 @@ fn open_path(dirfd: i32, path: &[u8], mut flags: u32, mode: u32) -> Res {
                 && let Some(f) = &file
             {
                 may(&base.cred, &f.stat()?, access_of(flags))?;
+                let (want, has) = (access_of(flags), old.status());
+                if f.is_reg() && is_handed_in(f) && (want & 4 != 0 && !has.readable() || want & 2 != 0 && !has.writable()) {
+                    return Err(Errno::EACCES);
+                }
                 if f.is_reg() && access_of(flags) & 2 != 0 {
                     f.mount.may_change()?;
                 }
@@ -285,7 +289,7 @@ pub fn link(old_fd: i32, old: u64, new_fd: i32, new: u64, flags: u32) -> Res {
     change(|g| {
         let found = walk(g, &base, &new, Want::Parent)?;
         let (dir, name) = vacant(&base.cred, found, false)?;
-        if !Arc::ptr_eq(dir.mount, &file.mount) || matches!(file.node, Node::Proc(_)) {
+        if !Arc::ptr_eq(dir.mount, &file.mount) || matches!(file.node, Node::Proc(..)) {
             return Err(Errno::EXDEV);
         }
         if file.is_dir() {
@@ -383,7 +387,7 @@ fn rename_in(g: &Names, (from_base, old): (&Base, &[u8]), (to_base, new): (&Base
         return Err(if flags & NOREPLACE != 0 { Errno::EEXIST } else { Errno::EBUSY });
     };
     from_dir.mount.may_change()?;
-    if matches!(from_dir.node, Node::Proc(_)) {
+    if matches!(from_dir.node, Node::Proc(..)) {
         return Err(Errno::EPERM);
     }
     let file = victim(from.target)?;
@@ -428,15 +432,15 @@ pub fn readlink(dirfd: i32, path: u64, out: u64, size: i32) -> Res {
         return Err(Errno::ENOENT);
     }
     let read = |g: &Names, _: &Cred, s: Spot| match s.node {
-        Node::Proc(p) if p.mode() & S_IFMT == S_IFLNK => Ok((s.node, Vec::new())),
-        Node::Proc(_) => Err(not_a_link),
+        Node::Proc(_, p) if p.mode() & S_IFMT == S_IFLNK => Ok((s.node, Vec::new())),
+        Node::Proc(..) => Err(not_a_link),
         n if stat_node(n)?.mode & S_IFMT == S_IFLNK => Ok((n, g.readlink(n)?)),
         _ => Err(not_a_link),
     };
     let (node, mut text) = at(names, dirfd, &path, AT_SYMLINK_NOFOLLOW, read, |_| Err(not_a_link))?;
-    if let Node::Proc(p) = node {
+    if let Node::Proc(view, p) = node {
         // Locks the tree for itself, to spell the name of an open file.
-        text = p.readlink()?;
+        text = p.readlink(view)?;
     }
     let n = text.len().min(size as usize);
     space().copy_out(out, &text[..n])?;
@@ -480,7 +484,9 @@ pub fn chdir(path: u64) -> Res {
 }
 
 pub fn fchdir(fd: i32) -> Res {
-    go_to(enterable(files().get(fd)?.place().cloned().ok_or(Errno::ENOTDIR)?)?)
+    let dir = enterable(files().get(fd)?.place().cloned().ok_or(Errno::ENOTDIR)?)?;
+    check_ours(&names(), dir.spot())?;
+    go_to(dir)
 }
 
 fn root_only() -> Res<()> {
@@ -548,9 +554,13 @@ fn disk_at(path: &[u8]) -> Res<Partition> {
     if at.kind() == S_IFBLK { vfs::disk_of(at.rdev()) } else { Err(Errno::ENOTBLK) }
 }
 
+fn machine_only() -> Res<()> {
+    if proc::rules_machine() { Ok(()) } else { Err(Errno::EPERM) }
+}
+
 pub fn swapon(path: u64, flags: u64) -> Res {
     const KNOWN: u64 = 0x7_ffff;
-    root_only()?;
+    machine_only()?;
     if flags & !KNOWN != 0 {
         return Err(Errno::EINVAL);
     }
@@ -562,7 +572,7 @@ pub fn swapon(path: u64, flags: u64) -> Res {
 }
 
 pub fn swapoff(path: u64) -> Res {
-    root_only()?;
+    machine_only()?;
     let disk = disk_at(&path_arg(path, 0)?).map_err(|e| if e == Errno::ENOTBLK { Errno::EINVAL } else { e })?;
     swap::off(&disk)?;
     Ok(0)

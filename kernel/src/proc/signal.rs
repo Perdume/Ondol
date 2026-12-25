@@ -129,13 +129,28 @@ pub struct SigInfo {
     fields: [u64; 4],
     /// From a fault, so not even PID 1 may ignore it.
     forced: bool,
+    /// The first field begins with the number of a process, in the kernel's terms.
+    names_process: bool,
 }
 
 pub const SIGINFO_SIZE: usize = 128;
 
 impl SigInfo {
     fn new(signo: u32, code: i32, fields: [u64; 4]) -> Self {
-        SigInfo { signo, errno: 0, code, fields, forced: false }
+        SigInfo { signo, errno: 0, code, fields, forced: false, names_process: false }
+    }
+
+    fn from_process(self) -> Self {
+        SigInfo { names_process: true, ..self }
+    }
+
+    /// As `p` gets to see it.
+    fn seen_by(mut self, p: &Process) -> Self {
+        if core::mem::take(&mut self.names_process) {
+            let id = p.id.ns.number_of(self.fields[0] as u32);
+            self.fields[0] = self.fields[0] >> 32 << 32 | id as u64;
+        }
+        self
     }
 
     pub fn kernel(signo: u32) -> Self {
@@ -144,12 +159,12 @@ impl SigInfo {
 
     /// From `kill`, by the running process.
     pub fn user(signo: u32) -> Self {
-        Self::new(signo, SI_USER, [sender(), 0, 0, 0])
+        Self::new(signo, SI_USER, [sender(), 0, 0, 0]).from_process()
     }
 
     /// From `tkill` and `tgkill`.
     pub fn thread(signo: u32) -> Self {
-        Self::new(signo, SI_TKILL, [sender(), 0, 0, 0])
+        Self::new(signo, SI_TKILL, [sender(), 0, 0, 0]).from_process()
     }
 
     fn fault(signo: u32, code: i32, addr: u64) -> Self {
@@ -158,7 +173,7 @@ impl SigInfo {
 
     /// News about a child; times in 1/100 s.
     pub fn child(signo: u32, code: i32, pid: u32, uid: u32, status: i32, utime: u64, stime: u64) -> Self {
-        Self::new(signo, code, [pid as u64 | (uid as u64) << 32, status as u32 as u64, utime, stime])
+        Self::new(signo, code, [pid as u64 | (uid as u64) << 32, status as u32 as u64, utime, stime]).from_process()
     }
 
     pub fn from_bytes(b: &[u8; SIGINFO_SIZE]) -> Self {
@@ -484,8 +499,11 @@ impl SigState {
         if to.is_some_and(|t| !self.threads.iter().any(|x| Arc::ptr_eq(x, t))) {
             return Err(Errno::ESRCH); // has just left
         }
-        // PID 1 gets only what it asked for; otherwise one stray kill would take the system down.
-        let protected = p.pid == 1 && !info.forced;
+        // PID 1 gets only what it asked for; otherwise one stray kill would take the system down. That of
+        // another namespace can be killed and stopped by those who are outside.
+        let from_outside = bit(sig) & UNBLOCKABLE != 0 && sched::with_proc(|me| !p.id.ns.sees(me)).unwrap_or(true);
+        let protected = p.is_init() && !info.forced && (p.pid == 1 || !from_outside);
+        let info = info.seen_by(p);
         if sig == SIGKILL {
             if !protected {
                 self.die(p, SIGKILL as i32);
@@ -588,7 +606,7 @@ pub fn fatal_pending() -> bool {
     }
     let (p, th) = (t.proc(), t.th());
     let ready = (th.pending.bits() | p.pending.bits()) & !th.blocked() & !(STOPS | IGNORED_BY_DEFAULT);
-    p.pid != 1 && (1..=64).any(|s| ready & bit(s) != 0 && p.action(s).handler == SIG_DFL)
+    !p.is_init() && (1..=64).any(|s| ready & bit(s) != 0 && p.action(s).handler == SIG_DFL)
 }
 
 /// Between the pieces of a long transfer: others may run. True if the running thread is going to
@@ -824,7 +842,8 @@ impl SigState {
                 }
                 return Next::Handle(info, act);
             }
-            if p.pid == 1 && !info.forced {
+            // SIGSTOP is only here if it came from outside.
+            if p.is_init() && !info.forced && sig != SIGSTOP {
                 continue;
             }
             if STOPS & bit(sig) != 0 {

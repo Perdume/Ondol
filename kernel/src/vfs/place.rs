@@ -1,6 +1,7 @@
 //! Places: a file, the mount through which it was found, and its name there.
 
-use super::inode::{Inode, Name, inode_of};
+use super::abi::*;
+use super::inode::{Inode, Name, inode_of, stat_node};
 use super::mount::Mount;
 use super::path::Last;
 use super::{Names, Node, names};
@@ -41,6 +42,10 @@ impl Deref for Place {
 }
 
 impl<'a> Spot<'a> {
+    pub fn is_dir(&self) -> bool {
+        stat_node(self.node).is_ok_and(|s| s.mode & S_IFMT == S_IFDIR)
+    }
+
     /// What covers this spot, and what covers that, up to the top.
     pub fn top(mut self, g: &'a Names) -> Spot<'a> {
         while let Some(m) = self.mount.covers.get(g).get(&self.node) {
@@ -100,7 +105,7 @@ impl Place {
                 (seen, spot) = (at, at.spot());
                 continue;
             }
-            let plain = !matches!(spot.node, Node::Proc(_)) && spot == seen.spot() && !seen.is_dir();
+            let plain = !matches!(spot.node, Node::Proc(..)) && spot == seen.spot() && !seen.is_dir();
             let up = match (&seen.name, plain) {
                 (Some(n), true) => {
                     let (dir, name) = n.get();

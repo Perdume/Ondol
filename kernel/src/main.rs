@@ -70,6 +70,7 @@ fn bring_up() -> ! {
     #[cfg_attr(feature = "selftest", allow(unreachable_code))]
     {
         tty::init();
+        proc::ns::init(); // for the /proc that is mounted next
         vfs::init();
         mm::memcg::init();
         mm::reclaim::init();

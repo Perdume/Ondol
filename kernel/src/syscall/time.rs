@@ -73,11 +73,11 @@ fn read_clock(id: i32) -> Res<u64> {
                 (2, 0) => return read_clock(CLOCK_PROCESS_CPUTIME),
                 (6, 0) => return read_clock(CLOCK_THREAD_CPUTIME),
                 (2, _) => {
-                    let t = proc::find(who).ok_or(Errno::EINVAL)?.times();
+                    let t = proc::by_number(who).ok_or(Errno::EINVAL)?.times();
                     t.user + t.system
                 }
                 (6, _) => {
-                    let (user, system) = proc::find_thread(who).ok_or(Errno::EINVAL)?.times();
+                    let (user, system) = proc::thread_by_number(who).ok_or(Errno::EINVAL)?.times();
                     user + system
                 }
                 _ => return Err(Errno::EINVAL),
@@ -112,7 +112,7 @@ fn set_clock(ns: u64) -> Res<()> {
     if ns / SEC >= (i64::MAX as u64) / SEC - 30 * 365 * 86_400 || ns < now_ns() {
         return Err(Errno::EINVAL);
     }
-    if current().cred().euid != 0 {
+    if !proc::rules_machine() {
         return Err(Errno::EPERM);
     }
     set_realtime(ns);

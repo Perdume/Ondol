@@ -42,6 +42,9 @@ pub use udp::card_moved;
 pub use unix::UnixSlot;
 
 use crate::arch::now_ns;
+use crate::errno::Res;
+use crate::mm::memcg::Charge;
+use crate::proc::{self, ns::fresh_number};
 use crate::sched;
 use crate::sync::{KCell, Once, WaitQueue};
 
@@ -88,6 +91,10 @@ pub struct NetNs {
     next_half: AtomicU64,
     next_neighbour: AtomicU64,
     next_piece: AtomicU64,
+
+    /// For /proc/PID/ns/net.
+    pub number: u64,
+    _charge: Charge,
 }
 
 /// All of them, for the network task.
@@ -96,7 +103,12 @@ static ALL: KCell<Vec<Weak<NetNs>>> = KCell::new(Vec::new());
 static HOST: Once<Arc<NetNs>> = Once::new();
 
 impl NetNs {
-    fn new() -> Arc<NetNs> {
+    /// Only with a loopback interface, which is down.
+    pub fn new() -> Res<Arc<NetNs>> {
+        Ok(NetNs::make(Charge::small(size_of::<NetNs>())?))
+    }
+
+    fn make(_charge: Charge) -> Arc<NetNs> {
         let never = || AtomicU64::new(u64::MAX);
         let ns = Arc::new(NetNs {
             ifaces: KCell::new(iface::Ifaces::new()),
@@ -117,6 +129,8 @@ impl NetNs {
             next_half: never(),
             next_neighbour: never(),
             next_piece: never(),
+            number: fresh_number(),
+            _charge,
         });
         ALL.with(|l| {
             l.retain(|w| w.strong_count() > 0);
@@ -132,9 +146,14 @@ impl NetNs {
     }
 }
 
+/// The first namespace, which has the card.
+pub fn host() -> Arc<NetNs> {
+    HOST.clone()
+}
+
 /// The namespace of the running process.
 pub fn current_ns() -> Arc<NetNs> {
-    HOST.clone()
+    proc::current().spaces().net
 }
 
 /// What a lane holds at most. Beyond that packets are lost, as on any network.
@@ -262,7 +281,7 @@ fn work() -> ! {
 
 pub fn init() {
     hash::init();
-    HOST.set(NetNs::new());
+    HOST.set(NetNs::make(Charge::NONE));
     if let Some(nic) = crate::drivers::network_card() {
         let index = HOST.ifaces.with(|i| i.add_card(nic.clone()));
         CARD.set((nic, index));

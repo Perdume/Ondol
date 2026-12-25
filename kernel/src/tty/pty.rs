@@ -283,10 +283,10 @@ impl File for Master {
                     signal::send_group(foreground, SigInfo::kernel(arg as u32));
                 }
             }
-            super::TIOCGPGRP => space.put(arg, &self.term.foreground())?,
+            super::TIOCGPGRP => space.put(arg, &proc::number_of(self.term.foreground()))?,
             super::TIOCGSID => {
                 let sid = self.term.t.with(|t| t.session).ok_or(Errno::ENOTTY)?;
-                space.put(arg, &sid)?;
+                space.put(arg, &proc::number_of(sid))?;
             }
             super::TIOCOUTQ => space.put(arg, &0u32)?,
             FIONREAD => space.put(arg, &(self.waiting().unwrap_or(0) as u32))?,

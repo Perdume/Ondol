@@ -4,7 +4,7 @@ use super::{fetch, set_u32, set_u64, store, store_opt, time, u32_at, u64_at};
 use crate::arch::now_ns;
 use crate::errno::{Errno, Res};
 use crate::proc::signal::{self, AltStack, SIGINFO_SIZE, SIGKILL, SIGSTOP, SigAction, SigInfo};
-use crate::proc::{self, current};
+use crate::proc::{self, current, id_of};
 use crate::sched;
 
 const SET_SIZE: u64 = 8;
@@ -127,12 +127,12 @@ pub fn kill(pid: u64, sig: u64) -> Res<u64> {
     let (pid, sig) = (pid as i32, signo(sig)?);
     let info = SigInfo::user(sig);
     let me = current();
-    let (own, group) = (me.pid, me.pgid());
+    let (own, group, ns) = (me.pid, me.pgid(), me.id.ns.clone());
     let to_group = |g: u32| signal::send_many(info, |p| p.pgid() == g, |p| signal::may_signal(p, sig));
     match pid {
         1.. => {
-            let by_thread = || proc::find_thread(pid as u32).map(|t| t.proc().clone());
-            let p = proc::find(pid as u32).or_else(by_thread).ok_or(Errno::ESRCH)?;
+            let by_thread = || proc::thread_by_number(pid as u32).map(|t| t.proc().clone());
+            let p = proc::by_number(pid as u32).or_else(by_thread).ok_or(Errno::ESRCH)?;
             if !signal::may_signal(&p, sig) {
                 return Err(Errno::EPERM);
             }
@@ -142,8 +142,8 @@ pub fn kill(pid: u64, sig: u64) -> Res<u64> {
             Ok(())
         }
         0 => to_group(group),
-        -1 => signal::send_many(info, |p| p.pid != 1 && p.pid != own, |p| signal::may_signal(p, sig)),
-        _ => to_group(pid.unsigned_abs()),
+        -1 => signal::send_many(info, |p| ns.number_of(p.pid) > 1 && p.pid != own, |p| signal::may_signal(p, sig)),
+        _ => to_group(id_of(pid.unsigned_abs())),
     }
     .map(|()| 0)
 }
@@ -153,11 +153,11 @@ fn kill_thread(pid: Option<u32>, tid: u64, sig: u64) -> Res<u64> {
     if tid <= 0 || pid.is_some_and(|p| p as i32 <= 0) {
         return Err(Errno::EINVAL);
     }
-    let Some(t) = proc::find_thread(tid as u32) else {
+    let Some(t) = proc::thread_by_number(tid as u32) else {
         // A zombie still has its number, and signals to it get lost without complaint.
-        return if proc::find(tid as u32).is_some() { Ok(0) } else { Err(Errno::ESRCH) };
+        return if proc::by_number(tid as u32).is_some() { Ok(0) } else { Err(Errno::ESRCH) };
     };
-    if pid.is_some_and(|p| p != t.proc().pid) {
+    if pid.is_some_and(|p| id_of(p) != t.proc().pid) {
         return Err(Errno::ESRCH);
     }
     if !signal::may_signal(t.proc(), sig) {
@@ -182,7 +182,7 @@ pub fn sigqueueinfo(pid: u64, sig: u64, info: u64) -> Res<u64> {
     let sig = signo(sig)?;
     let mut i = SigInfo::from_bytes(&fetch::<SIGINFO_SIZE>(info)?);
     i.signo = sig;
-    let p = proc::find(pid as u32).ok_or(Errno::ESRCH)?;
+    let p = proc::by_number(pid as u32).ok_or(Errno::ESRCH)?;
     signal::may_forge(&i, &p)?;
     if !signal::may_signal(&p, sig) {
         return Err(Errno::EPERM);

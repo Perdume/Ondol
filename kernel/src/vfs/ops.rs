@@ -32,9 +32,9 @@ impl Names {
                 let (ino, kind) = tmpfs::of(fs)?.lookup(d, name)?;
                 (Node::Tmp(fs, ino), kind)
             }
-            Node::Proc(p) => {
-                let c = p.lookup(name).ok_or(Errno::ENOENT)?;
-                (Node::Proc(c), c.mode() & S_IFMT)
+            Node::Proc(view, p) => {
+                let c = p.lookup(view, name).ok_or(Errno::ENOENT)?;
+                (Node::Proc(view, c), c.mode() & S_IFMT)
             }
         })
     }
@@ -44,7 +44,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, volume(on)?.lookup(d, b"..")?.0),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.parent(d)?),
-            Node::Proc(p) => Node::Proc(p.parent()),
+            Node::Proc(view, p) => Node::Proc(view, p.parent()),
         })
     }
 
@@ -62,8 +62,8 @@ impl Names {
 
     /// The name of a directory, or of anything in /proc, and where it is.
     pub fn name_of(&self, node: Node) -> Res<(Node, Vec<u8>)> {
-        if let Node::Proc(p) = node {
-            return Ok((Node::Proc(p.parent()), p.name()));
+        if let Node::Proc(view, p) = node {
+            return Ok((Node::Proc(view, p.parent()), p.name(view)));
         }
         if stat_node(node)?.nlink == 0 {
             return Err(Errno::ENOENT);
@@ -96,9 +96,9 @@ impl Names {
                 volume(on)?.readdir(d, cookie, &mut |name, i, dt, next| each(name, i as u64, dt, next))?;
             }
             Node::Tmp(fs, d) => tmpfs::of(fs)?.readdir(d, cookie, each)?,
-            Node::Proc(p) => {
-                for (name, node, cookie) in p.list()?.into_iter().filter(|e| e.2 > cookie) {
-                    if !each(&name, node.ino(), dt_of(node.mode()), cookie) {
+            Node::Proc(view, p) => {
+                for (name, node, cookie) in p.list(view)?.into_iter().filter(|e| e.2 > cookie) {
+                    if !each(&name, node.ino(view), dt_of(node.mode()), cookie) {
                         break;
                     }
                 }
@@ -112,7 +112,7 @@ impl Names {
         match node {
             Node::Disk(on, ino) => Ok(volume(on)?.readlink(ino)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.readlink(ino),
-            Node::Proc(p) => p.readlink(),
+            Node::Proc(view, p) => p.readlink(view),
         }
     }
 
@@ -121,7 +121,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.create(d, name, mode, rdev, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, mode, rdev, owner, b"")?),
-            Node::Proc(_) => return Err(Errno::ENOENT),
+            Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
 
@@ -129,7 +129,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.mkdir(d, name, mode, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFDIR | mode, 0, owner, b"")?),
-            Node::Proc(_) => return Err(Errno::ENOENT),
+            Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
 
@@ -137,7 +137,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.symlink(d, name, target, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFLNK | 0o777, 0, owner, target)?),
-            Node::Proc(_) => return Err(Errno::ENOENT),
+            Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
 
@@ -153,7 +153,7 @@ impl Names {
         match dir {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.unlink(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.unlink(d, name),
-            Node::Proc(_) => Err(Errno::EPERM),
+            Node::Proc(..) => Err(Errno::EPERM),
         }
     }
 
@@ -161,7 +161,7 @@ impl Names {
         match dir {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.rmdir(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.rmdir(d, name),
-            Node::Proc(_) => Err(Errno::EPERM),
+            Node::Proc(..) => Err(Errno::EPERM),
         }
     }
 
@@ -172,7 +172,7 @@ impl Names {
         match (from.0, to.0) {
             (Node::Disk(on, a), Node::Disk(o, b)) if on == o => self.on_disk(on)?.rename(a, from.1, b, to.1, flags)?,
             (Node::Tmp(a, d), Node::Tmp(b, e)) if a == b => tmpfs::of(a)?.rename((d, from.1), (e, to.1), flags)?,
-            (Node::Proc(_), Node::Proc(_)) => return Err(Errno::EPERM),
+            (Node::Proc(..), Node::Proc(..)) => return Err(Errno::EPERM),
             _ => return Err(Errno::EXDEV),
         }
         renamed(file, from, to);
@@ -186,7 +186,7 @@ impl Names {
         match node {
             Node::Disk(on, ino) => Ok(volume(on)?.set_attr(ino, set)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.set_attr(ino, set),
-            Node::Proc(_) => Err(Errno::EPERM),
+            Node::Proc(..) => Err(Errno::EPERM),
         }
     }
 
@@ -196,7 +196,7 @@ impl Names {
         Ok(match node {
             Node::Disk(on, _) => (ONDOL, volume(on)?.statfs()),
             Node::Tmp(fs, _) => (tmpfs::MAGIC, tmpfs::of(fs)?.statfs()),
-            Node::Proc(p) => (p.fs().magic, StatFs::default()),
+            Node::Proc(_, p) => (p.fs().magic, StatFs::default()),
         })
     }
 }

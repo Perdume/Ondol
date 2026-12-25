@@ -8,6 +8,7 @@ use super::iface::Kind;
 use super::ip::{MOST_INCOMPLETE, PATIENCE, PIECES, Piece, UDP};
 use super::{Ip, NetNs, Packet, hash, ip, run, tcp};
 use crate::arch::now_ns;
+use crate::mm::memcg::Charge;
 
 pub fn run_all() {
     hash::init();
@@ -19,7 +20,7 @@ pub fn run_all() {
 
 /// Connects two namespaces, and gives each end an IPv4 and an IPv6 address.
 fn pair(mtu: usize) -> (Arc<NetNs>, Arc<NetNs>) {
-    let (a, b) = (NetNs::new(), NetNs::new());
+    let (a, b) = (NetNs::make(Charge::NONE), NetNs::make(Charge::NONE));
     // Both have the loopback interface only, so this will be number 2 on either side.
     for (n, me, other) in [(1u8, &a, &b), (2, &b, &a)] {
         me.ifaces.with(|l| {

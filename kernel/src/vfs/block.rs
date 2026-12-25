@@ -38,6 +38,10 @@ pub(crate) fn disk_of(rdev: u32) -> Res<Partition> {
 /// Nobody writes to a disk behind the back of a file system or of the pages that are swapped out to it.
 pub(super) fn open(rdev: u32, st: Status) -> Res<Arc<dyn File>> {
     let part = disk_of(rdev)?;
+    // An ordinary user may, if the rights of the file say so.
+    if !proc::current().id.ns.is_first() {
+        return Err(Errno::EPERM);
+    }
     if st.writable() {
         if part.is_read_only() {
             return Err(Errno::EROFS);

@@ -162,13 +162,18 @@ pub fn signalfd(fd: u64, mask: u64, size: u64, flags: u32) -> Res<u64> {
     Ok(fd)
 }
 
+pub fn setns(fd: u64, kind: u64) -> Res<u64> {
+    let file = files().get(fd as i32)?;
+    crate::vfs::setns(&*file, kind).map(|()| 0)
+}
+
 pub fn pidfd_open(pid: u64, flags: u32) -> Res<u64> {
     if flags & !O_NONBLOCK != 0 || pid as i32 <= 0 {
         return Err(Errno::EINVAL);
     }
-    let Some(p) = proc::find(pid as u32) else {
+    let Some(p) = proc::by_number(pid as u32) else {
         // Threads other than the first cannot be named like this.
-        return Err(if proc::find_thread(pid as u32).is_some() { Errno::EINVAL } else { Errno::ESRCH });
+        return Err(if proc::thread_by_number(pid as u32).is_some() { Errno::EINVAL } else { Errno::ESRCH });
     };
     install(flags | O_CLOEXEC, |f| PidFd::new(p, f))
 }

@@ -4,7 +4,8 @@ use super::abi::*;
 use super::mount::{self, NODEV};
 use super::path::{may, may_add};
 use super::place::{Place, Spot};
-use super::proc::PNode;
+use super::memfile::MemFile;
+use super::proc::{PNode, Pf};
 use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, block, dev, names};
 use crate::errno::{Errno, Res};
 use crate::mm::pieces::Pieces;
@@ -285,7 +286,9 @@ impl File for DirFile {
     fn readdir(&self, each: &mut Entry) -> Res<()> {
         let mut pos = self.pos.lock();
         let from = *pos;
-        names().list(self.file.node, from, &mut |name, ino, dt, next| {
+        let g = names();
+        mount::check_ours(&g, self.file.spot())?;
+        g.list(self.file.node, from, &mut |name, ino, dt, next| {
             let fits = each(name, ino, dt, next);
             if fits {
                 *pos = next;
@@ -387,7 +390,9 @@ impl File for NodeFile {
 struct ProcFile {
     st: Status,
     file: Arc<Place>,
+    /// What it shows, and to whom.
     node: PNode,
+    view: u32,
     pos: SleepMutex<u64>,
     text: KCell<Arc<Vec<u8>>>,
 }
@@ -395,7 +400,7 @@ struct ProcFile {
 impl ProcFile {
     fn at(&self, u: &mut Uio, off: u64) -> Res {
         if off == 0 {
-            let fresh = Arc::new(self.node.text()?);
+            let fresh = Arc::new(self.node.text(self.view)?);
             drop(self.text.replace(fresh));
         }
         let text = self.text.with(|t| t.clone());
@@ -431,7 +436,7 @@ impl File for ProcFile {
     }
     fn pread(&self, u: &mut Uio, off: u64) -> Res {
         if off != 0 && self.text.with(|t| t.is_empty()) {
-            let fresh = Arc::new(self.node.text()?);
+            let fresh = Arc::new(self.node.text(self.view)?);
             drop(self.text.replace(fresh));
         }
         self.at(u, off)
@@ -466,11 +471,14 @@ pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
     }
     let wrap = |inner| -> Res<Arc<dyn File>> { Ok(Arc::new(NodeFile { file: at.clone(), inner })) };
     match (inode.kind(), inode.node) {
-        (S_IFREG, Node::Proc(node)) => {
+        (S_IFREG, Node::Proc(view, node)) => {
             if st.writable() {
                 file.mount.may_change()?;
             }
-            Ok(Arc::new(ProcFile { st, file, node, pos: SleepMutex::new(0), text: KCell::new(Arc::default()) }))
+            if let PNode::File(pid, Pf::Mem) | PNode::TaskFile(pid, _, Pf::Mem) = node {
+                return wrap(MemFile::open(pid, st)?);
+            }
+            Ok(Arc::new(ProcFile { st, file, node, view, pos: SleepMutex::new(0), text: KCell::new(Arc::default()) }))
         }
         (S_IFREG, _) => {
             if st.writable() {

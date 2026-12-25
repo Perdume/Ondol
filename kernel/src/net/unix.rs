@@ -19,6 +19,7 @@ use crate::errno::{Errno, Res};
 use crate::mm::pieces::Pieces;
 use crate::mm::reserve;
 use crate::mm::user::Uio;
+use crate::proc;
 use crate::sched::POLL;
 use crate::sync::{KCell, WaitQueue};
 use crate::syscall::{find_socket, make_socket};
@@ -737,7 +738,7 @@ impl Socket for UnixSock {
             return None;
         }
         let who = self.s.with(|s| s.peer_who).unwrap_or(Credentials { pid: 0, uid: u32::MAX, gid: u32::MAX });
-        Some(Ok([who.pid, who.uid, who.gid].iter().flat_map(|w| w.to_le_bytes()).collect()))
+        Some(Ok([proc::number_of(who.pid), who.uid, who.gid].iter().flat_map(|w| w.to_le_bytes()).collect()))
     }
 
     fn poll(&self) -> u32 {

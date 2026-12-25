@@ -99,7 +99,7 @@ fn lock(t: &FdTable, fd: i32, f: &Arc<dyn File>, cmd: LockCmd, ofd: bool, va: u6
             let kind = if r.write { F_WRLCK } else { F_RDLCK };
             let len = if r.end == i64::MAX as u64 { 0 } else { r.end - r.start + 1 };
             let pid = match r.owner {
-                Owner::Posix(_) => r.pid,
+                Owner::Posix(_) => proc::number_of(r.pid),
                 Owner::Ofd(_) => u32::MAX,
             };
             words_out(va, &[head & !0xffff_ffff | kind as u64, r.start, len, pid as u64])?;

@@ -1059,14 +1059,15 @@ impl TtyFile {
         if pgid < 0 {
             return Err(Errno::EINVAL);
         }
-        if !proc::group_exists(pgid as u32, p.sid()) {
-            return Err(if proc::group(pgid as u32).is_empty() { Errno::ESRCH } else { Errno::EPERM });
+        let group = proc::id_of(pgid as u32);
+        if !proc::group_exists(group, p.sid()) {
+            return Err(if proc::group(group).is_empty() { Errno::ESRCH } else { Errno::EPERM });
         }
         self.term.t.with(|t| {
             if t.session != Some(p.sid()) {
                 return Err(Errno::ENOTTY); // lost it meanwhile
             }
-            t.foreground = pgid as u32;
+            t.foreground = group;
             Ok(())
         })
     }
@@ -1228,7 +1229,7 @@ impl File for TtyFile {
                 if !self.term.controls(&current()) {
                     return Err(Errno::ENOTTY);
                 }
-                word(if cmd == TIOCGPGRP { self.term.foreground() } else { current().sid() })?
+                word(proc::number_of(if cmd == TIOCGPGRP { self.term.foreground() } else { current().sid() }))?
             }
             TIOCSPGRP => self.set_foreground(space.get(arg)?)?,
             TIOCOUTQ => word(0)?,

@@ -362,6 +362,7 @@ fn run(tf: &mut TrapFrame, ctx: &FsCtx, path: &[u8], args: Strings, env: Strings
         super::TREE.with(|all| {
             all.tids.remove(&t.tid());
             t.set_tid(p.pid);
+            drop(t.th().id.replace(p.id.clone()));
             all.tids.insert(p.pid, t.clone());
         });
     }

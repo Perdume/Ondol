@@ -8,7 +8,7 @@ use super::abi::*;
 use super::inode::stat_node;
 use super::mount::NOEXEC;
 use super::place::{Place, Spot};
-use super::{Exe, File, FsCtx, Names, Node, Stat, names};
+use super::{Exe, File, FsCtx, MountNs, Names, Node, Stat, names};
 use crate::errno::{Errno, Res};
 use crate::proc::{self, Cred};
 use crate::sched;
@@ -87,6 +87,7 @@ impl Kept {
 
 /// Where a walk begins and on whose behalf it happens. Keeps the starting directories alive.
 pub(crate) struct Base {
+    ns: Arc<MountNs>,
     root: Arc<Place>,
     start: Arc<Place>,
     pub cred: Cred,
@@ -106,7 +107,7 @@ impl Base {
             let file = p.files.with(|f| f.clone()).get(dirfd)?;
             file.place().filter(|p| p.is_dir()).cloned().ok_or(Errno::ENOTDIR)?
         };
-        Ok(Base { root: ctx.root, start, cred: p.cred(), on_the_way: Kept(Once::new()) })
+        Ok(Base { ns: ctx.ns, root: ctx.root, start, cred: p.cred(), on_the_way: Kept(Once::new()) })
     }
 }
 
@@ -147,7 +148,7 @@ pub(crate) fn may_change_dir(c: &Cred, dir: Node, victim: Option<Node>) -> Res<(
 /// Checks that the user may make something new in `dir`.
 pub(crate) fn may_add(c: &Cred, dir: Spot) -> Res<()> {
     dir.mount.may_change()?;
-    if matches!(dir.node, Node::Proc(_)) || stat_node(dir.node)?.nlink == 0 {
+    if matches!(dir.node, Node::Proc(..)) || stat_node(dir.node)?.nlink == 0 {
         return Err(Errno::ENOENT);
     }
     may_change_dir(c, dir.node, None)
@@ -192,6 +193,8 @@ pub(crate) fn walk<'a>(g: &'a Names, base: &'a Base, path: &[u8], want: Want) ->
     let mut links = 0;
     if rest[0] == b'/' {
         (cur, cur_kind) = (root, S_IFDIR);
+    } else if base.ns.is_foreign(g, cur.mount) {
+        return Err(Errno::EXDEV);
     }
     loop {
         while rest.get(at) == Some(&b'/') {
@@ -247,7 +250,7 @@ pub(crate) fn walk<'a>(g: &'a Names, base: &'a Base, path: &[u8], want: Want) ->
             if links > LINKS_MAX {
                 return Err(Errno::ELOOP);
             }
-            if let Node::Proc(p) = spot.node
+            if let Node::Proc(_, p) = spot.node
                 && let Some(jump) = p.jump()
             {
                 let target = jump?;
@@ -256,6 +259,10 @@ pub(crate) fn walk<'a>(g: &'a Names, base: &'a Base, path: &[u8], want: Want) ->
                     Target::Open(f) => f.place().cloned(),
                     Target::Spot(_) => None,
                 };
+                // A file that is open already may be opened again, but nothing leads to other places.
+                if inside.as_ref().is_some_and(|i| (i.is_dir() || matches!(target, Target::Place(_))) && base.ns.is_foreign(g, &i.mount)) {
+                    return Err(Errno::EXDEV);
+                }
                 if !more {
                     if slash && inside.is_none_or(|i| !i.is_dir()) {
                         return Err(Errno::ENOTDIR);
@@ -297,7 +304,7 @@ pub fn open_program(ctx: &FsCtx, path: &[u8]) -> Res<Exe> {
     // The kernel itself starts the first program, before any process exists.
     let root = || Cred { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: Arc::from([0; 0]) };
     let cred = if task.is_kernel() { root() } else { task.proc().cred() };
-    let base = Base { root: ctx.root.clone(), start: start.clone(), cred, on_the_way: Kept(Once::new()) };
+    let base = Base { ns: ctx.ns.clone(), root: ctx.root.clone(), start: start.clone(), cred, on_the_way: Kept(Once::new()) };
     let g = names();
     let found = walk(&g, &base, path, Want::Follow)?;
     let file = match found.target.ok_or(Errno::ENOENT)? {

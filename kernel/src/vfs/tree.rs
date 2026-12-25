@@ -42,7 +42,7 @@ static TREE: &[(&str, What)] = &[
     ("proc/sys/fs/pipe-max-size", Value(|| pipe::MOST.to_string())),
     ("proc/sys/kernel", Dir),
     ("proc/sys/kernel/domainname", Knob(misc::domain, misc::set_domain)),
-    ("proc/sys/kernel/hostname", Knob(|| uname().nodename, misc::set_host)),
+    ("proc/sys/kernel/hostname", Knob(misc::host, misc::set_host)),
     ("proc/sys/kernel/ngroups_max", Value(|| "65536".into())),
     ("proc/sys/kernel/osrelease", Value(|| uname().release)),
     ("proc/sys/kernel/ostype", Value(|| uname().sysname)),
@@ -54,6 +54,8 @@ static TREE: &[(&str, What)] = &[
     ("proc/sys/kernel/random/uuid", Value(|| uuid([arch::rand_u64(), arch::rand_u64()]))),
     ("proc/sys/kernel/randomize_va_space", Value(|| "2".into())),
     ("proc/sys/kernel/version", Value(|| uname().version)),
+    ("proc/sys/kernel/yama", Dir),
+    ("proc/sys/kernel/yama/ptrace_scope", Value(|| "3".into())), // see `ptrace`
     ("proc/sys/net", Dir),
     ("proc/sys/net/core", Dir),
     ("proc/sys/net/core/rmem_max", Value(|| net::LARGEST_BUFFER.to_string())),
@@ -173,12 +175,14 @@ pub fn read(e: Entry) -> Res<String> {
     match what(e) {
         Dir => Err(Errno::EISDIR),
         Value(get) | Knob(get, _) => Ok(get() + "\n"),
+        Secret(_) | Report(..) if !proc::rules_machine() => Err(Errno::EACCES),
         Secret(get) | Report(get, _) => Ok(get()),
     }
 }
 
 pub fn write(e: Entry, text: &str) -> Res<()> {
     match what(e) {
+        Report(..) if !proc::rules_machine() => Err(Errno::EPERM),
         Knob(_, set) | Report(_, set) => set(text.trim_end_matches('\n')),
         _ => Err(Errno::EIO),
     }

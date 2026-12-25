@@ -98,5 +98,6 @@ pub const fn disk_dev(minor: u32) -> u32 {
 pub const DEV_PROC: u32 = makedev(0, 4);
 pub const DEV_SYS: u32 = makedev(0, 6);
 pub const DEV_PTS: u32 = makedev(0, 7);
+pub const DEV_NS: u32 = makedev(0, 8);
 pub const DEV_SOCK: u32 = makedev(0, 8);
 pub const DEV_ANON: u32 = makedev(0, 5);

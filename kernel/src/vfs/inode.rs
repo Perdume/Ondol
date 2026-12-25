@@ -34,7 +34,8 @@ pub enum Node {
     Disk(u32, Ino),
     /// A file of a tmpfs, whose number comes first.
     Tmp(u32, Ino),
-    Proc(PNode),
+    /// Something that is made up when somebody looks. The number says whom a /proc shows: `proc::PidNs::view`.
+    Proc(u32, PNode),
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -135,7 +136,7 @@ impl Drop for Inode {
 /// The inode for `node`, whose number must be stable (see `Node`).
 pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
     let (on, ino) = match node {
-        Node::Proc(p) => return Ok(Arc::new(Inode::new(node, p.mode() & S_IFMT, p.rdev(), 0, Data::No)?)),
+        Node::Proc(_, p) => return Ok(Arc::new(Inode::new(node, p.mode() & S_IFMT, p.rdev(), 0, Data::No)?)),
         Node::Tmp(fs, ino) => return tmpfs::of(fs)?.get(ino),
         Node::Disk(on, ino) => (on, ino),
     };
@@ -174,7 +175,7 @@ fn known(node: Node) -> Option<Arc<Inode>> {
     match node {
         Node::Disk(on, ino) => TABLE.with(|t| t.inodes.get(&(on, ino)).and_then(Weak::upgrade)),
         Node::Tmp(fs, ino) => tmpfs::of(fs).and_then(|fs| fs.get(ino)).ok(),
-        Node::Proc(_) => None,
+        Node::Proc(..) => None,
     }
 }
 
@@ -221,7 +222,7 @@ pub(crate) fn stat_node(node: Node) -> Res<Stat> {
     match node {
         Node::Disk(on, ino) => disk_stat(on, ino),
         Node::Tmp(fs, ino) => tmpfs::of(fs)?.get(ino)?.stat(),
-        Node::Proc(p) => p.stat(),
+        Node::Proc(view, p) => p.stat(view),
     }
 }
 
@@ -276,7 +277,7 @@ impl Inode {
 
     /// Is it a regular file with contents of its own, not one that is made up when it is read?
     pub fn has_data(&self) -> bool {
-        self.kind == S_IFREG && !matches!(self.node, Node::Proc(_))
+        self.kind == S_IFREG && !matches!(self.node, Node::Proc(..))
     }
 
     pub fn kind(&self) -> u32 {
@@ -297,7 +298,7 @@ impl Inode {
         match self.node {
             Node::Disk(on, ino) => (disk_dev(on) as u64, ino as u64),
             Node::Tmp(fs, ino) => (makedev(0, fs) as u64, ino as u64),
-            Node::Proc(p) => (p.fs().dev as u64, p.ino()),
+            Node::Proc(view, p) => (p.fs().dev as u64, p.ino(view)),
         }
     }
 

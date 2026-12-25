@@ -104,11 +104,10 @@ fn end_process(p: &Arc<Process>) {
 
     p.stop_timers();
     // Closing files may wake others and take long; the process still counts as alive.
-    let init = init_process().expect("PID 1 is gone");
     let files = p.files.replace(FdTable::new());
     files.leave();
     drop(files);
-    let init_fs = init.fs.with(|f| f.clone());
+    let init_fs = init_process().expect("PID 1 is gone").fs.with(|f| f.clone());
     let fs = p.fs.replace(init_fs);
     drop(fs);
     let exe = p.exe.take();
@@ -117,10 +116,15 @@ fn end_process(p: &Arc<Process>) {
         tty::session_ended(p.sid());
     }
 
+    if p.is_init() {
+        end_namespace(p);
+    }
+
     // The step from living to dead, as one for everybody else.
     let mut continued = Vec::new();
     let mut gone = Vec::new();
-    let up = TREE.with(|t| {
+    let (up, init) = TREE.with(|t| {
+        let init = reaper(t, p);
         // Groups that this process kept from being orphans: its own and those of its children.
         let mut groups = Vec::new();
         if p.parent_in(t).is_some_and(|up| up.pgid() != p.pgid() && up.sid() == p.sid()) {
@@ -155,7 +159,7 @@ fn end_process(p: &Arc<Process>) {
                 }
             }
         }
-        announce_end(t, p, &mut gone)
+        (announce_end(t, p, &mut gone), init)
     });
     continued.iter().for_each(announce_continue);
     init.child_news.wake_all();
@@ -163,6 +167,32 @@ fn end_process(p: &Arc<Process>) {
         up.child_news.wake_all();
     }
     sched::POLL.wake_all(); // for pidfds
+}
+
+/// Who takes care of the children that this process leaves behind: the first one of its PID namespace.
+fn reaper(t: &Tree, p: &Process) -> Arc<Process> {
+    let init = p.id.ns.init_ids().filter_map(|id| t.pids.get(&id)).find(|i| i.pid != p.pid && !i.is_zombie());
+    init.expect("PID 1 is gone").clone()
+}
+
+/// Nobody in a PID namespace outlives its first process, and that sees them all off before it goes itself.
+fn end_namespace(p: &Arc<Process>) {
+    let ns = &p.id.ns;
+    ns.close();
+    p.child_news.wait(|| {
+        let mut gone = Vec::new();
+        let others = TREE.with(|t| {
+            let mut others = 0;
+            for m in t.pids.values().filter(|m| !Arc::ptr_eq(m, p) && !m.is_zombie() && ns.sees(m)) {
+                m.die(signal::SIGKILL as i32);
+                others += 1;
+            }
+            let dead: Vec<_> = p.family.get(t).children.iter().filter(|c| c.is_zombie()).cloned().collect();
+            gone.extend(dead.iter().filter_map(|c| bury(t, p, c)));
+            others
+        });
+        (others == 0).then_some(())
+    });
 }
 
 /// Tells the parent, or makes the zombie vanish if the parent does not want to know. Whom to wake

@@ -8,7 +8,7 @@ use crate::errno::{Errno, Res};
 use crate::mm::user::Uio;
 use crate::net::socket::{Credentials, MSG_CTRUNC, MSG_DONTWAIT, SOCK_DGRAM};
 use crate::net::{self, Message, SockFile};
-use crate::proc::current;
+use crate::proc::{self, current};
 use crate::vfs::abi::{O_CLOEXEC, O_NONBLOCK};
 use crate::vfs::epoll::special;
 use crate::vfs::{FdTable, File};
@@ -292,11 +292,12 @@ fn read_control(mut b: &[u8], m: &mut Message, unix: bool) -> Res<()> {
                 let who = Credentials { pid: u32_at(data, 0), uid: u32_at(data, 4), gid: u32_at(data, 8) };
                 let p = current();
                 let c = p.cred();
-                let honest = who.pid == p.pid && [c.uid, c.euid, c.suid].contains(&who.uid) && [c.gid, c.egid, c.sgid].contains(&who.gid);
+                let honest = who.pid == p.id.own() && [c.uid, c.euid, c.suid].contains(&who.uid) && [c.gid, c.egid, c.sgid].contains(&who.gid);
                 if !honest && c.euid != 0 {
                     return Err(Errno::EPERM);
                 }
-                m.credentials = Some(who);
+                let pid = proc::by_number(who.pid).ok_or(Errno::ESRCH)?.pid;
+                m.credentials = Some(Credentials { pid, ..who });
             }
             // These mean nothing elsewhere, and are passed over.
             (SOL_SOCKET, SCM_RIGHTS | SCM_CREDENTIALS) => {}
@@ -319,7 +320,7 @@ fn recvmsg(s: &SockFile, at: u64, flags: u32) -> Res {
     }
     let mut out = Control { at: h.control, room: if h.control == 0 { 0 } else { h.control_len }, used: 0, cut: false };
     if let Some(c) = m.credentials.filter(|_| s.socket.common().get().pass_credentials) {
-        let b = [c.pid, c.uid, c.gid].map(u32::to_le_bytes);
+        let b = [proc::number_of(c.pid), c.uid, c.gid].map(u32::to_le_bytes);
         out.put(SOL_SOCKET, SCM_CREDENTIALS, b.as_flattened())?;
     }
     if let (Some(ttl), Some((level, kind))) = (m.ttl, s.socket.common().get().tell_ttl) {

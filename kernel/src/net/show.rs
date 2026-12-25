@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use super::addr::End;
 use super::iface::Traffic;
 use super::socket::Socket;
-use super::{Ip, NetNs, current_ns, queue, tcp, unix};
+use super::{Ip, NetNs, queue, tcp, unix};
 
 /// The ports that are given to those who do not ask for one, from the first to the last.
 pub const PORTS: (u32, u32) = (32768, 60999);
@@ -51,23 +51,22 @@ impl NetFile {
     ];
 }
 
-pub fn text(f: NetFile) -> String {
-    let ns = current_ns();
+pub fn text(ns: &NetNs, f: NetFile) -> String {
     match f {
-        NetFile::Arp => arp(&ns),
-        NetFile::Dev => dev(&ns),
-        NetFile::IfInet6 => if_inet6(&ns),
-        NetFile::Ipv6Route => route6(&ns),
-        NetFile::Raw => dgrams(&ns, true, false),
-        NetFile::Raw6 => dgrams(&ns, true, true),
-        NetFile::Route => route(&ns),
-        NetFile::Snmp => snmp(&ns),
-        NetFile::Sockstat => sockstat(&ns),
-        NetFile::Tcp => tcp::show(&ns, false),
-        NetFile::Tcp6 => tcp::show(&ns, true),
-        NetFile::Udp => dgrams(&ns, false, false),
-        NetFile::Udp6 => dgrams(&ns, false, true),
-        NetFile::Unix => unix::show(&ns),
+        NetFile::Arp => arp(ns),
+        NetFile::Dev => dev(ns),
+        NetFile::IfInet6 => if_inet6(ns),
+        NetFile::Ipv6Route => route6(ns),
+        NetFile::Raw => dgrams(ns, true, false),
+        NetFile::Raw6 => dgrams(ns, true, true),
+        NetFile::Route => route(ns),
+        NetFile::Snmp => snmp(ns),
+        NetFile::Sockstat => sockstat(ns),
+        NetFile::Tcp => tcp::show(ns, false),
+        NetFile::Tcp6 => tcp::show(ns, true),
+        NetFile::Udp => dgrams(ns, false, false),
+        NetFile::Udp6 => dgrams(ns, false, true),
+        NetFile::Unix => unix::show(ns),
     }
 }
 

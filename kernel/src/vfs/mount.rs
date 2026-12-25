@@ -12,7 +12,9 @@ use super::{Handle, Names, Node, disk_of, edit, volume};
 use crate::drivers::Partition;
 use crate::errno::{Errno, Res};
 use crate::mm::swap;
-use crate::proc;
+use crate::proc::ns::fresh_number;
+use crate::proc::{self, PidNs};
+use crate::sched;
 use crate::sync::{KCell, Once};
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -58,7 +60,8 @@ impl<T> InTree<T> {
 /// What a file system lives by, besides its files.
 #[derive(Clone)]
 enum Source {
-    Lasting,
+    /// Whom a /proc shows. Nothing else that is made up depends on that.
+    Lasting(#[allow(dead_code, reason = "keeps it there")] Arc<PidNs>),
     Disk(Handle),
     Memory(Arc<TmpFs>),
 }
@@ -81,6 +84,8 @@ pub struct Mount {
     pub(super) at: InTree<Option<Arc<Place>>>,
     /// The namespace, 0 if it is in none.
     space: InTree<u64>,
+    /// The namespace in which it is or was, also after it has been taken off.
+    home: InTree<u64>,
 }
 
 impl Mount {
@@ -97,6 +102,7 @@ impl Mount {
             covers: InTree::new(BTreeMap::new()),
             at: InTree::new(None),
             space: InTree::new(0),
+            home: InTree::new(0),
         })
     }
 
@@ -114,8 +120,13 @@ impl Mount {
         match self.top.node {
             Node::Disk(_, ino) => ino == ondol_fs::ROOT,
             Node::Tmp(_, ino) => ino == tmpfs::ROOT,
-            Node::Proc(p) => p.is_root(),
+            Node::Proc(_, p) => p.is_root(),
         }
+    }
+
+    fn enter(&self, g: &mut Names, space: u64) {
+        *self.space.get_mut(g) = space;
+        *self.home.get_mut(g) = space;
     }
 
     pub fn has(&self, flag: u32) -> bool {
@@ -155,7 +166,7 @@ impl Mount {
 
 /// A set of mounts that the processes in it see.
 pub struct MountNs {
-    id: u64,
+    pub id: u64,
     root: InTree<Arc<Mount>>,
 }
 
@@ -257,7 +268,7 @@ fn lift(g: &mut Names, m: &Arc<Mount>) {
 fn put(g: &mut Names, m: &Arc<Mount>, at: Arc<Place>) {
     let space = *at.mount.space.get(g);
     for m in all(g, m) {
-        *m.space.get_mut(g) = space;
+        m.enter(g, space);
     }
     at.mount.covers.get_mut(g).insert(at.inode.node, m.clone());
     g.covered.entry(at.inode.node).or_default().push(m.clone());
@@ -295,10 +306,9 @@ pub(super) fn first() -> Arc<MountNs> {
 }
 
 fn new_ns(g: &mut Names, root: Arc<Mount>) -> Arc<MountNs> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = fresh_number();
     for m in all(g, &root) {
-        *m.space.get_mut(g) = id;
+        m.enter(g, id);
     }
     Arc::new(MountNs { id, root: InTree::new(root) })
 }
@@ -307,6 +317,12 @@ impl MountNs {
     /// The root of all mounts.
     pub(super) fn root(&self) -> Arc<Place> {
         Place::root_of(self.root.get(&super::names()))
+    }
+
+    /// Was this mount never in here, so that nobody in here may find anything by it? On Linux a directory that was
+    /// opened before stays a way out of a container.
+    pub(super) fn is_foreign(&self, g: &Names, m: &Mount) -> bool {
+        *m.home.get(g) != self.id
     }
 
     /// Was this mount found in here, and is it still?
@@ -368,7 +384,10 @@ fn disk_mount(part: Partition, what: &[u8], flags: u32) -> Res<Arc<Mount>> {
 fn pseudo_mount(kind: &[u8], what: &[u8], flags: u32) -> Res<Arc<Mount>> {
     let k = pseudo::kind(kind).ok_or(Errno::ENODEV)?;
     let what = if what.is_empty() { k.name.as_bytes() } else { what };
-    Ok(Mount::new(inode_of(Node::Proc((k.root)()))?, None, Source::Lasting, what.into(), flags))
+    // A /proc shows whom its first user could see.
+    let ns = if k.name == "proc" { sched::with_proc(|p| p.id.ns.clone()) } else { None }.unwrap_or_else(PidNs::first);
+    let top = inode_of(Node::Proc(ns.view, (k.root)()))?;
+    Ok(Mount::new(top, None, Source::Lasting(ns), what.into(), flags))
 }
 
 /// What `mount` is asked for.
@@ -395,6 +414,16 @@ fn is_root(s: Spot) -> bool {
 
 fn my_ns() -> Arc<MountNs> {
     proc::current().fs.with(|f| f.clone()).with(|c| c.ns.clone())
+}
+
+/// EXDEV for a directory in the mount of another namespace, see `MountNs::is_foreign`.
+pub(crate) fn check_ours(g: &Names, at: Spot) -> Res<()> {
+    if at.is_dir() && my_ns().is_foreign(g, at.mount) { Err(Errno::EXDEV) } else { Ok(()) }
+}
+
+/// Is it a file, opened before in another namespace, that a new descriptor must not be able to do more with?
+pub(crate) fn is_handed_in(at: &Place) -> bool {
+    my_ns().is_foreign(&super::names(), &at.mount)
 }
 
 /// `mount`. `at` is the directory, `from` the other path if the flags ask for one.
@@ -491,6 +520,9 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Re
                 return Err(Errno::ENOTBLK);
             }
             let disk = disk_of(from.rdev())?;
+            if !proc::rules_machine() {
+                return Err(Errno::EPERM);
+            }
             if swap::is_on(&disk) {
                 return Err(Errno::EBUSY);
             }
@@ -622,7 +654,7 @@ fn lines(ns: &MountNs, root: &Place) -> Vec<Line> {
         }
         let (kind, options) = match (&m.source, m.top.node) {
             (Source::Memory(fs), _) => ("tmpfs", fs.options()),
-            (_, Node::Proc(p)) => (p.fs().name, String::new()),
+            (_, Node::Proc(_, p)) => (p.fs().name, String::new()),
             _ => ("ondolfs", "dirsync,noatime".into()),
         };
         out.push(Line {
@@ -647,7 +679,7 @@ fn root_in_fs(g: &Names, m: &Mount) -> Vec<u8> {
         let (dir, name) = n.get();
         (node, out) = (dir, [b"/", &name[..]].concat());
     }
-    while g.above(node).is_ok_and(|up| up != node) && !matches!(node, Node::Proc(p) if p.is_root()) {
+    while g.above(node).is_ok_and(|up| up != node) && !matches!(node, Node::Proc(_, p) if p.is_root()) {
         let Ok((up, name)) = g.name_of(node) else { break };
         out = [b"/", &name[..], &out[..]].concat();
         node = up;
