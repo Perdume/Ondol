@@ -1,0 +1,9 @@
+readlink(path, b, sizeof b) = 23
+/tmp/abi/proc_self_fd/f
+/proc/self/fd/3 [8] "via proc"
+pipe:[
+/tmp/abi/proc_self_fd/f (deleted)
+/proc/self/fd/3 [8] "via proc"
+exe /bin/abitest
+cwd /tmp/abi/proc_self_fd
+[exit 0]

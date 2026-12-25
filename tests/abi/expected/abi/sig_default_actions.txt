@@ -1,0 +1,66 @@
+SIGHUP: killed by SIGHUP
+SIGINT: killed by SIGINT
+SIGQUIT: killed by SIGQUIT
+SIGILL: killed by SIGILL
+SIGTRAP: killed by SIGTRAP
+SIGABRT: killed by SIGABRT
+SIGBUS: killed by SIGBUS
+SIGFPE: killed by SIGFPE
+SIGKILL: killed by SIGKILL
+SIGUSR1: killed by SIGUSR1
+SIGSEGV: killed by SIGSEGV
+SIGUSR2: killed by SIGUSR2
+SIGPIPE: killed by SIGPIPE
+SIGALRM: killed by SIGALRM
+SIGTERM: killed by SIGTERM
+SIGSTKFLT: killed by SIGSTKFLT
+survived SIGCHLD
+SIGCHLD: exit 0
+survived SIGCONT
+SIGCONT: exit 0
+SIGSTOP: stopped by SIGSTOP
+SIGTSTP: stopped by SIGTSTP
+SIGTTIN: stopped by SIGTTIN
+SIGTTOU: stopped by SIGTTOU
+survived SIGURG
+SIGURG: exit 0
+SIGXCPU: killed by SIGXCPU
+SIGXFSZ: killed by SIGXFSZ
+SIGVTALRM: killed by SIGVTALRM
+SIGPROF: killed by SIGPROF
+survived SIGWINCH
+SIGWINCH: exit 0
+SIGIO: killed by SIGIO
+SIGPWR: killed by SIGPWR
+SIGSYS: killed by SIGSYS
+signal35: killed by signal35
+signal36: killed by signal36
+signal37: killed by signal37
+signal38: killed by signal38
+signal39: killed by signal39
+signal40: killed by signal40
+signal41: killed by signal41
+signal42: killed by signal42
+signal43: killed by signal43
+signal44: killed by signal44
+signal45: killed by signal45
+signal46: killed by signal46
+signal47: killed by signal47
+signal48: killed by signal48
+signal49: killed by signal49
+signal50: killed by signal50
+signal51: killed by signal51
+signal52: killed by signal52
+signal53: killed by signal53
+signal54: killed by signal54
+signal55: killed by signal55
+signal56: killed by signal56
+signal57: killed by signal57
+signal58: killed by signal58
+signal59: killed by signal59
+signal60: killed by signal60
+signal61: killed by signal61
+signal62: killed by signal62
+signal63: killed by signal63
+signal64: killed by signal64
+[exit 0]

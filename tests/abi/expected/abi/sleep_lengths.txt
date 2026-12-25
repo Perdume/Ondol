@@ -1,0 +1,11 @@
+1 ms: 0, not early 1, not late 1
+10 ms: 0, not early 1, not late 1
+50 ms: 0, not early 1, not late 1
+120 ms: 0, not early 1, not late 1
+nanosleep(&t, 0) = -1 EINVAL
+nanosleep(&n, 0) = -1 EINVAL
+nanosleep((void *)8, 0) = -1 EFAULT
+absolute sleep 0
+long enough 1
+in the past 0
+[exit 0]

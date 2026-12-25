@@ -1,0 +1,44 @@
+file: r=1 re=145
+null: r=1 re=5
+dir: r=1 re=5
+bad: r=1 re=20
+neg: r=0 re=0
+pipe rd empty: r=0 re=0
+pipe wr: r=1 re=104
+rd end out: r=0 re=0
+pipe rd: r=1 re=41
+no events: r=0 re=0
+pipe full: r=0 re=0
+pipe -1: r=1 re=4
+pipe drained: r=1 re=4
+hup data: r=1 re=10
+hup: r=1 re=10
+hup noev: r=1 re=10
+wr no reader: r=1 re=c
+poll none: 0
+poll bad ptr: EFAULT
+poll too many: EINVAL
+poll timeout: 0
+slept: 1
+poll wakes: 1
+which: 0 0 1
+poll hup wakes: 1
+hup: 16
+select: 2
+sets: 01 1 0
+select bad fd: EBADF
+select neg: EINVAL
+select timeout: 0
+cleared: 0 left=50000
+select neg time: EINVAL
+select ready: 1
+left: 1
+poll eintr: EINTR
+ppoll masked: 0
+ppoll unmasked: EINTR
+mask restored: 1
+pselect unmasked: EINTR
+ppoll bad size: EINVAL
+ppoll bad time: EINVAL
+END
+[exit 0]

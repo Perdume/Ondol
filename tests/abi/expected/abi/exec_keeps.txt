@@ -1,0 +1,15 @@
+ppid kept 1
+pid kept 1
+cwd /tmp/abi/exec_keeps umask 027
+fd 10 open, fd 11 EBADF
+caught became default 1
+ignored stays ignored 1
+mask kept 1 0
+pending kept 1 0
+alternate stack off 1
+timer kept 1
+name abitest
+limit kept 0
+pgrp 1
+child: exit 0
+[exit 0]

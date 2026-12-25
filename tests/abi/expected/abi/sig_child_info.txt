@@ -1,0 +1,8 @@
+SIGCHLD code 1 status 13 pid set 1
+SIGCHLD code 2 status 15 pid set 1
+SIGCHLD code 5 status 19 pid set 1
+SIGCHLD code 6 status 18 pid set 1
+SIGCHLD code 1 status 0 pid set 1
+without stops
+SIGCHLD code 1 status 0 pid set 1
+[exit 0]

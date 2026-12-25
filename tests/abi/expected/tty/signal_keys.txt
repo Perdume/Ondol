@@ -1,0 +1,8 @@
+ready
+half^Chandler SIGINT
+read EINTR
+^\handler SIGQUIT
+read EINTR
+^Zhandler SIGTSTP
+read EINTR
+[exit 0]

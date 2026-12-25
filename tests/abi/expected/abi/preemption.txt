@@ -1,0 +1,3 @@
+parent runs 1
+child: killed by SIGKILL
+[exit 0]

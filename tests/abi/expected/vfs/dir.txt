@@ -1,0 +1,40 @@
+empty: n=2 bad=0 dup=0 last=0 again=0 hash=07624443 ../4 ./4
+types: n=7 bad=0 dup=0 last=0 again=0 hash=70bf0023 ../4 ./4 c/2 d/4 f/8 l/10 p/1
+getdents tiny: EINVAL
+getdents bad ptr: EFAULT
+getdents 24: 24
+getdents file: ENOTDIR
+many 2048: n=702 bad=0 dup=0 last=0 again=0 hash=eeafba21
+many 300: n=702 bad=0 dup=0 last=0 again=0 hash=eeafba21
+many 64k: n=702 bad=0 dup=0 last=0 again=0 hash=eeafba21
+telldir: 1
+rewind: 0
+deleted while reading: 700
+rmdir many: 0
+getdents removed: ENOENT
+getdents removed rewound: ENOENT
+removed nlink: 0
+n: d 0755 nlink=2 uid=0 gid=0
+n+2: d 0755 nlink=4 uid=0 gid=0
+n-1: d 0755 nlink=3 uid=0 gid=0
+e+1: d 0755 nlink=3 uid=0 gid=0
+dotdot follows: 1
+n 0: d 0755 nlink=2 uid=0 gid=0
+same inode: 1 2
+y: f 0644 nlink=1 uid=0 gid=0 size=1
+dev same: 1
+rdev null: 1
+dir mtime moves: 1
+chmod ctime only: 1 1
+write mtime: 1
+fifo wr nonblock: ENXIO
+fifo rd nonblock: 0
+fifo rdwr: 0
+fifo read: 8
+fifo data: via fifo
+fifo eof: 0
+fifo fstat: p
+fifo unlink: 0
+rm -rf: ENOENT
+END
+[exit 0]

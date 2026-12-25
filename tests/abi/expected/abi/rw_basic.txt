@@ -1,0 +1,35 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+write(fd, "0123456789", 10) = 10
+read(fd, b, 5) = 0
+lseek(fd, 2, SEEK_SET) = 2
+read(fd, b, 5) = 5
+read [5] "23456"
+read(fd, b, 50) = 3
+read [3] "789"
+read(fd, b, 50) = 0
+read(fd, b, 0) = 0
+write(fd, b, 0) = 0
+lseek(fd, 0, SEEK_CUR) = 10
+lseek(fd, -4, SEEK_END) = 6
+write(fd, "ABCDEFGH", 8) = 8
+f [14] "012345ABCDEFGH"
+lseek(fd, 0, SEEK_SET) = 0
+write(fd, "xy", 2) = 2
+f [14] "xy2345ABCDEFGH"
+open("f", O_RDONLY) = 4
+write(ro, "z", 1) = -1 EBADF
+open("f", O_WRONLY) = 5
+read(wo, b, 1) = -1 EBADF
+open(".", O_RDONLY) = 6
+read(dir, b, 1) = -1 EISDIR
+write(dir, b, 1) = -1 EBADF
+read(-1, b, 1) = -1 EBADF
+read(99, b, 1) = -1 EBADF
+write(99, b, 1) = -1 EBADF
+read(ro, (void *)8, 1) = -1 EFAULT
+write(fd, (void *)8, 1) = -1 EFAULT
+read(ro, (void *)0xffff800000000000, 1) = -1 EFAULT
+write(fd, (void *)0xffff800000000000, 1) = -1 EFAULT
+read(ro, (void *)0x00007ffffffff000, 1) = -1 EFAULT
+write(fd, (void *)8, 0) = 0
+[exit 0]

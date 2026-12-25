@@ -1,0 +1,5 @@
+r 0 size 10000
+fallocate(fd, 0, 0, 0) = -1 EINVAL
+fallocate(fd, 0, -1, 10) = -1 EINVAL
+posix_fallocate(fd, 0, 100) = 0
+[exit 0]

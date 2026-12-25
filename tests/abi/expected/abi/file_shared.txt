@@ -1,0 +1,15 @@
+read sees the store [15] "through the map"
+the map sees write [13] "through write"
+second map [13] "through write"
+private map [15] "through the map"
+shared page keeps t
+parent sees [11] "child store"
+msync(p, 2 * PG, MS_SYNC) = 0
+msync(p, 2 * PG, MS_ASYNC) = 0
+msync(p + 1, PG, MS_SYNC) = -1 EINVAL
+msync(p, PG, MS_SYNC | MS_ASYNC) = -1 EINVAL
+munmap(p, 2 * PG) = 0
+msync(p, PG, MS_SYNC) = -1 ENOMEM
+file after unmap [15] "through the map"
+size 8192
+[exit 0]

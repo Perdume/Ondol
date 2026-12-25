@@ -1,0 +1,22 @@
+mkfifo("p", 0644) = 0
+mkfifo("p", 0644) = -1 EEXIST
+open("p", O_WRONLY | O_NONBLOCK) = -1 ENXIO
+open("p", O_RDONLY | O_NONBLOCK) = 3
+read(r, b, 1) = 0
+open("p", O_WRONLY | O_NONBLOCK) = 4
+read(r, b, 1) = -1 EAGAIN
+write(w, "hey", 3) = 3
+read(r, b, 8) = 3
+b [3] "hey"
+close(w) = 0
+read(r, b, 8) = 0
+close(r) = 0
+open waited 1
+read(r, big, 32) = 10
+big [10] "from child"
+read(r, big, 32) = 0
+open("p", O_RDWR | O_NONBLOCK) = 4
+write(rw, "self", 4) = 4
+read(rw, big, 32) = 4
+read(rw, big, 32) = -1 EAGAIN
+[exit 0]

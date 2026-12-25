@@ -1,0 +1,16 @@
+[package]
+name = "crash-driver"
+version = "0.1.0"
+edition = "2024"
+license = "LicenseRef-Proprietary"
+publish = false
+description = "Runs the calls it is given on the real filesystem and tells which blocks were written and flushed."
+
+[dependencies]
+ondol-fs = { path = "../../../fs" }
+
+[profile.release]
+debug = 1
+overflow-checks = true
+
+[workspace]

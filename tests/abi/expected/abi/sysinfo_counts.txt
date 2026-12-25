@@ -1,0 +1,5 @@
+sysinfo(&a) = 0
+a.totalram * a.mem_unit > 200UL << 20: yes
+a.freeram < a.totalram && a.procs > 1: yes
+memory in use shows 1
+[exit 0]

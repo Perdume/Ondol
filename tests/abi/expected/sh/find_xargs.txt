@@ -1,0 +1,79 @@
+d
+d/e
+d/e/f
+d/e/f/empty
+d/e/g1.c
+d/e/g2.c
+d/e/g3.c
+d/f1.txt
+d/f2.txt
+d/f3.txt
+d/link
+d/f1.txt
+d/f2.txt
+d/f3.txt
+d
+d/e
+d/e/f
+d/link
+d/e/f/empty
+d/e/g1.c
+d/e/g2.c
+d/e/g3.c
+d/f1.txt
+d/f2.txt
+d/f3.txt
+d/e/f/empty
+d
+d/e
+d/f1.txt
+d/f2.txt
+d/f3.txt
+d/link
+d/e/g1.c
+d/e/g2.c
+d/e/g3.c
+11
+22
+33
+d/e/g1.c
+d/e/g2.c
+d/e/g3.c
+d/e/f/empty
+d/e/g2.c
+d/f1.txt
+11
+22
+33
+1
+2
+3
+item d/f1.txt
+item d/f2.txt
+item d/f3.txt
+a b
+c d
+e
+<a b c>
+13893
+20000
+rc 123
+d
+d/e
+d/e/f
+d/e/f/empty
+d/e/g1.c
+d/e/g2.c
+d/e/g3.c
+d/link
+d/e/f/empty
+d/e/g1.c
+d/e/g2.c
+d/e/g3.c
+find: none: No such file or directory
+rc 1
+d
+d
+d/link
+/tmp
+[exit 0]

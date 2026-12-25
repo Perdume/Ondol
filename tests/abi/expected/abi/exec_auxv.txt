@@ -1,0 +1,62 @@
+entry stack aligned 1
+getauxval(AT_PAGESZ) == 4096: yes
+getauxval(AT_PHENT) == 56: yes
+loads 1 interp 0
+getauxval(AT_ENTRY) != 0: yes
+getauxval(AT_BASE) == 0: yes
+getauxval(AT_UID) == getuid() && getauxval(AT_EUID) == geteuid(): yes
+getauxval(AT_GID) == getgid() && getauxval(AT_EGID) == getegid(): yes
+getauxval(AT_SECURE) == 0: yes
+getauxval(AT_CLKTCK) == 100: yes
+execfn /bin/abitest
+platform x86_64
+random bytes there 1
+strings above the vector 0
+child: exit 0
+entry stack aligned 1
+getauxval(AT_PAGESZ) == 4096: yes
+getauxval(AT_PHENT) == 56: yes
+loads 1 interp 0
+getauxval(AT_ENTRY) != 0: yes
+getauxval(AT_BASE) == 0: yes
+getauxval(AT_UID) == getuid() && getauxval(AT_EUID) == geteuid(): yes
+getauxval(AT_GID) == getgid() && getauxval(AT_EGID) == getegid(): yes
+getauxval(AT_SECURE) == 0: yes
+getauxval(AT_CLKTCK) == 100: yes
+execfn /bin/abitest
+platform x86_64
+random bytes there 1
+strings above the vector 1
+child: exit 0
+entry stack aligned 1
+getauxval(AT_PAGESZ) == 4096: yes
+getauxval(AT_PHENT) == 56: yes
+loads 1 interp 0
+getauxval(AT_ENTRY) != 0: yes
+getauxval(AT_BASE) == 0: yes
+getauxval(AT_UID) == getuid() && getauxval(AT_EUID) == geteuid(): yes
+getauxval(AT_GID) == getgid() && getauxval(AT_EGID) == getegid(): yes
+getauxval(AT_SECURE) == 0: yes
+getauxval(AT_CLKTCK) == 100: yes
+execfn /bin/abitest
+platform x86_64
+random bytes there 1
+strings above the vector 1
+child: exit 0
+entry stack aligned 1
+getauxval(AT_PAGESZ) == 4096: yes
+getauxval(AT_PHENT) == 56: yes
+loads 1 interp 0
+getauxval(AT_ENTRY) != 0: yes
+getauxval(AT_BASE) == 0: yes
+getauxval(AT_UID) == getuid() && getauxval(AT_EUID) == geteuid(): yes
+getauxval(AT_GID) == getgid() && getauxval(AT_EGID) == getegid(): yes
+getauxval(AT_SECURE) == 0: yes
+getauxval(AT_CLKTCK) == 100: yes
+execfn /bin/abitest
+platform x86_64
+random bytes there 1
+strings above the vector 1
+child: exit 0
+random differs 1, stack moves 1
+[exit 0]

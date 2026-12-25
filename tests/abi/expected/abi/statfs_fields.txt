@@ -1,0 +1,11 @@
+statfs(".", &s) = 0
+s.f_namelen == 255: yes
+s.f_bsize >= 512 && s.f_bsize <= 65536: yes
+s.f_blocks > s.f_bfree && s.f_bfree >= s.f_bavail && s.f_bavail > 0: yes
+s.f_files > 0 && s.f_ffree > 0: yes
+fstatfs(fd, &t) = 0
+one MiB takes about one MiB: 1
+and it comes back: 1
+statfs("none", &s) = -1 ENOENT
+fstatfs(99, &s) = -1 EBADF
+[exit 0]

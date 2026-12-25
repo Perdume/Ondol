@@ -1,0 +1,3 @@
+child sees parent
+parent sees child, second page
+[exit 0]

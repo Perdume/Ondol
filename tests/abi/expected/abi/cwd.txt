@@ -1,0 +1,30 @@
+chdir("none") = -1 ENOENT
+chdir("f") = -1 ENOTDIR
+chdir("d") = 0
+/tmp/abi/cwd/d
+syscall(SYS_getcwd, b, sizeof b) = 15
+syscall(SYS_getcwd, b, 5) = -1 ERANGE
+syscall(SYS_getcwd, b, strlen("/tmp/abi/cwd/d")) = -1 ERANGE
+syscall(SYS_getcwd, b, strlen("/tmp/abi/cwd/d") + 1) = 15
+syscall(SYS_getcwd, 8, 100) = -1 EFAULT
+chdir("..") = 0
+/tmp/abi/cwd
+chdir("l") = 0
+/tmp/abi/cwd/d
+fchdir(fd) = 0
+/
+chdir("..") = 0
+/
+chdir("/tmp/abi/cwd/d") = 0
+rename("/tmp/abi/cwd/d", "/tmp/abi/cwd/e") = 0
+/tmp/abi/cwd/e
+rmdir("/tmp/abi/cwd/e") = 0
+ENOENT
+open("x", O_CREAT | O_WRONLY, 0644) = -1 ENOENT
+mkdir("x", 0755) = -1 ENOENT
+stat(".", &st) = 0
+nlink 0
+open(".", O_RDONLY) = 4
+syscall(SYS_getdents64, here, ents, sizeof ents) = -1 ENOENT
+fchdir(99) = -1 EBADF
+[exit 0]

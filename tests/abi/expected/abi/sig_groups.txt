@@ -1,0 +1,7 @@
+members killed 2
+leader: exit 0
+sent 0
+kill(-lead, SIGTERM) = -1 ESRCH
+kill(0) reaches the caller 1
+child: exit 0
+[exit 0]

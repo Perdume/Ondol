@@ -1,0 +1,13 @@
+read(fd, p + PG - 10, 10) = 10
+syscall(SYS_stat, "f", p + PG - 10) = -1 EFAULT
+pipe((int *)(p + PG - 4)) = -1 EFAULT
+access(p + PG - 2, F_OK) = 0
+access(p + PG - 1, F_OK) = -1 EFAULT
+syscall(SYS_clock_gettime, CLOCK_REALTIME, p + PG - 8) = -1 EFAULT
+syscall(SYS_getcwd, p + PG - 3, 100) = -1 EFAULT
+syscall(SYS_wait4, -1, p + PG, 0, 0) = -1 ECHILD
+read(fd, ro, 10) = -1 EFAULT
+syscall(SYS_stat, "f", ro) = -1 EFAULT
+write(fd, none, 10) = -1 EFAULT
+read(fd, none, 10) = -1 EFAULT
+[exit 0]

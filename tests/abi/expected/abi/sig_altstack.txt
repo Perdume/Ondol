@@ -1,0 +1,12 @@
+sigaltstack(&ss, &old) = 0
+was off 1
+inside 1, flags 1
+inside 0, flags 0
+sigaltstack(0, &old) = 0
+base 1 size 32768 flags 0
+sigaltstack(&ss, 0) = -1 ENOMEM
+sigaltstack(&ss, 0) = -1 EINVAL
+overflow caught as SIGSEGV
+child: exit 0
+no room for a frame: killed by SIGSEGV
+[exit 0]

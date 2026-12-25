@@ -1,0 +1,176 @@
+open none: ENOENT
+excl exists: EEXIST
+excl dangling: EEXIST
+excl link: EEXIST
+creat dangling: 0
+nope: f 0644 nlink=1 uid=0 gid=0 size=0
+nofollow: ELOOP
+nofollow file: 0
+nofollow dirlink dir: ENOTDIR
+nofollow dirlink slash: 0
+dir wronly: EISDIR
+dir rdwr: EISDIR
+dir creat: EISDIR
+dir creat excl: EEXIST
+dir trunc: EISDIR
+dir creat|directory: EINVAL
+directory on file: ENOTDIR
+file slash: ENOTDIR
+creat slash: EISDIR
+creat exists slash: EISDIR
+creat no parent: ENOENT
+creat dot: EISDIR
+tmpfile no write: EINVAL
+mode both: 0
+f: f 0644 nlink=1 uid=0 gid=0 size=10
+write to mode 0: 3
+m: f 0000 nlink=1 uid=0 gid=0 size=3
+creat mode: 7755
+read wronly: EBADF
+pread wronly: EBADF
+write rdonly: EBADF
+ftruncate rdonly: EINVAL
+read bad ptr: EFAULT
+read kernel ptr: EFAULT
+pos after fault: 0
+read rodata: EFAULT
+read zero bad ptr: 0
+read past: 0
+read partial fault: 3
+pos partial: 3
+write bad ptr: EFAULT
+size after bad write: 0
+seek end: 10
+seek neg: EINVAL
+seek cur neg: EINVAL
+seek cur: 6
+read tail: 4
+read eof: 0
+seek whence: EINVAL
+seek data: 0
+seek hole: 10
+seek data past: ENXIO
+seek big: 1099511627776
+read far: 0
+pread neg: EINVAL
+pwrite neg: EINVAL
+pwrite: 2
+pos kept: 1099511627776
+content: 01AB456789
+read dir: EISDIR
+lseek dir: 0
+pread dir: EISDIR
+ftruncate dir: EINVAL
+fsync dir: 0
+fdatasync dir: 0
+append pos: 6
+append pwrite: 1
+append: onetwoX
+sparse write: 3
+sparse: size=3000003 small=1
+hole read: 8
+hole zero: 1
+ftruncate down: 0
+ftruncate up: 0
+zero tail: 1
+cut then grow: ab 000
+ftruncate neg: EINVAL
+write big: 1048575
+read big: 1048573
+big same: 1
+overlay: 925650be
+writev: 5
+writev 0: 0
+writev -1: EINVAL
+writev 1025: EINVAL
+writev bad iov: EFAULT
+readv neg len: EINVAL
+readv: 5
+readv data: ab cde
+preadv: 4
+pwritev: 2
+v: abcdab
+writev half bad: 0
+sendfile: 100000
+sendfile in pos: 100005
+sendfile off: 5000
+off: 6000
+in pos kept: 100005
+sendfile eof: 0
+sf size: 105000
+sf sum: 72ab38fe
+sendfile append: EINVAL
+sendfile to rdonly: EBADF
+sendfile from pipe: EINVAL
+sendfile to pipe: 10
+pipe got: 10
+pipe data: 01AB456789
+copy_file_range: 3000
+cfr flags: EINVAL
+cfr pipe: EINVAL
+lseek pipe: ESPIPE
+pread pipe: ESPIPE
+fsync pipe: EINVAL
+write read end: EBADF
+read write end: EBADF
+ftruncate pipe: EINVAL
+read bad fd: EBADF
+close bad fd: EBADF
+read -1: EBADF
+fstat bad: EBADF
+fsync bad: EBADF
+lseek bad: EBADF
+ioctl file: ENOTTY
+ioctl bad fd: EBADF
+FIONREAD file: 0
+avail: 6
+path read: EBADF
+path fstat: 0
+path fchmod: EBADF
+path ioctl: EBADF
+path fsync: EBADF
+path dup: 0
+path getfl: 2097152
+path link: l
+readlinkat empty: 1
+path openat: 0
+path fchdir: 0
+path getdents: EBADF
+fallocate: 0
+fallocate size: 200000
+fallocate keep: 0
+keep size: 200000
+fallocate bad: EINVAL
+fallocate zero: EINVAL
+fallocate pipe: ESPIPE
+fallocate rdonly: EBADF
+fadvise: 0
+fadvise bad: EINVAL
+fadvise pipe: ESPIPE
+sync_file_range: 0
+syncfs: 0
+fsync: 0
+fdatasync: 0
+O_SYNC write: 4
+ds: f 0644 nlink=1 uid=0 gid=0 size=4
+unlinked nlink: 0
+unlinked write: 5
+unlinked pread: 10
+unlinked data: still here
+unlinked trunc: 0
+unlinked name: ENOENT
+pos after child: 3
+pos after dup read: 5
+read mapped: 4
+mapped data: span
+write seen in map: WXYZ
+msync: 0
+read into own map: 4096
+own map: YZ
+statfs: ENOENT
+statfs sane: 1 255 1
+fstatfs bad: EBADF
+statx: 0
+statx fields: 7ff 1 100644
+END
+[exit 0]

@@ -1,0 +1,51 @@
+0e7dfaae627926d489785477378eda15  -
+src/
+src/bin
+src/empty
+src/h
+src/l
+src/n
+src/sub/
+src/sub/x
+0e7dfaae627926d489785477378eda15  -
+0e7dfaae627926d489785477378eda15  -
+0e7dfaae627926d489785477378eda15  -
+b76b267e463c454563ed5b8d88e926a6  -
+x
+-rw-r--r-- 100000
+gzip
+bzip2
+b.gz
+back
+gunzip: invalid magic
+rc 1
+gunzip: unexpected end of file
+rc 1
+0e7dfaae627926d489785477378eda15  -
+.
+bin
+empty
+h
+l
+sub
+sub/x
+b76b267e463c454563ed5b8d88e926a6  src/bin
+1481b7565b92bbf89becafbb0b3a5547864a95a1  src/bin
+641521c2fadfc3a2c814edc6a7efcba1efcf4a7af2258d75d1a78cf25d05bf78  src/bin
+cc3c96380c178724812fbfa49134e42304fb5c67
+5b7a47f61cd749b1a9fca72811e941c216a092bb
+3888919881 100000 src/bin
+1
+src/n: OK
+src/bin: OK
+src/n: FAILED
+src/bin: OK
+md5sum: WARNING: 1 of 2 computed checksums did NOT match
+rc 1
+c3b299653b55e9a6c866bd5a4befce48  -
+base64
+uu
+tar: can't open 'none.tar': No such file or directory
+rc 1
+rc 1
+[exit 0]

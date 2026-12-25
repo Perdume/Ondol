@@ -1,0 +1,26 @@
+f: mode 100644 nlink 1 uid 0 gid 0 size 5 rdev 0:0
+d: mode 040750 nlink 4 uid 0 gid 0 size -1 rdev 0:0
+d/s1: mode 040755 nlink 2 uid 0 gid 0 size -1 rdev 0:0
+l: mode 120777 nlink 1 uid 0 gid 0 size 7 rdev 0:0
+p: mode 010600 nlink 1 uid 0 gid 0 size 0 rdev 0:0
+/dev/null: mode 020000 nlink 1 uid 0 gid 0 size 0 rdev 1:3
+/dev/zero: mode 020000 nlink 1 uid 0 gid 0 size 0 rdev 1:5
+/dev/tty: mode 020000 nlink 1 uid 0 gid 0 size 0 rdev 5:0
+/dev/console: mode 020000 nlink 1 uid 0 gid 0 size 0 rdev 5:1
+/dev/urandom: mode 020000 nlink 1 uid 0 gid 0 size 0 rdev 1:9
+stat("l", &st) = -1 ENOENT
+stat("f/", &st) = -1 ENOTDIR
+stat("", &st) = -1 ENOENT
+stat("none", &st) = -1 ENOENT
+syscall(SYS_stat, "f", 8) = -1 EFAULT
+fstat(99, &st) = -1 EBADF
+open("f", O_RDONLY) = 3
+fstat(fd, &st) = 0
+stat("f", &s2) = 0
+st.st_ino == s2.st_ino && st.st_dev == s2.st_dev: yes
+st.st_ino != 0 && st.st_blksize >= 512: yes
+st.st_ino != s2.st_ino && st.st_dev == s2.st_dev: yes
+st.st_ino == s2.st_ino: yes
+st.st_ino == s2.st_ino: yes
+d after rmdir: nlink 3
+[exit 0]

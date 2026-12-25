@@ -1,0 +1,15 @@
+all: wwwwwwwwww
+munmap(p + 3 * PG, 2 * PG) = 0
+hole: www..wwwww
+mprotect(p + 6 * PG, 2 * PG, PROT_READ) = 0
+mprotect(p + 9 * PG, PG, PROT_NONE) = 0
+mixed: www..wrrwx
+mprotect(p, 10 * PG, PROT_READ) = -1 ENOMEM
+a hole stops mprotect: rrr..wrrwx
+fixed ok
+filled: rrwwwwrrwx
+1 2 0 0
+munmap(p, 10 * PG) = 0
+gone: ..........
+munmap(p, 10 * PG) = 0
+[exit 0]

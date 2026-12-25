@@ -1,0 +1,8 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+bad writes 0
+size 6291456
+bad reads 0
+fsync(fd) = 0
+ftruncate(fd, 0) = 0
+size 0 blocks 0
+[exit 0]

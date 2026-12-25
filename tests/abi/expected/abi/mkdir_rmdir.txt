@@ -1,0 +1,27 @@
+mkdir("d", 0755) = 0
+mkdir("d", 0755) = -1 EEXIST
+mkdir("d/", 0755) = -1 EEXIST
+mkdir("e/", 0755) = 0
+mkdir("no/such", 0755) = -1 ENOENT
+mkdir(".", 0755) = -1 EEXIST
+mkdir("..", 0755) = -1 EEXIST
+mkdir("/", 0755) = -1 EEXIST
+mkdir("", 0755) = -1 ENOENT
+mkdir("f", 0755) = -1 EEXIST
+mkdir("f/x", 0755) = -1 ENOTDIR
+mkdir("l", 0755) = -1 EEXIST
+rmdir("d") = -1 ENOTEMPTY
+unlink("d/x") = 0
+rmdir("d/.") = -1 EINVAL
+rmdir("d/..") = -1 ENOTEMPTY
+rmdir(".") = -1 EINVAL
+rmdir("/") = -1 EBUSY
+rmdir("f") = -1 ENOTDIR
+rmdir("none") = -1 ENOENT
+rmdir("d/") = 0
+rmdir("d") = -1 ENOENT
+rmdir("l") = -1 ENOTDIR
+stat(p, &st) = 0
+removed 99
+rmdir("deep") = 0
+[exit 0]

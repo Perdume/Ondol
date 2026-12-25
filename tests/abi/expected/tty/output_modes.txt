@@ -1,0 +1,8 @@
+a
+b
+c	d
+ ixon
+ onlcr
+ icanon
+ echo 
+[exit 0]

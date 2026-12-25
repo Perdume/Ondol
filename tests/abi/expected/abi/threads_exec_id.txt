@@ -1,0 +1,3 @@
+the first thread 1
+its exit: exit 7
+[exit 0]

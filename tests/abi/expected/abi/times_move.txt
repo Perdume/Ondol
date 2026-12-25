@@ -1,0 +1,19 @@
+mtime is near the clock: 1
+f after write(fd, "y", 1): mtime moved ctime moved
+f after write(fd, "y", 0): mtime same ctime same
+f after read(fd, &c, 1): mtime same ctime same
+f after chmod("f", 0600): mtime same ctime moved
+f after chown("f", 0, 0): mtime same ctime moved
+f after link("f", "g"): mtime same ctime moved
+f after unlink("g"): mtime same ctime moved
+f after rename("f", "h"); rename("h", "f"): mtime same ctime moved
+f after ftruncate(fd, 100): mtime moved ctime moved
+f after close(open("f", O_WRONLY | O_TRUNC)): mtime moved ctime moved
+d after put_str("d/x", ""): mtime moved ctime moved
+d after put_str("d/x", "again"): mtime same ctime same
+d after rename("d/x", "d/y"): mtime moved ctime moved
+d after unlink("d/y"): mtime moved ctime moved
+d after mkdir("d/s", 0755): mtime moved ctime moved
+d after rmdir("d/s"): mtime moved ctime moved
+d after chmod("d", 0700): mtime same ctime moved
+[exit 0]

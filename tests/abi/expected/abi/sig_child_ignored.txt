@@ -1,0 +1,4 @@
+waitpid(-1, 0, 0) = -1 ECHILD
+kill(p, 0) = -1 ESRCH
+wait -1 ECHILD, handler still ran 1
+[exit 0]

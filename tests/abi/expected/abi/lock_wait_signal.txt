@@ -1,0 +1,3 @@
+lock(fd, F_SETLKW, F_WRLCK, 0, 1) = -1 EINTR
+child: exit 0
+[exit 0]

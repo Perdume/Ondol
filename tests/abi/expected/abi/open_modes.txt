@@ -1,0 +1,9 @@
+umask 000: file 7777 dir 0777 fifo 0666
+umask 022: file 7755 dir 0755 fifo 0644
+umask 077: file 7700 dir 0700 fifo 0600
+umask 777: file 7000 dir 0000 fifo 0000
+umask returns 777
+umask returns 345
+write(fd, "x", 1) = 1
+mode 0000
+[exit 0]

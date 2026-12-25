@@ -1,0 +1,17 @@
+non-canonical read: SIGSEGV code 1 addr0 0
+non-canonical write: SIGSEGV code 1 addr0 0
+kernel read: SIGSEGV code 1 addr0 0
+kernel write: SIGSEGV code 1 addr0 0
+cli: SIGSEGV code 128 addr0 1
+hlt: SIGSEGV code 128 addr0 1
+in: SIGSEGV code 128 addr0 1
+mov cr0: SIGSEGV code 128 addr0 1
+wrmsr: SIGSEGV code 128 addr0 1
+invlpg: SIGSEGV code 128 addr0 1
+ud2: SIGILL code 2 addr0 -1
+divide: SIGFPE code 1 addr0 -1
+int3: SIGTRAP code 128 addr0 -1
+int 0x21: SIGSEGV code 128 addr0 1
+int 0xe: SIGSEGV code 128 addr0 1
+bad segment: SIGSEGV code 128 addr0 1
+[exit 0]

@@ -1,0 +1,16 @@
+waitpid(b, &st, WNOHANG) = 0
+waitpid(-b, &st, 0) == b: yes
+by group: exit 2
+waitpid(0, &st, 0) == a: yes
+own group: exit 1
+waitpid(-1, &st, 0) = -1 ECHILD
+waitpid(-5, &st, 0) = -1 ECHILD
+syscall(SYS_wait4, -1, &st, 0xff00, 0) = -1 EINVAL
+wait4(a, 0, 0, 0) == a: yes
+wait4(a, &st, 0, &ru) == a: yes
+cpu time counted 1
+waitid(P_PID, a, &si, WEXITED | WNOWAIT) = 0
+signo SIGCHLD code 1 status 5 pid ok 1
+still there: exit 5
+waitid(P_ALL, 0, &si, WEXITED) = -1 ECHILD
+[exit 0]

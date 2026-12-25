@@ -1,0 +1,9 @@
+close(fd) = 0
+same 1, tail is zero 1
+file untouched 1
+touch(p + 3 * PG, r) = SIGBUS/ADRERR
+touch(p + 3 * PG, W) = SIGBUS/ADRERR
+touch(p + 2 * PG, w) = ok
+offset map 1
+after unlink 1
+[exit 0]

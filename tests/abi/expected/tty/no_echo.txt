@@ -1,0 +1,3 @@
+ready
+read [7] "secret\n"
+[exit 0]

@@ -1,0 +1,8 @@
+sleeping is free 1
+spinning is not 1
+getrusage(RUSAGE_SELF, &ru) = 0
+counted 1
+maxrss 1
+getrusage(RUSAGE_CHILDREN, &ru) = 0
+getrusage(55, &ru) = -1 EINVAL
+[exit 0]

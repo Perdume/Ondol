@@ -1,0 +1,103 @@
+$ file busybox
+busybox: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, BuildID[sha1]=4d6308079dfde7d078d25b52cf3ad75e1ec4415a, stripped
+$ readelf -lW busybox
+Elf file type is DYN (Position-Independent Executable file)
+Entry point 0x1bc79
+There are 10 program headers, starting at offset 64
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x0003d8 0x0003d8 R   0x1000
+  LOAD           0x001000 0x0000000000001000 0x0000000000001000 0x0cb32a 0x0cb32a R E 0x1000
+  LOAD           0x0cd000 0x00000000000cd000 0x00000000000cd000 0x02f164 0x02f164 R   0x1000
+  LOAD           0x0fc250 0x00000000000fd250 0x00000000000fd250 0x003108 0x004e58 RW  0x1000
+  DYNAMIC        0x0fee08 0x00000000000ffe08 0x00000000000ffe08 0x0001a0 0x0001a0 RW  0x8
+  NOTE           0x000270 0x0000000000000270 0x0000000000000270 0x000030 0x000030 R   0x8
+  NOTE           0x0002a0 0x00000000000002a0 0x00000000000002a0 0x000024 0x000024 R   0x4
+  GNU_PROPERTY   0x000270 0x0000000000000270 0x0000000000000270 0x000030 0x000030 R   0x8
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10
+  GNU_RELRO      0x0fc250 0x00000000000fd250 0x00000000000fd250 0x002db0 0x002db0 R   0x1
+ Section to Segment mapping:
+  Segment Sections...
+   00     .note.gnu.property .note.gnu.build-id .gnu.hash .dynsym .dynstr .rela.dyn .relr.dyn 
+   01     .init .text .fini 
+   02     .rodata .eh_frame 
+   03     .init_array .fini_array .data.rel.ro .dynamic .got .data .bss 
+   04     .dynamic 
+   05     .note.gnu.property 
+   06     .note.gnu.build-id 
+   07     .note.gnu.property 
+   08     
+   09     .init_array .fini_array .data.rel.ro .dynamic .got 
+$ readelf -d busybox
+Dynamic section at offset 0xfee08 contains 21 entries:
+  Tag        Type                         Name/Value
+ 0x000000000000000c (INIT)               0x1000
+ 0x000000000000000d (FINI)               0xcc327
+ 0x0000000000000019 (INIT_ARRAY)         0xfd250
+ 0x000000000000001b (INIT_ARRAYSZ)       8 (bytes)
+ 0x000000000000001a (FINI_ARRAY)         0xfd258
+ 0x000000000000001c (FINI_ARRAYSZ)       8 (bytes)
+ 0x000000006ffffef5 (GNU_HASH)           0x2c8
+ 0x0000000000000005 (STRTAB)             0x300
+ 0x0000000000000006 (SYMTAB)             0x2e8
+ 0x000000000000000a (STRSZ)              1 (bytes)
+ 0x000000000000000b (SYMENT)             24 (bytes)
+ 0x0000000000000015 (DEBUG)              0x0
+ 0x0000000000000007 (RELA)               0x0
+ 0x0000000000000008 (RELASZ)             0 (bytes)
+ 0x0000000000000009 (RELAENT)            24 (bytes)
+ 0x000000000000001e (FLAGS)              BIND_NOW
+ 0x000000006ffffffb (FLAGS_1)            Flags: NOW PIE
+ 0x0000000000000024 (RELR)               0x308
+ 0x0000000000000023 (RELRSZ)             208 (bytes)
+ 0x0000000000000025 (RELRENT)            8 (bytes)
+ 0x0000000000000000 (NULL)               0x0
+
+$ file sqlite3
+sqlite3: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, stripped
+$ readelf -lW sqlite3
+Elf file type is EXEC (Executable file)
+Entry point 0x403a57
+There are 6 program headers, starting at offset 64
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000400000 0x0000000000400000 0x000190 0x000190 R   0x1000
+  LOAD           0x001000 0x0000000000401000 0x0000000000401000 0x15b1fa 0x15b1fa R E 0x1000
+  LOAD           0x15d000 0x000000000055d000 0x000000000055d000 0x05993c 0x05993c R   0x1000
+  LOAD           0x1b6f90 0x00000000005b7f90 0x00000000005b7f90 0x004af8 0x006cb0 RW  0x1000
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10
+  GNU_RELRO      0x1b6f90 0x00000000005b7f90 0x00000000005b7f90 0x000070 0x000070 R   0x1
+ Section to Segment mapping:
+  Segment Sections...
+   00     
+   01     .init .text .fini 
+   02     .rodata .eh_frame 
+   03     .init_array .fini_array .data.rel.ro .got .got.plt .data .bss 
+   04     
+   05     .init_array .fini_array .data.rel.ro .got .got.plt 
+$ readelf -d sqlite3
+There is no dynamic section in this file.
+
+$ file faulttest
+faulttest: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, stripped
+$ readelf -lW faulttest
+Elf file type is EXEC (Executable file)
+Entry point 0x401000
+There are 5 program headers, starting at offset 64
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  LOAD           0x000000 0x0000000000400000 0x0000000000400000 0x000158 0x000158 R   0x1000
+  LOAD           0x001000 0x0000000000401000 0x0000000000401000 0x001173 0x001173 R E 0x1000
+  LOAD           0x003000 0x0000000000403000 0x0000000000403000 0x0005f8 0x0005f8 R   0x1000
+  LOAD           0x003600 0x0000000000404600 0x0000000000404600 0x000020 0x000400 RW  0x1000
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10
+ Section to Segment mapping:
+  Segment Sections...
+   00     
+   01     .text 
+   02     .rodata 
+   03     .data .bss 
+   04     
+$ readelf -d faulttest
+There is no dynamic section in this file.
+

@@ -1,0 +1,60 @@
+#!/bin/bash
+# Build a bootable Ondol disk image (docs/CONTRACT.md section 2, docs/BOOT.md section 7).
+#
+#   ./mkimage [--no-fs] [--kernel ELF] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+#
+# --no-fs        leave the root partition empty
+# --kernel ELF   use this kernel instead of building ./kernel
+#
+# ONDOL_FEATURES=lockcheck (or jitter) in the environment builds the kernel with that feature.
+set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+export PATH="$PATH:$HOME/.cargo/bin"
+target=x86_64-unknown-none
+kernel= options=()
+
+while [[ ${1-} == --* ]]; do
+    case $1 in
+        --no-fs) options+=("$1"); shift ;;
+        --kernel) kernel=${2:?--kernel needs a path}; shift 2 ;;
+        *) echo "mkimage: unknown option $1" >&2; exit 2 ;;
+    esac
+done
+if (($# < 2)); then
+    sed -n '4,7s/^# \{0,3\}//p' "$0" >&2
+    exit 2
+fi
+
+missing() { echo "mkimage: $1 is missing; $2" >&2; exit 1; }
+command -v nasm >/dev/null || missing nasm "apt-get install nasm"
+command -v cargo >/dev/null || missing cargo "install Rust with rustup"
+
+# These would override .cargo/config.toml or move the output.
+target_dir=$here/target
+cargo_build() {
+    (cd "$here" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
+        -u CARGO_BUILD_TARGET -u CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS \
+        CARGO_TARGET_DIR="$target_dir" cargo build --release --offline "$@") >&2
+}
+
+cargo_build -p ondol-tools
+if [[ -z $kernel ]]; then
+    (cd "$here" && [[ -d $(rustc --print target-libdir --target $target) ]]) ||
+        missing "the Rust target $target" "rustup target add $target"
+    if [[ ${ONDOL_FEATURES-} ]]; then
+        target_dir=$here/target/$ONDOL_FEATURES
+        cargo_build -p ondol-kernel --target $target --features "$ONDOL_FEATURES"
+    else
+        cargo_build -p ondol-kernel --target $target
+    fi
+    kernel=$target_dir/$target/release/ondol-kernel
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+for part in mbr stage2; do
+    nasm -Wall -Werror -f bin -I "$here/boot/" -o "$tmp/$part.bin" "$here/boot/$part.asm"
+done
+"$here/target/release/ondol-mkimage" --mbr "$tmp/mbr.bin" --stage2 "$tmp/stage2.bin" --kernel "$kernel" \
+    "${options[@]}" "$@"

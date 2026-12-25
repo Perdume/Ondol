@@ -1,0 +1,5 @@
+parent resumed after exec 1, before exit 1
+child: exit 0
+failed exec ENOENT
+child: exit 1
+[exit 0]

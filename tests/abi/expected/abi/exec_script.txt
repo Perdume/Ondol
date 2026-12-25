@@ -1,0 +1,37 @@
+argc 3
+ arg [4] "./s1"
+ arg [5] "extra"
+ arg [4] "last"
+argv ends with null 1
+ env [3] "E=1"
+env 1
+./s1: exit 0
+argc 4
+ arg [13] "@args one two"
+ arg [4] "./s2"
+ arg [5] "extra"
+ arg [4] "last"
+argv ends with null 1
+ env [3] "E=1"
+env 1
+./s2: exit 0
+argc 4
+ arg [4] "./s1"
+ arg [4] "./s3"
+ arg [5] "extra"
+ arg [4] "last"
+argv ends with null 1
+ env [3] "E=1"
+env 1
+./s3: exit 0
+./s4 2 extra
+./s4: exit 4
+argc 3
+ arg [4] "./s5"
+ arg [5] "extra"
+ arg [4] "last"
+argv ends with null 1
+ env [3] "E=1"
+env 1
+./s5: exit 0
+[exit 0]

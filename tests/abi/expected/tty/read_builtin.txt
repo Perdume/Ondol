@@ -1,0 +1,6 @@
+name? ada king of
+[ada][king of]
+[hush]
+xyz^J[xy]
+0 [z]
+[exit 0]

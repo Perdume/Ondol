@@ -1,0 +1,3 @@
+removed 500, already gone 0
+rmdir("d") = 0
+[exit 0]

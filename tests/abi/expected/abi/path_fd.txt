@@ -1,0 +1,13 @@
+open("f", O_PATH) = 3
+read(fd, b, 1) = -1 EBADF
+write(fd, b, 1) = -1 EBADF
+fstat(fd, &st) = 0
+size 3
+ftruncate(fd, 0) = -1 EBADF
+fchmod(fd, 0600) = 0
+open(".", O_PATH) = 4
+openat(d, "f", O_RDONLY) = 5
+fchdir(d) = 0
+dup(fd) = 6
+close(fd) = 0
+[exit 0]

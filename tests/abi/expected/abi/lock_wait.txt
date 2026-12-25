@@ -1,0 +1,5 @@
+releasing
+lock(fd, F_SETLKW, F_WRLCK, 0, 1) = 0
+waited 1
+child: exit 0
+[exit 0]

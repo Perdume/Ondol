@@ -1,0 +1,2 @@
+f [10] "Ten bytes."
+[exit 0]

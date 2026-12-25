@@ -1,0 +1,9 @@
+> cat &
+> 
+[1]+  Stopped (tty input)        cat
+> fg
+cat
+typed
+typed
+> exit
+[exit 0]

@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Reference image builder: a real Linux that follows the Ondol image contract.
+
+    ./mkimage OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+
+This is the positive control for verify_os.py ("a correct OS must PASS") and,
+through ONDOL_REF_SABOTAGE, the negative controls ("a broken OS must FAIL").
+It has nothing to do with the Ondol kernel: it boots Ubuntu's stock kernel.
+
+Layout: MBR (syslinux) | FAT16 boot partition | ext4 root partition.
+Needs: syslinux syslinux-common mtools dosfstools e2fsprogs musl-tools and a
+kernel image, by default the newest one under $ONDOL_REF_CACHE (downloaded with
+`apt-get download linux-image-*-generic` on first use).
+
+ONDOL_REF_SABOTAGE is a comma-separated list of:
+    ramroot        / is a tmpfs copy, nothing reaches the disk
+    nofsync        fsync/fdatasync/sync return 0 without doing anything
+    lazydir        ext4 without dirsync (stock mount options)
+    segvpanic      a user-mode SIGSEGV panics the kernel
+    leakmem        8 KiB of kernel-visible memory is lost per execve
+    leakproc       one zombie is left behind per execve
+    leakfd         one open file is left behind per execve
+    nopreempt      user loops are never preempted (SCHED_FIFO)
+    flipbyte       one byte of /bin/sqlite3 differs from the source
+    flipscript     one byte of the first /verify file differs
+and, for verify_os_v2.py:
+    onecpu         the other CPUs are never started
+    bigkernellock  one lock around the whole of read and write (this and the next four need
+                   tests/v2/broken-qemu, which changes the code of the running kernel)
+    noshootdown    other CPUs are never told to flush their TLB
+    noack          the CPU that asks for a flush does not wait for the answers
+    lockleak       fcntl locks stay when their owner closes the file or dies
+    nofutexwake    FUTEX_WAKE wakes nobody
+    nomprotect     mprotect(PROT_NONE) does nothing and returns 0
+    privmap        MAP_SHARED of a file is silently MAP_PRIVATE
+    nolock         fcntl locks always succeed and exclude nobody
+    nobarrier      ext4 mounted with barrier=0
+    noflush        the block layer believes the disk has no volatile cache
+    flipstage3     one bit of /tmp/tcc_stage3 changes after it was written
+    flipoutput     one bit of what the G9 program printed changes
+    tmpfs          /tmp is not on the disk
+"""
+import glob
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CACHE = os.environ.get("ONDOL_REF_CACHE", os.path.expanduser("~/.cache/ondol-ref"))
+MIB = 1 << 20
+BOOT_MIB = 24
+KNOWN = {"ramroot", "nofsync", "lazydir", "segvpanic", "leakmem", "leakproc",
+         "leakfd", "nopreempt", "flipbyte", "flipscript",
+         "onecpu", "noshootdown", "noack", "lockleak", "nofutexwake", "nomprotect", "bigkernellock", "privmap", "nolock", "nobarrier",
+         "noflush", "flipstage3", "flipoutput", "tmpfs"}
+PATCHED = {"bigkernellock": "ksys_read ksys_write __x64_sys_read __x64_sys_write __do_sys_perf_event_open "
+                            "sysctl_perf_event_mlock",
+           "noshootdown": "native_flush_tlb_multi", "noack": "native_flush_tlb_multi",
+           "lockleak": "locks_remove_posix", "nofutexwake": "futex_wake"}
+WRAPPERS = ("nofsync", "nolock", "nomprotect", "privmap")      # around the shell
+
+INITTAB = """\
+::sysinit:/etc/rcS
+ttyS0::respawn:-/bin/busybox sh
+::ctrlaltdel:/bin/busybox poweroff -f
+"""
+
+RCS = """\
+#!/bin/busybox sh
+B=/bin/busybox
+$B mount -t proc proc /proc
+$B mount -t sysfs sysfs /sys
+echo 1 > /proc/sys/kernel/printk
+echo 1 > /proc/sys/kernel/panic_on_oops
+%s
+"""
+
+
+def run(*argv, **kw):
+    r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **kw)
+    if r.returncode:
+        sys.stderr.write(r.stdout.decode(errors="replace"))
+        sys.exit("mkimage: %s failed (%d)" % (argv[0], r.returncode))
+    return r.stdout
+
+
+def kernel():
+    found = sorted(glob.glob(os.path.join(CACHE, "vmlinuz-*")))
+    if found:
+        return found[-1]
+    os.makedirs(CACHE, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        dep = run("apt-cache", "depends", "linux-image-generic").decode()
+        pkg = next(w for w in dep.split() if w.startswith("linux-image-"))
+        if pkg == "linux-image-generic":
+            pkg = [w for w in dep.split() if w.startswith("linux-image-")][1]
+        run("apt-get", "download", pkg, cwd=tmp)
+        run("dpkg-deb", "-x", glob.glob(tmp + "/*.deb")[0], tmp + "/x")
+        src = glob.glob(tmp + "/x/boot/vmlinuz-*")[0]
+        shutil.copy(src, CACHE)
+    return kernel()
+
+
+def helper(tmp):
+    out = os.path.join(CACHE, "sabotage")
+    src = os.path.join(HERE, "sabotage.c")
+    if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
+        os.makedirs(CACHE, exist_ok=True)
+        run("musl-gcc", "-static", "-O1", "-o", tmp + "/sabotage", src)
+        shutil.copy(tmp + "/sabotage", out + ".%d" % os.getpid())
+        os.replace(out + ".%d" % os.getpid(), out)
+    return out
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit("usage: mkimage OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]")
+    out, size = sys.argv[1], int(sys.argv[2])
+    files = [a.split("=", 1) for a in sys.argv[3:]]
+    sab = set(filter(None, os.environ.get("ONDOL_REF_SABOTAGE", "").split(",")))
+    if sab - KNOWN:
+        sys.exit("mkimage: unknown sabotage %s" % sorted(sab - KNOWN))
+
+    vmlinuz = kernel()
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = tmp + "/root"
+        for d in ("bin", "dev", "proc", "sys", "tmp", "data", "root", "etc"):
+            os.makedirs(root + "/" + d)
+        for dest, src in files:
+            path = root + dest
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copyfile(src, path)
+            os.chmod(path, 0o755)
+
+        rc = ""
+        first = next((d for d, _ in files if d.startswith("/verify/")), None)
+        for name, dest in (("flipbyte", "/bin/sqlite3"), ("flipscript", first)):
+            if name in sab:
+                with open(root + dest, "r+b") as f:
+                    f.seek(os.path.getsize(root + dest) // 2)
+                    b = f.read(1)
+                    f.seek(-1, 1)
+                    f.write(bytes([b[0] ^ 1]))
+        if sab:
+            shutil.copy(helper(tmp), root + "/etc/sabotage")
+            os.chmod(root + "/etc/sabotage", 0o755)
+        if "segvpanic" in sab:
+            rc += "echo '|/etc/sabotage panic' > /proc/sys/kernel/core_pattern\n"
+            rc += "ulimit -c unlimited\n"
+        for leak in ("leakmem", "leakproc", "leakfd"):
+            if leak in sab:
+                rc += "/etc/sabotage %s &\n" % leak
+        if "nopreempt" in sab:
+            rc += "echo -1 > /proc/sys/kernel/sched_rt_runtime_us\n"
+            rc += "/etc/sabotage nopreempt &\n"
+        if "noflush" in sab:
+            rc += "echo 'write through' > /sys/block/vda/queue/write_cache\n"
+        for name, symbols in PATCHED.items():
+            if name in sab:
+                # Without shootdown Linux soon falls apart: not before G6 gets to tlbtest.
+                rc += "(while [ %s = noshootdown ] && [ ! -e /data/spin.1 ]; do $B sleep 1; done; " % name
+                rc += "/etc/sabotage tellsymbols %s %s) &\n" % (name, symbols)
+        for name, path in (("flipstage3", "/tmp/tcc_stage3"), ("flipoutput", "/data/project/out.1")):
+            if name in sab:
+                rc += "/etc/sabotage flipfile %s &\n" % path
+        if "tmpfs" in sab:
+            rc += "$B mount -t tmpfs tmpfs /tmp\n"
+        tab = INITTAB
+        for name in WRAPPERS:
+            if name in sab:
+                tab = tab.replace("-/bin/busybox sh", "-/etc/sabotage %s /bin/busybox sh" % name)
+        if "segvpanic" in sab:
+            tab = tab.replace("-/bin/busybox sh", "-/etc/sabotage core /bin/busybox sh")
+        with open(root + "/etc/inittab", "w") as f:
+            f.write(tab)
+        with open(root + "/etc/rcS", "w") as f:
+            f.write(RCS % rc)
+        # init= gets a tiny script: optionally move / to a tmpfs, then busybox init.
+        with open(root + "/etc/ref-init", "w") as f:
+            f.write("#!/bin/busybox sh\n")
+            if "ramroot" in sab:
+                f.write("B=/bin/busybox\n"
+                        "$B mount -t tmpfs -o size=150m tmpfs /tmp\n"
+                        "for d in bin etc verify data root; do [ -d /$d ] && $B cp -a /$d /tmp/; done\n"
+                        "$B mkdir -p /tmp/dev /tmp/proc /tmp/sys /tmp/tmp\n"
+                        "$B mount -t devtmpfs dev /tmp/dev\n"
+                        "cd /tmp; exec $B chroot . /bin/busybox init\n")
+            f.write("exec /bin/busybox init\n")
+        for n in ("rcS", "ref-init"):
+            os.chmod(root + "/etc/" + n, 0o755)
+
+        root_mib = size - BOOT_MIB - 1
+        ext = tmp + "/root.ext4"
+        run("mkfs.ext4", "-q", "-F", "-b", "4096", "-m", "0", "-E", "root_owner=0:0,lazy_itable_init=0",
+            "-O", "^metadata_csum_seed,^orphan_file", "-d", root, ext, "%dM" % root_mib)
+
+        flags = "" if sab & {"lazydir", "nofsync"} else "rootflags=dirsync "
+        if "nofsync" in sab:
+            flags = "rootflags=commit=600 "
+        if "nobarrier" in sab:
+            flags = "rootflags=dirsync,barrier=0 "
+        if "onecpu" in sab:
+            flags += "maxcpus=1 "
+        boot = tmp + "/boot.fat"
+        with open(boot, "wb") as f:
+            f.truncate(BOOT_MIB * MIB)
+        run("mkfs.fat", "-F", "16", "-h", "2048", boot)
+        with open(tmp + "/syslinux.cfg", "w") as f:
+            f.write("DEFAULT linux\nPROMPT 0\nTIMEOUT 0\nLABEL linux\n  KERNEL vmlinuz\n"
+                    "  APPEND root=/dev/vda2 rw rootfstype=ext4 rootwait %sinit=/etc/ref-init "
+                    "console=ttyS0,115200 quiet loglevel=1 mitigations=off random.trust_cpu=on "
+                    "sysrq_always_enabled\n" % flags)
+        run("mcopy", "-i", boot, vmlinuz, "::vmlinuz")
+        run("mcopy", "-i", boot, tmp + "/syslinux.cfg", "::syslinux.cfg")
+        run("syslinux", "--install", boot)
+
+        with open("/usr/lib/syslinux/mbr/mbr.bin", "rb") as f:
+            mbr = f.read(440).ljust(446, b"\0")
+
+        def part(active, kind, start, count):
+            return struct.pack("<B3sB3sII", active, b"\xfe\xff\xff", kind, b"\xfe\xff\xff", start, count)
+
+        mbr += part(0x80, 0x0e, 2048, BOOT_MIB * 2048)
+        mbr += part(0, 0x83, (BOOT_MIB + 1) * 2048, root_mib * 2048)
+        mbr += b"\0" * 32 + b"\x55\xaa"
+        with open(tmp + "/disk", "wb") as f:
+            f.write(mbr)
+            f.truncate(size * MIB)
+        for img, off in ((boot, 1), (ext, BOOT_MIB + 1)):
+            run("dd", "if=" + img, "of=" + tmp + "/disk", "bs=1M", "seek=%d" % off,
+                "conv=notrunc,sparse")
+        run("cp", "--sparse=always", tmp + "/disk", out)
+
+
+if __name__ == "__main__":
+    main()

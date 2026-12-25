@@ -1,0 +1,29 @@
+# Ondol is its own workspace: the kernel builds for x86_64-unknown-none, fs and tools for the host.
+[workspace]
+resolver = "3"
+members = ["fs", "kernel", "tools"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+opt-level = 3
+debug = 1
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+overflow-checks = true
+
+[profile.dev]
+panic = "abort"
+
+# The filesystem tests cut the power at tens of thousands of points.
+[profile.dev.package.ondol-fs]
+opt-level = 3

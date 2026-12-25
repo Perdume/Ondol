@@ -1,0 +1,13 @@
+touch(0, r) = SIGSEGV/MAPERR
+touch(0, W) = SIGSEGV/MAPERR
+touch(0, x) = SIGSEGV/MAPERR
+touch(4095, r) = SIGSEGV/MAPERR
+touch(0x7ffffffff000, r) = SIGSEGV/MAPERR
+touch(0x800000000000 - 4096, r) = SIGSEGV/MAPERR
+touch(text, W) = SIGSEGV/ACCERR
+touch(fault_kinds, W) = SIGSEGV/ACCERR
+touch(fault_kinds, r) = ok
+touch(local, x) = SIGSEGV/ACCERR
+touch(data, x) = SIGSEGV/ACCERR
+touch(data, w) = ok
+[exit 0]

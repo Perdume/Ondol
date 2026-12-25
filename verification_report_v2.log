@@ -1,0 +1,2581 @@
+Ondol v2: both lock files, the v1 verifier, and 3 consecutive runs of the locked v2 verifier
+
+date:    2026-12-25 06:38:08 UTC
+commit:  06480ce0757d92fe4b4897deff82865634e23fcd
+host:    Linux 6.18.44-fc-v5705 x86_64, 4 CPUs, load 1.42 1.55 2.02, no KVM
+tools:   QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); rustc 1.100.1 (20ddd0171 2026-11-25); NASM version 2.16.01; Python 3.13.18
+
+$ sha256sum -c LOCKFILE.sha256
+verify_os.py: OK
+targets/busybox: OK
+targets/sqlite3: OK
+targets/faulttest: OK
+targets/build/faulttest.c: OK
+
+$ sha256sum -c LOCKFILE_V2.sha256
+nbd_adversary.py: OK
+targets_v2/shmtest: OK
+targets_v2/shmtest.c: OK
+targets_v2/tcc/MANIFEST.sha256: OK
+targets_v2/tcc/build.json: OK
+targets_v2/tcc/src/COPYING: OK
+targets_v2/tcc/src/Changelog: OK
+targets_v2/tcc/src/CodingStyle: OK
+targets_v2/tcc/src/Makefile: OK
+targets_v2/tcc/src/README: OK
+targets_v2/tcc/src/RELICENSING: OK
+targets_v2/tcc/src/TODO: OK
+targets_v2/tcc/src/USES: OK
+targets_v2/tcc/src/VERSION: OK
+targets_v2/tcc/src/arm-asm.c: OK
+targets_v2/tcc/src/arm-gen.c: OK
+targets_v2/tcc/src/arm-link.c: OK
+targets_v2/tcc/src/arm-tok.h: OK
+targets_v2/tcc/src/arm64-asm.c: OK
+targets_v2/tcc/src/arm64-gen.c: OK
+targets_v2/tcc/src/arm64-link.c: OK
+targets_v2/tcc/src/arm64-tok.h: OK
+targets_v2/tcc/src/c67-gen.c: OK
+targets_v2/tcc/src/c67-link.c: OK
+targets_v2/tcc/src/coff.h: OK
+targets_v2/tcc/src/config.h: OK
+targets_v2/tcc/src/configure: OK
+targets_v2/tcc/src/conftest.c: OK
+targets_v2/tcc/src/dwarf.h: OK
+targets_v2/tcc/src/elf.h: OK
+targets_v2/tcc/src/i386-asm.c: OK
+targets_v2/tcc/src/i386-asm.h: OK
+targets_v2/tcc/src/i386-gen.c: OK
+targets_v2/tcc/src/i386-link.c: OK
+targets_v2/tcc/src/i386-tok.h: OK
+targets_v2/tcc/src/il-gen.c: OK
+targets_v2/tcc/src/il-opcodes.h: OK
+targets_v2/tcc/src/include/float.h: OK
+targets_v2/tcc/src/include/stdalign.h: OK
+targets_v2/tcc/src/include/stdarg.h: OK
+targets_v2/tcc/src/include/stdatomic.h: OK
+targets_v2/tcc/src/include/stdbool.h: OK
+targets_v2/tcc/src/include/stddef.h: OK
+targets_v2/tcc/src/include/stdnoreturn.h: OK
+targets_v2/tcc/src/include/tccdefs.h: OK
+targets_v2/tcc/src/include/tgmath.h: OK
+targets_v2/tcc/src/include/varargs.h: OK
+targets_v2/tcc/src/lib/Makefile: OK
+targets_v2/tcc/src/lib/alloca-bt.S: OK
+targets_v2/tcc/src/lib/alloca.S: OK
+targets_v2/tcc/src/lib/armeabi.c: OK
+targets_v2/tcc/src/lib/armflush.c: OK
+targets_v2/tcc/src/lib/atomic.S: OK
+targets_v2/tcc/src/lib/bcheck.c: OK
+targets_v2/tcc/src/lib/bt-dll.c: OK
+targets_v2/tcc/src/lib/bt-exe.c: OK
+targets_v2/tcc/src/lib/bt-log.c: OK
+targets_v2/tcc/src/lib/builtin.c: OK
+targets_v2/tcc/src/lib/dsohandle.c: OK
+targets_v2/tcc/src/lib/lib-arm64.c: OK
+targets_v2/tcc/src/lib/libtcc1.c: OK
+targets_v2/tcc/src/lib/pic86.S: OK
+targets_v2/tcc/src/lib/runmain.c: OK
+targets_v2/tcc/src/lib/stdatomic.c: OK
+targets_v2/tcc/src/lib/tcov.c: OK
+targets_v2/tcc/src/lib/va_list.c: OK
+targets_v2/tcc/src/libtcc.c: OK
+targets_v2/tcc/src/libtcc.h: OK
+targets_v2/tcc/src/riscv64-asm.c: OK
+targets_v2/tcc/src/riscv64-gen.c: OK
+targets_v2/tcc/src/riscv64-link.c: OK
+targets_v2/tcc/src/riscv64-tok.h: OK
+targets_v2/tcc/src/stab.def: OK
+targets_v2/tcc/src/stab.h: OK
+targets_v2/tcc/src/tcc-doc.texi: OK
+targets_v2/tcc/src/tcc.c: OK
+targets_v2/tcc/src/tcc.h: OK
+targets_v2/tcc/src/tccasm.c: OK
+targets_v2/tcc/src/tcccoff.c: OK
+targets_v2/tcc/src/tccdbg.c: OK
+targets_v2/tcc/src/tccelf.c: OK
+targets_v2/tcc/src/tccgen.c: OK
+targets_v2/tcc/src/tcclib.h: OK
+targets_v2/tcc/src/tccmacho.c: OK
+targets_v2/tcc/src/tccpe.c: OK
+targets_v2/tcc/src/tccpp.c: OK
+targets_v2/tcc/src/tccrun.c: OK
+targets_v2/tcc/src/tcctok.h: OK
+targets_v2/tcc/src/tcctools.c: OK
+targets_v2/tcc/src/texi2pod.pl: OK
+targets_v2/tcc/src/x86_64-asm.h: OK
+targets_v2/tcc/src/x86_64-gen.c: OK
+targets_v2/tcc/src/x86_64-link.c: OK
+targets_v2/tcc/stage1_tcc: OK
+targets_v2/tcc/sysroot/include/aio.h: OK
+targets_v2/tcc/sysroot/include/alloca.h: OK
+targets_v2/tcc/sysroot/include/ar.h: OK
+targets_v2/tcc/sysroot/include/arpa/ftp.h: OK
+targets_v2/tcc/sysroot/include/arpa/inet.h: OK
+targets_v2/tcc/sysroot/include/arpa/nameser.h: OK
+targets_v2/tcc/sysroot/include/arpa/nameser_compat.h: OK
+targets_v2/tcc/sysroot/include/arpa/telnet.h: OK
+targets_v2/tcc/sysroot/include/arpa/tftp.h: OK
+targets_v2/tcc/sysroot/include/assert.h: OK
+targets_v2/tcc/sysroot/include/bits/alltypes.h: OK
+targets_v2/tcc/sysroot/include/bits/dirent.h: OK
+targets_v2/tcc/sysroot/include/bits/errno.h: OK
+targets_v2/tcc/sysroot/include/bits/fcntl.h: OK
+targets_v2/tcc/sysroot/include/bits/fenv.h: OK
+targets_v2/tcc/sysroot/include/bits/float.h: OK
+targets_v2/tcc/sysroot/include/bits/hwcap.h: OK
+targets_v2/tcc/sysroot/include/bits/io.h: OK
+targets_v2/tcc/sysroot/include/bits/ioctl.h: OK
+targets_v2/tcc/sysroot/include/bits/ioctl_fix.h: OK
+targets_v2/tcc/sysroot/include/bits/ipc.h: OK
+targets_v2/tcc/sysroot/include/bits/ipcstat.h: OK
+targets_v2/tcc/sysroot/include/bits/kd.h: OK
+targets_v2/tcc/sysroot/include/bits/limits.h: OK
+targets_v2/tcc/sysroot/include/bits/link.h: OK
+targets_v2/tcc/sysroot/include/bits/mman.h: OK
+targets_v2/tcc/sysroot/include/bits/msg.h: OK
+targets_v2/tcc/sysroot/include/bits/poll.h: OK
+targets_v2/tcc/sysroot/include/bits/ptrace.h: OK
+targets_v2/tcc/sysroot/include/bits/reg.h: OK
+targets_v2/tcc/sysroot/include/bits/resource.h: OK
+targets_v2/tcc/sysroot/include/bits/sem.h: OK
+targets_v2/tcc/sysroot/include/bits/setjmp.h: OK
+targets_v2/tcc/sysroot/include/bits/shm.h: OK
+targets_v2/tcc/sysroot/include/bits/signal.h: OK
+targets_v2/tcc/sysroot/include/bits/socket.h: OK
+targets_v2/tcc/sysroot/include/bits/soundcard.h: OK
+targets_v2/tcc/sysroot/include/bits/stat.h: OK
+targets_v2/tcc/sysroot/include/bits/statfs.h: OK
+targets_v2/tcc/sysroot/include/bits/stdint.h: OK
+targets_v2/tcc/sysroot/include/bits/syscall.h: OK
+targets_v2/tcc/sysroot/include/bits/termios.h: OK
+targets_v2/tcc/sysroot/include/bits/user.h: OK
+targets_v2/tcc/sysroot/include/bits/vt.h: OK
+targets_v2/tcc/sysroot/include/byteswap.h: OK
+targets_v2/tcc/sysroot/include/complex.h: OK
+targets_v2/tcc/sysroot/include/cpio.h: OK
+targets_v2/tcc/sysroot/include/crypt.h: OK
+targets_v2/tcc/sysroot/include/ctype.h: OK
+targets_v2/tcc/sysroot/include/dirent.h: OK
+targets_v2/tcc/sysroot/include/dlfcn.h: OK
+targets_v2/tcc/sysroot/include/elf.h: OK
+targets_v2/tcc/sysroot/include/endian.h: OK
+targets_v2/tcc/sysroot/include/err.h: OK
+targets_v2/tcc/sysroot/include/errno.h: OK
+targets_v2/tcc/sysroot/include/fcntl.h: OK
+targets_v2/tcc/sysroot/include/features.h: OK
+targets_v2/tcc/sysroot/include/fenv.h: OK
+targets_v2/tcc/sysroot/include/float.h: OK
+targets_v2/tcc/sysroot/include/fmtmsg.h: OK
+targets_v2/tcc/sysroot/include/fnmatch.h: OK
+targets_v2/tcc/sysroot/include/ftw.h: OK
+targets_v2/tcc/sysroot/include/getopt.h: OK
+targets_v2/tcc/sysroot/include/glob.h: OK
+targets_v2/tcc/sysroot/include/grp.h: OK
+targets_v2/tcc/sysroot/include/iconv.h: OK
+targets_v2/tcc/sysroot/include/ifaddrs.h: OK
+targets_v2/tcc/sysroot/include/inttypes.h: OK
+targets_v2/tcc/sysroot/include/iso646.h: OK
+targets_v2/tcc/sysroot/include/langinfo.h: OK
+targets_v2/tcc/sysroot/include/lastlog.h: OK
+targets_v2/tcc/sysroot/include/libgen.h: OK
+targets_v2/tcc/sysroot/include/limits.h: OK
+targets_v2/tcc/sysroot/include/link.h: OK
+targets_v2/tcc/sysroot/include/locale.h: OK
+targets_v2/tcc/sysroot/include/malloc.h: OK
+targets_v2/tcc/sysroot/include/math.h: OK
+targets_v2/tcc/sysroot/include/memory.h: OK
+targets_v2/tcc/sysroot/include/mntent.h: OK
+targets_v2/tcc/sysroot/include/monetary.h: OK
+targets_v2/tcc/sysroot/include/mqueue.h: OK
+targets_v2/tcc/sysroot/include/net/ethernet.h: OK
+targets_v2/tcc/sysroot/include/net/if.h: OK
+targets_v2/tcc/sysroot/include/net/if_arp.h: OK
+targets_v2/tcc/sysroot/include/net/route.h: OK
+targets_v2/tcc/sysroot/include/netdb.h: OK
+targets_v2/tcc/sysroot/include/netinet/ether.h: OK
+targets_v2/tcc/sysroot/include/netinet/icmp6.h: OK
+targets_v2/tcc/sysroot/include/netinet/if_ether.h: OK
+targets_v2/tcc/sysroot/include/netinet/igmp.h: OK
+targets_v2/tcc/sysroot/include/netinet/in.h: OK
+targets_v2/tcc/sysroot/include/netinet/in_systm.h: OK
+targets_v2/tcc/sysroot/include/netinet/ip.h: OK
+targets_v2/tcc/sysroot/include/netinet/ip6.h: OK
+targets_v2/tcc/sysroot/include/netinet/ip_icmp.h: OK
+targets_v2/tcc/sysroot/include/netinet/tcp.h: OK
+targets_v2/tcc/sysroot/include/netinet/udp.h: OK
+targets_v2/tcc/sysroot/include/netpacket/packet.h: OK
+targets_v2/tcc/sysroot/include/nl_types.h: OK
+targets_v2/tcc/sysroot/include/paths.h: OK
+targets_v2/tcc/sysroot/include/poll.h: OK
+targets_v2/tcc/sysroot/include/pthread.h: OK
+targets_v2/tcc/sysroot/include/pty.h: OK
+targets_v2/tcc/sysroot/include/pwd.h: OK
+targets_v2/tcc/sysroot/include/regex.h: OK
+targets_v2/tcc/sysroot/include/resolv.h: OK
+targets_v2/tcc/sysroot/include/sched.h: OK
+targets_v2/tcc/sysroot/include/scsi/scsi.h: OK
+targets_v2/tcc/sysroot/include/scsi/scsi_ioctl.h: OK
+targets_v2/tcc/sysroot/include/scsi/sg.h: OK
+targets_v2/tcc/sysroot/include/search.h: OK
+targets_v2/tcc/sysroot/include/semaphore.h: OK
+targets_v2/tcc/sysroot/include/setjmp.h: OK
+targets_v2/tcc/sysroot/include/shadow.h: OK
+targets_v2/tcc/sysroot/include/signal.h: OK
+targets_v2/tcc/sysroot/include/spawn.h: OK
+targets_v2/tcc/sysroot/include/stdalign.h: OK
+targets_v2/tcc/sysroot/include/stdarg.h: OK
+targets_v2/tcc/sysroot/include/stdbool.h: OK
+targets_v2/tcc/sysroot/include/stdc-predef.h: OK
+targets_v2/tcc/sysroot/include/stddef.h: OK
+targets_v2/tcc/sysroot/include/stdint.h: OK
+targets_v2/tcc/sysroot/include/stdio.h: OK
+targets_v2/tcc/sysroot/include/stdio_ext.h: OK
+targets_v2/tcc/sysroot/include/stdlib.h: OK
+targets_v2/tcc/sysroot/include/stdnoreturn.h: OK
+targets_v2/tcc/sysroot/include/string.h: OK
+targets_v2/tcc/sysroot/include/strings.h: OK
+targets_v2/tcc/sysroot/include/stropts.h: OK
+targets_v2/tcc/sysroot/include/sys/acct.h: OK
+targets_v2/tcc/sysroot/include/sys/auxv.h: OK
+targets_v2/tcc/sysroot/include/sys/cachectl.h: OK
+targets_v2/tcc/sysroot/include/sys/dir.h: OK
+targets_v2/tcc/sysroot/include/sys/epoll.h: OK
+targets_v2/tcc/sysroot/include/sys/errno.h: OK
+targets_v2/tcc/sysroot/include/sys/eventfd.h: OK
+targets_v2/tcc/sysroot/include/sys/fanotify.h: OK
+targets_v2/tcc/sysroot/include/sys/fcntl.h: OK
+targets_v2/tcc/sysroot/include/sys/file.h: OK
+targets_v2/tcc/sysroot/include/sys/fsuid.h: OK
+targets_v2/tcc/sysroot/include/sys/inotify.h: OK
+targets_v2/tcc/sysroot/include/sys/io.h: OK
+targets_v2/tcc/sysroot/include/sys/ioctl.h: OK
+targets_v2/tcc/sysroot/include/sys/ipc.h: OK
+targets_v2/tcc/sysroot/include/sys/kd.h: OK
+targets_v2/tcc/sysroot/include/sys/klog.h: OK
+targets_v2/tcc/sysroot/include/sys/membarrier.h: OK
+targets_v2/tcc/sysroot/include/sys/mman.h: OK
+targets_v2/tcc/sysroot/include/sys/mount.h: OK
+targets_v2/tcc/sysroot/include/sys/msg.h: OK
+targets_v2/tcc/sysroot/include/sys/mtio.h: OK
+targets_v2/tcc/sysroot/include/sys/param.h: OK
+targets_v2/tcc/sysroot/include/sys/personality.h: OK
+targets_v2/tcc/sysroot/include/sys/poll.h: OK
+targets_v2/tcc/sysroot/include/sys/prctl.h: OK
+targets_v2/tcc/sysroot/include/sys/procfs.h: OK
+targets_v2/tcc/sysroot/include/sys/ptrace.h: OK
+targets_v2/tcc/sysroot/include/sys/quota.h: OK
+targets_v2/tcc/sysroot/include/sys/random.h: OK
+targets_v2/tcc/sysroot/include/sys/reboot.h: OK
+targets_v2/tcc/sysroot/include/sys/reg.h: OK
+targets_v2/tcc/sysroot/include/sys/resource.h: OK
+targets_v2/tcc/sysroot/include/sys/select.h: OK
+targets_v2/tcc/sysroot/include/sys/sem.h: OK
+targets_v2/tcc/sysroot/include/sys/sendfile.h: OK
+targets_v2/tcc/sysroot/include/sys/shm.h: OK
+targets_v2/tcc/sysroot/include/sys/signal.h: OK
+targets_v2/tcc/sysroot/include/sys/signalfd.h: OK
+targets_v2/tcc/sysroot/include/sys/socket.h: OK
+targets_v2/tcc/sysroot/include/sys/soundcard.h: OK
+targets_v2/tcc/sysroot/include/sys/stat.h: OK
+targets_v2/tcc/sysroot/include/sys/statfs.h: OK
+targets_v2/tcc/sysroot/include/sys/statvfs.h: OK
+targets_v2/tcc/sysroot/include/sys/stropts.h: OK
+targets_v2/tcc/sysroot/include/sys/swap.h: OK
+targets_v2/tcc/sysroot/include/sys/syscall.h: OK
+targets_v2/tcc/sysroot/include/sys/sysinfo.h: OK
+targets_v2/tcc/sysroot/include/sys/syslog.h: OK
+targets_v2/tcc/sysroot/include/sys/sysmacros.h: OK
+targets_v2/tcc/sysroot/include/sys/termios.h: OK
+targets_v2/tcc/sysroot/include/sys/time.h: OK
+targets_v2/tcc/sysroot/include/sys/timeb.h: OK
+targets_v2/tcc/sysroot/include/sys/timerfd.h: OK
+targets_v2/tcc/sysroot/include/sys/times.h: OK
+targets_v2/tcc/sysroot/include/sys/timex.h: OK
+targets_v2/tcc/sysroot/include/sys/ttydefaults.h: OK
+targets_v2/tcc/sysroot/include/sys/types.h: OK
+targets_v2/tcc/sysroot/include/sys/ucontext.h: OK
+targets_v2/tcc/sysroot/include/sys/uio.h: OK
+targets_v2/tcc/sysroot/include/sys/un.h: OK
+targets_v2/tcc/sysroot/include/sys/user.h: OK
+targets_v2/tcc/sysroot/include/sys/utsname.h: OK
+targets_v2/tcc/sysroot/include/sys/vfs.h: OK
+targets_v2/tcc/sysroot/include/sys/vt.h: OK
+targets_v2/tcc/sysroot/include/sys/wait.h: OK
+targets_v2/tcc/sysroot/include/sys/xattr.h: OK
+targets_v2/tcc/sysroot/include/syscall.h: OK
+targets_v2/tcc/sysroot/include/sysexits.h: OK
+targets_v2/tcc/sysroot/include/syslog.h: OK
+targets_v2/tcc/sysroot/include/tar.h: OK
+targets_v2/tcc/sysroot/include/termios.h: OK
+targets_v2/tcc/sysroot/include/tgmath.h: OK
+targets_v2/tcc/sysroot/include/threads.h: OK
+targets_v2/tcc/sysroot/include/time.h: OK
+targets_v2/tcc/sysroot/include/uchar.h: OK
+targets_v2/tcc/sysroot/include/ucontext.h: OK
+targets_v2/tcc/sysroot/include/ulimit.h: OK
+targets_v2/tcc/sysroot/include/unistd.h: OK
+targets_v2/tcc/sysroot/include/utime.h: OK
+targets_v2/tcc/sysroot/include/utmp.h: OK
+targets_v2/tcc/sysroot/include/utmpx.h: OK
+targets_v2/tcc/sysroot/include/values.h: OK
+targets_v2/tcc/sysroot/include/wait.h: OK
+targets_v2/tcc/sysroot/include/wchar.h: OK
+targets_v2/tcc/sysroot/include/wctype.h: OK
+targets_v2/tcc/sysroot/include/wordexp.h: OK
+targets_v2/tcc/sysroot/lib/crt1.o: OK
+targets_v2/tcc/sysroot/lib/crti.o: OK
+targets_v2/tcc/sysroot/lib/crtn.o: OK
+targets_v2/tcc/sysroot/lib/libc.a: OK
+targets_v2/tcc/sysroot/lib/tcc/include/float.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/stdalign.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/stdarg.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/stdatomic.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/stdbool.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/stddef.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/stdnoreturn.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/tccdefs.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/tgmath.h: OK
+targets_v2/tcc/sysroot/lib/tcc/include/varargs.h: OK
+targets_v2/tcc/sysroot/lib/tcc/libtcc1.a: OK
+targets_v2/tlbtest: OK
+targets_v2/tlbtest.c: OK
+verify_os_v2.py: OK
+
+==================== v1, 2026-12-25 06:38:08 UTC ====================
+$ python3 verify_os.py
+verify_os.py  2026-12-25 06:38:08 +0000
+seed 69b97c8e995fcc4b
+logs /home/user/temp-works/apps/ondol/verify-out/20261225-063808-37d2
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    busybox is a static x86-64 ELF without PT_INTERP
+  ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    faulttest is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 256 MiB in 0.2 s
+  ok    original bytes of every file are in the image
+image PASS  (5 checks ok, 0 failed, 0.6 s)
+
+G1
+  ok    boot 1: QEMU pid 23459, user-space shell after 0.4 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  ok    faulttest null-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest null-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest text-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  ok    the next commands run normally
+  ok    faulttest div0 kills only the process: $? is 136, expected 136
+  ok    the next commands run normally
+  ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    system calls refuse kernel pointers: efault ok
+  ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd00000008f00
+  ok    user write of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  ok    user read of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  ok    user code runs in ring 3, long mode, paging on: 103 of 105 samples
+  ok    each process has its own page table: 6 different CR3
+  ok    the kernel is still up after all faults
+G1 PASS  (40 checks ok, 0 failed, 7.8 s)
+
+G2
+  ok    shell script output: 71 lines identical
+  ok    files left by the script: 7 lines identical
+  ok    50 x fork+execve+wait: 1 lines identical
+  ok    300 x pipe+redirect+fork+execve+wait: 8.8 s for 950 processes
+  ok    no memory leak: available KiB: 254924 254920 254924 254916 254924 254920 254924 254928 (one page per process would be 3800 KiB)
+  ok    no PID leak: processes: 6 6 6 6 6 6 6 6
+  ok    no FD leak: open files: 22 19 22 22 22 22 22 22; next free fd: 3, 3
+G2 PASS  (7 checks ok, 0 failed, 13.0 s)
+
+G3
+  ok    sqlite3 exit status: 0
+  ok    792 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: WITH: 0 lines identical
+  ok    change made up after boot: DELETE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    integrity_check after G3: 1 lines identical
+  ok    every row of customers after G3: 179 lines identical
+  ok    every row of orders after G3: 550 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  ok    fsync reaches the disk: 536 virtio-blk flushes during at least 37 commits
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    committed rows are in the image file on the host: 729 of 729 strings found
+G3 PASS  (14 checks ok, 0 failed, 1.6 s)
+
+G4
+  ok    boot 2: QEMU pid 23473, user-space shell after 0.4 s
+  ok    binaries unchanged after the cold boot: 2 lines identical
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    every row of customers after the cold boot: 179 lines identical
+  ok    every row of orders after the cold boot: 550 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  ok    files of G2 after the cold boot: 7 lines identical
+G4 PASS  (7 checks ok, 0 failed, 0.9 s)
+
+G5
+  ok    ledger tables: 0 lines identical
+  ok    SIGKILL 1: QEMU pid 23473 killed 0.0 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  ok    boot 3: QEMU pid 23481, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 5 lines identical
+  ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 1: 1 lines identical
+  ok    every row of customers after SIGKILL 1: 179 lines identical
+  ok    every row of orders after SIGKILL 1: 550 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  ok    SIGKILL 2: QEMU pid 23481 killed 3.1 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 55 of 55 strings found
+  ok    boot 4: QEMU pid 23489, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 55 lines identical
+  ok    no acknowledged commit is lost: batches 0..10 acknowledged, 0..10 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 2: 1 lines identical
+  ok    every row of customers after SIGKILL 2: 179 lines identical
+  ok    every row of orders after SIGKILL 2: 550 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  ok    SIGKILL 3: QEMU pid 23489 killed 38.7 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 210 of 210 strings found
+  ok    boot 5: QEMU pid 23505, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 210 lines identical
+  ok    no acknowledged commit is lost: batches 0..41 acknowledged, 0..41 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 3: 1 lines identical
+  ok    every row of customers after SIGKILL 3: 179 lines identical
+  ok    every row of orders after SIGKILL 3: 550 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  ok    SIGKILL mid-transaction: QEMU pid 23505 killed 35.5 ms after the marker
+  ok    boot 6: QEMU pid 23516, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 210 lines identical
+  ok    no acknowledged commit is lost: batches 0..41 acknowledged, 0..41 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    the unfinished transaction left nothing: 42 batches
+  ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  ok    every row of customers after SIGKILL mid-transaction: 179 lines identical
+  ok    every row of orders after SIGKILL mid-transaction: 550 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  ok    files of G2 after all crashes: 7 lines identical
+  ok    the file system still takes new files
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G5 PASS  (44 checks ok, 0 failed, 6.1 s)
+
+G1 PASS  G2 PASS  G3 PASS  G4 PASS  G5 PASS  in 30 s
+PASS
+
+==================== v2, run 1 of 3, 2026-12-25 06:38:38 UTC ====================
+$ python3 verify_os_v2.py
+verify_os_v2.py  2026-12-25 06:38:38 +0000
+seed 23d84b2c782bf04d
+logs /home/user/temp-works/apps/ondol/verify-out/v2-20261225-063838-968f
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); -smp 4 -accel tcg,thread=multi
+locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+locked 815005c0db2cfc53edbe2453edb398102dcc10dd2f63c69bd675cec5bd75eceb  nbd_adversary.py
+locked 3382ecf4fec259690aac0e3990b5708cdf315738581f7f94335b410e1d0b26b0  targets_v2/shmtest
+locked 720509011cd8dd369c34001bedce4b6f0ef99f9eebd74e72d1cc80cecc1633bf  targets_v2/shmtest.c
+locked 3a2b87a6fc73c8c024aa2462ad5bcb47a052a918a8f079cdb1d6ff50392c2dca  targets_v2/tlbtest
+locked 3c4e5beeda3d6ab02d5e2ce2d610c598b677bb0e9721e3ebf42d079c6123ccfd  targets_v2/tlbtest.c
+locked dacb5bd022712191b32d18a2ab92dc0b64d562990db56e6475c333aac585595f  verify_os_v2.py
+locked 322 more files of tcc and its sysroot
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    targets/busybox is a static x86-64 ELF without PT_INTERP
+  ok    targets/sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    targets/faulttest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/tlbtest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/shmtest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/tcc/stage1_tcc is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 512 MiB, 350 files, 0.2 s
+  ok    original bytes of every file are in the image
+image PASS  (8 checks ok, 0 failed, 0.7 s)
+
+V1
+  | verify_os.py  2026-12-25 06:38:39 +0000
+  | seed 8f3a53d66155d18a
+  | logs /home/user/temp-works/apps/ondol/verify-out/v2-20261225-063838-968f/v1
+  | QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+  | locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+  | locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+  | locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+  | locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+  | locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+  | image: /home/user/temp-works/apps/ondol/mkimage
+  |   ok    busybox is a static x86-64 ELF without PT_INTERP
+  |   ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  |   ok    faulttest is a static x86-64 ELF without PT_INTERP
+  |   ok    fresh image: 256 MiB in 0.1 s
+  |   ok    original bytes of every file are in the image
+  | image PASS  (5 checks ok, 0 failed, 0.4 s)
+  | 
+  | G1
+  |   ok    boot 1: QEMU pid 23604, user-space shell after 0.4 s
+  |   ok    busybox --install -s /bin: 0 lines identical
+  |   ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  |   ok    faulttest null-read kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest null-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest text-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  |   ok    the next commands run normally
+  |   ok    faulttest div0 kills only the process: $? is 136, expected 136
+  |   ok    the next commands run normally
+  |   ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    system calls refuse kernel pointers: efault ok
+  |   ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd00000008f00
+  |   ok    user write of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  |   ok    user read of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  |   ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  |   ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  |   ok    user code runs in ring 3, long mode, paging on: 103 of 103 samples
+  |   ok    each process has its own page table: 8 different CR3
+  |   ok    the kernel is still up after all faults
+  | G1 PASS  (40 checks ok, 0 failed, 7.7 s)
+  | 
+  | G2
+  |   ok    shell script output: 71 lines identical
+  |   ok    files left by the script: 7 lines identical
+  |   ok    50 x fork+execve+wait: 1 lines identical
+  |   ok    300 x pipe+redirect+fork+execve+wait: 9.3 s for 950 processes
+  |   ok    no memory leak: available KiB: 254916 254920 254916 254916 254916 254912 254916 254912 (one page per process would be 3800 KiB)
+  |   ok    no PID leak: processes: 6 5 6 5 6 6 6 6
+  |   ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+  | G2 PASS  (7 checks ok, 0 failed, 13.3 s)
+  | 
+  | G3
+  |   ok    sqlite3 exit status: 0
+  |   ok    847 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    change made up after boot: WITH: 0 lines identical
+  |   ok    change made up after boot: DELETE: 0 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    integrity_check after G3: 1 lines identical
+  |   ok    every row of customers after G3: 154 lines identical
+  |   ok    every row of orders after G3: 628 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  |   ok    fsync reaches the disk: 544 virtio-blk flushes during at least 37 commits
+  |   ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  |   ok    committed rows are in the image file on the host: 782 of 782 strings found
+  | G3 PASS  (14 checks ok, 0 failed, 1.7 s)
+  | 
+  | G4
+  |   ok    boot 2: QEMU pid 23615, user-space shell after 0.4 s
+  |   ok    binaries unchanged after the cold boot: 2 lines identical
+  |   ok    integrity_check after the cold boot: 1 lines identical
+  |   ok    every row of customers after the cold boot: 154 lines identical
+  |   ok    every row of orders after the cold boot: 628 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  |   ok    files of G2 after the cold boot: 7 lines identical
+  | G4 PASS  (7 checks ok, 0 failed, 1.0 s)
+  | 
+  | G5
+  |   ok    ledger tables: 0 lines identical
+  |   ok    SIGKILL 1: QEMU pid 23615 killed 0.0 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  |   ok    boot 3: QEMU pid 23623, user-space shell after 0.5 s
+  |   ok    ledger holds whole batches only: 5 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 1: 1 lines identical
+  |   ok    every row of customers after SIGKILL 1: 154 lines identical
+  |   ok    every row of orders after SIGKILL 1: 628 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  |   ok    SIGKILL 2: QEMU pid 23623 killed 31.1 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 150 of 150 strings found
+  |   ok    boot 4: QEMU pid 23639, user-space shell after 0.5 s
+  |   ok    ledger holds whole batches only: 150 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..29 acknowledged, 0..29 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 2: 1 lines identical
+  |   ok    every row of customers after SIGKILL 2: 154 lines identical
+  |   ok    every row of orders after SIGKILL 2: 628 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  |   ok    SIGKILL 3: QEMU pid 23639 killed 30.9 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 280 of 280 strings found
+  |   ok    boot 5: QEMU pid 23647, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 280 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..55 acknowledged, 0..55 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 3: 1 lines identical
+  |   ok    every row of customers after SIGKILL 3: 154 lines identical
+  |   ok    every row of orders after SIGKILL 3: 628 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  |   ok    SIGKILL mid-transaction: QEMU pid 23647 killed 37.6 ms after the marker
+  |   ok    boot 6: QEMU pid 23655, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 280 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..55 acknowledged, 0..55 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    the unfinished transaction left nothing: 56 batches
+  |   ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  |   ok    every row of customers after SIGKILL mid-transaction: 154 lines identical
+  |   ok    every row of orders after SIGKILL mid-transaction: 628 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  |   ok    files of G2 after all crashes: 7 lines identical
+  |   ok    the file system still takes new files
+  |   ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  | G5 PASS  (44 checks ok, 0 failed, 6.0 s)
+  | 
+  | G1 PASS  G2 PASS  G3 PASS  G4 PASS  G5 PASS  in 30 s
+  | PASS
+  ok    python3 verify_os.py: exit status 0, last line 'PASS'
+V1 PASS  (1 checks ok, 0 failed, 30.3 s)
+
+V1SMP
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    busybox is a static x86-64 ELF without PT_INTERP
+  ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    faulttest is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 256 MiB in 0.3 s
+  ok    original bytes of every file are in the image
+image PASS  (5 checks ok, 0 failed, 0.7 s)
+
+G1
+  ok    boot 1: QEMU pid 23703, user-space shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  ok    faulttest null-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest null-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest text-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  ok    the next commands run normally
+  ok    faulttest div0 kills only the process: $? is 136, expected 136
+  ok    the next commands run normally
+  ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    system calls refuse kernel pointers: efault ok
+  ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd0000001afa0
+  ok    user write of live kernel memory at 0xffffd0000001afa0 is refused: $? is 139
+  ok    user read of live kernel memory at 0xffffd0000001afa0 is refused: $? is 139
+  ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  ok    user code runs in ring 3, long mode, paging on: 51 of 101 samples
+  ok    each process has its own page table: 5 different CR3
+  ok    the kernel is still up after all faults
+G1 PASS  (40 checks ok, 0 failed, 7.8 s)
+
+G2
+  ok    shell script output: 71 lines identical
+  ok    files left by the script: 7 lines identical
+  ok    50 x fork+execve+wait: 1 lines identical
+  ok    300 x pipe+redirect+fork+execve+wait: 8.5 s for 950 processes
+  ok    no memory leak: available KiB: 254464 254460 254464 254472 254464 254468 254468 254468 (one page per process would be 3800 KiB)
+  ok    no PID leak: processes: 6 6 6 6 6 6 6 6
+  ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+G2 PASS  (7 checks ok, 0 failed, 12.6 s)
+
+G3
+  ok    sqlite3 exit status: 0
+  ok    785 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: WITH: 0 lines identical
+  ok    change made up after boot: DELETE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    integrity_check after G3: 1 lines identical
+  ok    every row of customers after G3: 171 lines identical
+  ok    every row of orders after G3: 576 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  ok    fsync reaches the disk: 536 virtio-blk flushes during at least 37 commits
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    committed rows are in the image file on the host: 747 of 747 strings found
+G3 PASS  (14 checks ok, 0 failed, 1.9 s)
+
+G4
+  ok    boot 2: QEMU pid 23721, user-space shell after 0.5 s
+  ok    binaries unchanged after the cold boot: 2 lines identical
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    every row of customers after the cold boot: 171 lines identical
+  ok    every row of orders after the cold boot: 576 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  ok    files of G2 after the cold boot: 7 lines identical
+G4 PASS  (7 checks ok, 0 failed, 1.1 s)
+
+G5
+  ok    ledger tables: 0 lines identical
+  ok    SIGKILL 1: QEMU pid 23721 killed 0.0 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  ok    boot 3: QEMU pid 23732, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 5 lines identical
+  ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 1: 1 lines identical
+  ok    every row of customers after SIGKILL 1: 171 lines identical
+  ok    every row of orders after SIGKILL 1: 576 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  ok    SIGKILL 2: QEMU pid 23732 killed 2.3 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 40 of 40 strings found
+  ok    boot 4: QEMU pid 23749, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 40 lines identical
+  ok    no acknowledged commit is lost: batches 0..7 acknowledged, 0..7 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 2: 1 lines identical
+  ok    every row of customers after SIGKILL 2: 171 lines identical
+  ok    every row of orders after SIGKILL 2: 576 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  ok    SIGKILL 3: QEMU pid 23749 killed 11.5 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 75 of 75 strings found
+  ok    boot 5: QEMU pid 23768, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 80 lines identical
+  ok    no acknowledged commit is lost: batches 0..14 acknowledged, 0..15 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 3: 1 lines identical
+  ok    every row of customers after SIGKILL 3: 171 lines identical
+  ok    every row of orders after SIGKILL 3: 576 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  ok    SIGKILL mid-transaction: QEMU pid 23768 killed 12.0 ms after the marker
+  ok    boot 6: QEMU pid 23779, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 80 lines identical
+  ok    no acknowledged commit is lost: batches 0..15 acknowledged, 0..15 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    the unfinished transaction left nothing: 16 batches
+  ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  ok    every row of customers after SIGKILL mid-transaction: 171 lines identical
+  ok    every row of orders after SIGKILL mid-transaction: 576 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  ok    files of G2 after all crashes: 7 lines identical
+  ok    the file system still takes new files
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G5 PASS  (44 checks ok, 0 failed, 6.0 s)
+  ok    G1 on four CPUs
+  ok    G2 on four CPUs
+  ok    G3 on four CPUs
+  ok    G4 on four CPUs
+  ok    G5 on four CPUs
+V1SMP PASS  (5 checks ok, 0 failed, 30.1 s)
+
+G6
+  ok    boot 1: QEMU pid 23799, tcg,thread=multi, 4 CPUs on host threads 23803 23804 23805 23806, shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    four calculations, registers intact: 8 lines identical
+  ok    all four CPUs run user code in ring 3, long mode, paging on during four calculations: samples per CPU: 139 141 140 141 of 145
+  ok    4 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 145 samples
+  ok    tlbtest: exit status 0; PASS
+  ok    A: after mprotect(PROT_NONE) no CPU reads through an old TLB entry: rounds=96 segv=6192 late=0
+  ok    B: 200 rounds of mmap(MAP_FIXED), no read of an old page: rounds=200 reads=6486016 stale=0
+  ok    C: four threads on four CPUs at the same time, exact counters: cpus=4 speedup=3.34 atomic=800000/800000 mutex=40000/40000
+  ok    all four CPUs run user code in ring 3, long mode, paging on during tlbtest: samples per CPU: 56 65 29 53 of 127
+  ok    3 CPUs in ring 3 at one moment, in one address space: at most 4 in 127 samples
+  ok    system calls of four processes run in parallel, 1 bytes at a time: 2.52 times one CPU (at least 1.5); 329822 calls by one/each of four: 1.11/1.45 s, 0.85/1.35 s
+  ok    system calls of four processes run in parallel, 4096 bytes at a time: 2.91 times one CPU (at least 1.5); 247686 calls by one/each of four: 1.04/1.45 s, 0.80/1.10 s
+  ok    storm of fork+execve+pipe+exit from four workers at once: 2480 processes in 7.5 s
+  ok    all four CPUs run user code in ring 3, long mode, paging on during the storm: samples per CPU: 221 223 227 212 of 296
+  ok    2 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 296 samples
+  ok    no memory leak: available KiB: 515896 515892 515884 515896 (one page per process would be 7440 KiB)
+  ok    no PID leak: processes: 6 6 6 6; user programs: 2 2 2 2; zombies: 0 0 0 0
+  ok    no FD leak: open files: 22 22 22 22; next free fd: 3 3 3 3
+  ok    no panic, no deadlock, no lock timeout
+G6 PASS  (21 checks ok, 0 failed, 26.3 s)
+
+G7
+  ok    shmtest: exit status 0; PASS
+  ok    10,000 round trips through MAP_SHARED without a system call: rounds=10000
+  ok    read() and the mapping always agree: bytes=3166798
+  ok    byte-range locks exclude, and go when their owner is killed: steps=39 kills=12 contended=600/600
+  ok    PRAGMA journal_mode=WAL: 1 lines identical
+  ok    accounts and their total: 1 lines identical
+  ok    -wal and -shm exist beside the open database: 32768 and 4152 bytes
+  ok    4 writers, 2 readers and a checkpointer at the same time: 5 lines identical
+  ok    the log is one unbroken chain of transfers: 240 entries
+  ok    every transfer happened exactly once: 240 of 240
+  ok    each writer's transfers are in its order
+  ok    every acknowledged commit is in the database: 240 acknowledged
+  ok    every snapshot is the state after a whole number of transfers, total unchanged: 1056 snapshots of 167 different states
+  ok    no SQLITE_CORRUPT or other error: 0 busy timeouts, retried
+  ok    final checkpoint: 1 lines identical
+  ok    integrity_check after the concurrent run: 1 lines identical
+  ok    still in WAL mode, total unchanged after the concurrent run: 2 lines identical
+  ok    every balance after the concurrent run: 64 lines identical
+  ok    log of all transfers after the concurrent run: 241 lines identical
+  ok    the writers took turns: 46 changes of writer in 240 commits, 3.6 s
+  ok    the readers looked while the writers wrote: 165 states in between
+  ok    checkpoints ran at the same time: 168 PASSIVE, 64 of them moved pages; 24 TRUNCATE
+  ok    2 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 68 samples
+  ok    a last commit stays in the log at power-off: 4152 bytes
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    boot 2: QEMU pid 23816, tcg,thread=multi, 4 CPUs on host threads 23820 23821 23822 23823, shell after 0.5 s
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    still in WAL mode, total unchanged after the cold boot: 2 lines identical
+  ok    every balance after the cold boot: 64 lines identical
+  ok    log of all transfers after the cold boot: 241 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G7 PASS  (31 checks ok, 0 failed, 6.4 s)
+
+G8
+  ok    boot 3: QEMU pid 23828, tcg,thread=multi, 4 CPUs on host threads 23833 23834 23835 23836, shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    database wal.db: 1 lines identical
+  ok    database del.db: 0 lines identical
+  --    power cut 1: TORN_SECTOR, checkpoint of wal.db
+  ok    TORN_SECTOR: QEMU pid 23828 killed, the guest had flushed: 1232 flushes for 1+121 commits; unflushed: 12 writes, 68 blocks
+  ok    unflushed blocks were destroyed: 7 lost, 0 kept, 5 torn; 72 sectors differ, 11 blocks overtaken
+  ok    boot 4: QEMU pid 23840, tcg,thread=multi, 4 CPUs on host threads 23845 23846 23847 23848, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 1: 2 lines identical
+  ok    directory tree after power cut 1: 1 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 0 acknowledged, 0 found; generation: 1, 1
+  ok    wal.db: whole batches only: 0 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 0 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 121 acknowledged, 121 found; generation: 0, 0
+  ok    del.db: whole batches only: 605 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 0 lines identical
+  ok    new files: 3797522 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 4 lines identical
+  --    power cut 2: TORN_SECTOR, small transactions on both databases, right after a commit of del.db
+  ok    TORN_SECTOR: QEMU pid 23840 killed, the guest had flushed: 424 flushes for 80+23 commits; unflushed: 0 writes, 0 blocks
+  --    right after a commit: 0 lost, 0 kept, 0 torn; 0 sectors differ, 0 blocks overtaken
+  ok    boot 5: QEMU pid 23854, tcg,thread=multi, 4 CPUs on host threads 23860 23861 23862 23863, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 2: 2 lines identical
+  ok    directory tree after power cut 2: 1 lines identical
+  ok    files written after the previous power cuts: 2 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 80 acknowledged, 80 found; generation: 1, 1
+  ok    wal.db: whole batches only: 400 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 1 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 144 acknowledged, 144 found; generation: 0, 0
+  ok    del.db: whole batches only: 720 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 1 lines identical
+  ok    new files: 2895542 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 6 lines identical
+  --    power cut 3: REVERSE_SUBSET, small transactions on wal.db alone, at a flush
+  ok    REVERSE_SUBSET: QEMU pid 23854 killed, the guest had flushed: 60 flushes for 22+0 commits; unflushed: 1 writes, 6 blocks
+  ok    unflushed blocks were destroyed: 5 lost, 1 kept, 0 torn; 26 sectors differ, 5 blocks overtaken
+  ok    boot 6: QEMU pid 23867, tcg,thread=multi, 4 CPUs on host threads 23873 23874 23875 23876, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 3: 2 lines identical
+  ok    directory tree after power cut 3: 1 lines identical
+  ok    files written after the previous power cuts: 4 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 102 acknowledged, 102 found; generation: 1, 1
+  ok    wal.db: whole batches only: 510 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 2 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 144 acknowledged, 144 found; generation: 0, 0
+  ok    del.db: whole batches only: 720 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 2 lines identical
+  ok    new files: 3397094 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 7 lines identical
+  --    power cut 4: DROP_ALL, checkpoint of wal.db
+  ok    DROP_ALL: QEMU pid 23867 killed, the guest had flushed: 3020 flushes for 2+297 commits; unflushed: 10 writes, 64 blocks
+  ok    unflushed blocks were destroyed: 64 lost, 0 kept, 0 torn; 88 sectors differ, 0 blocks overtaken
+  ok    boot 7: QEMU pid 23879, tcg,thread=multi, 4 CPUs on host threads 23884 23885 23886 23887, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 4: 2 lines identical
+  ok    directory tree after power cut 4: 1 lines identical
+  ok    files written after the previous power cuts: 5 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 102 acknowledged, 102 found; generation: 3, 3
+  ok    wal.db: whole batches only: 510 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 3 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 441 acknowledged, 441 found; generation: 0, 0
+  ok    del.db: whole batches only: 2205 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 3 lines identical
+  ok    new files: 2322787 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 8 lines identical
+  --    power cut 5: TORN_SECTOR, huge transaction on wal.db
+  ok    TORN_SECTOR: QEMU pid 23879 killed, the guest had flushed: 294 flushes for 0+28 commits; unflushed: 15 writes, 132 blocks
+  ok    unflushed blocks were destroyed: 6 lost, 0 kept, 9 torn; 755 sectors differ, 14 blocks overtaken
+  ok    boot 8: QEMU pid 23892, tcg,thread=multi, 4 CPUs on host threads 23898 23899 23900 23901, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 5: 2 lines identical
+  ok    directory tree after power cut 5: 1 lines identical
+  ok    files written after the previous power cuts: 6 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 102 acknowledged, 102 found; generation: 3, 3
+  ok    wal.db: whole batches only: 510 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 4 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 469 acknowledged, 469 found; generation: 0, 0
+  ok    del.db: whole batches only: 2345 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 4 lines identical
+  ok    new files: 3584640 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 9 lines identical
+  --    power cut 6: TORN_SECTOR, small transactions on wal.db alone, at a flush
+  ok    TORN_SECTOR: QEMU pid 23892 killed, the guest had flushed: 43 flushes for 16+0 commits; unflushed: 1 writes, 1 blocks
+  ok    unflushed blocks were destroyed: 0 lost, 0 kept, 1 torn; 4 sectors differ, 0 blocks overtaken
+  ok    boot 9: QEMU pid 23904, tcg,thread=multi, 4 CPUs on host threads 23909 23910 23911 23912, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 6: 2 lines identical
+  ok    directory tree after power cut 6: 1 lines identical
+  ok    files written after the previous power cuts: 7 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 118 acknowledged, 119 found; generation: 3, 3
+  ok    wal.db: whole batches only: 595 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 5 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 469 acknowledged, 469 found; generation: 0, 0
+  ok    del.db: whole batches only: 2345 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 5 lines identical
+  ok    new files: 2783595 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 10 lines identical
+  --    power cut 7: DROP_ALL, small transactions on wal.db alone, at a flush
+  ok    DROP_ALL: QEMU pid 23904 killed, the guest had flushed: 70 flushes for 25+0 commits; unflushed: 1 writes, 6 blocks
+  ok    unflushed blocks were destroyed: 6 lost, 0 kept, 0 torn; 31 sectors differ, 0 blocks overtaken
+  ok    boot 10: QEMU pid 23918, tcg,thread=multi, 4 CPUs on host threads 23924 23925 23926 23927, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 7: 2 lines identical
+  ok    directory tree after power cut 7: 1 lines identical
+  ok    files written after the previous power cuts: 8 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 144 acknowledged, 144 found; generation: 3, 3
+  ok    wal.db: whole batches only: 720 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 6 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 469 acknowledged, 469 found; generation: 0, 0
+  ok    del.db: whole batches only: 2345 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 6 lines identical
+  ok    new files: 3915157 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 11 lines identical
+  --    power cut 8: REVERSE_SUBSET, checkpoint of wal.db
+  ok    REVERSE_SUBSET: QEMU pid 23918 killed, the guest had flushed: 3004 flushes for 2+296 commits; unflushed: 16 writes, 81 blocks
+  ok    unflushed blocks were destroyed: 66 lost, 15 kept, 0 torn; 136 sectors differ, 66 blocks overtaken
+  ok    boot 11: QEMU pid 23931, tcg,thread=multi, 4 CPUs on host threads 23937 23938 23939 23940, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 8: 2 lines identical
+  ok    directory tree after power cut 8: 1 lines identical
+  ok    files written after the previous power cuts: 9 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 144 acknowledged, 144 found; generation: 5, 5
+  ok    wal.db: whole batches only: 720 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 7 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 765 acknowledged, 765 found; generation: 0, 0
+  ok    del.db: whole batches only: 3825 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 7 lines identical
+  ok    new files: 2773331 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 12 lines identical
+  --    power cut 9: DROP_ALL, huge transaction on del.db
+  ok    DROP_ALL: QEMU pid 23931 killed, the guest had flushed: 966 flushes for 355+1 commits; unflushed: 11 writes, 67 blocks
+  ok    unflushed blocks were destroyed: 67 lost, 0 kept, 0 torn; 451 sectors differ, 0 blocks overtaken
+  ok    boot 12: QEMU pid 23943, tcg,thread=multi, 4 CPUs on host threads 23948 23949 23950 23951, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 9: 2 lines identical
+  ok    directory tree after power cut 9: 1 lines identical
+  ok    files written after the previous power cuts: 10 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 499 acknowledged, 499 found; generation: 5, 5
+  ok    wal.db: whole batches only: 2495 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 8 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 765 acknowledged, 765 found; generation: 1, 1
+  ok    del.db: whole batches only: 3825 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 8 lines identical
+  ok    new files: 2587969 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 13 lines identical
+  --    power cut 10: REVERSE_SUBSET, huge transaction on del.db
+  ok    REVERSE_SUBSET: QEMU pid 23943 killed, the guest had flushed: 842 flushes for 307+1 commits; unflushed: 1 writes, 43 blocks
+  ok    unflushed blocks were destroyed: 29 lost, 14 kept, 0 torn; 210 sectors differ, 29 blocks overtaken
+  ok    boot 13: QEMU pid 23956, tcg,thread=multi, 4 CPUs on host threads 23962 23963 23964 23965, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 10: 2 lines identical
+  ok    directory tree after power cut 10: 1 lines identical
+  ok    files written after the previous power cuts: 11 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 806 acknowledged, 806 found; generation: 5, 5
+  ok    wal.db: whole batches only: 4030 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 9 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 765 acknowledged, 765 found; generation: 2, 2
+  ok    del.db: whole batches only: 3825 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 9 lines identical
+  ok    new files: 2747587 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 14 lines identical
+  --    power cut 11: DROP_ALL, small transactions on both databases, right after a commit of del.db
+  ok    DROP_ALL: QEMU pid 23956 killed, the guest had flushed: 178 flushes for 32+10 commits; unflushed: 1 writes, 3 blocks
+  --    right after a commit: 3 lost, 0 kept, 0 torn; 17 sectors differ, 0 blocks overtaken
+  ok    boot 14: QEMU pid 23969, tcg,thread=multi, 4 CPUs on host threads 23975 23976 23977 23978, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 11: 2 lines identical
+  ok    directory tree after power cut 11: 1 lines identical
+  ok    files written after the previous power cuts: 12 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 838 acknowledged, 838 found; generation: 5, 5
+  ok    wal.db: whole batches only: 4190 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 10 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 775 acknowledged, 775 found; generation: 2, 2
+  ok    del.db: whole batches only: 3875 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 10 lines identical
+  ok    new files: 4170391 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 15 lines identical
+  --    power cut 12: REVERSE_SUBSET, small transactions on both databases, right after a commit of wal.db
+  ok    REVERSE_SUBSET: QEMU pid 23969 killed, the guest had flushed: 114 flushes for 19+6 commits; unflushed: 1 writes, 3 blocks
+  --    right after a commit: 2 lost, 1 kept, 0 torn; 10 sectors differ, 2 blocks overtaken
+  ok    boot 15: QEMU pid 23982, tcg,thread=multi, 4 CPUs on host threads 23987 23988 23989 23990, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 12: 2 lines identical
+  ok    directory tree after power cut 12: 1 lines identical
+  ok    files written after the previous power cuts: 13 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 857 acknowledged, 857 found; generation: 5, 5
+  ok    wal.db: whole batches only: 4285 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 11 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 781 acknowledged, 781 found; generation: 2, 2
+  ok    del.db: whole batches only: 3905 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 11 lines identical
+  ok    new files: 2472134 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 16 lines identical
+  ok    every mode, right after commits and in the middle of transactions: 12 power cuts; huge transactions and checkpoints: 6 of 6 hit in the middle
+  ok    unflushed blocks were lost, reordered and torn: DROP_ALL: 587 sectors, REVERSE_SUBSET: 382 sectors, TORN_SECTOR: 831 sectors
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G8 PASS  (268 checks ok, 0 failed, 77.4 s)
+
+G9
+  ok    boot 16: QEMU pid 23994, tcg,thread=multi, 4 CPUs on host threads 23999 24000 24001 24002, shell after 0.6 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    all 350 files of the image are intact before the build: 2 lines identical
+  ok    stage 1 is the locked stage1_tcc: 1 lines identical
+  ok    /bin/tcc compiles the tcc sources to /tmp/tcc_stage2: stage 2, 1.6 s
+  ok    /tmp/tcc_stage2 compiles the tcc sources to /tmp/tcc_stage3: stage 3, 1.9 s
+  ok    stage 2 and stage 3 are the same, bit for bit: sha256 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2, 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2
+  ok    and the same as built on the host: 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2
+  ok    /tmp/tcc_stage2 is a static x86-64 ELF without PT_INTERP: 526019 bytes
+  ok    /tmp/tcc_stage3 is a static x86-64 ELF without PT_INTERP: 526019 bytes
+  ok    it was compiled here, not brought along: 0 of its 129 blocks were in the fresh image
+  ok    four /tmp/tcc_stage3 compile four files at once, then link: 0.4 s, 474787 bytes of C
+  ok    output and checksums of 12 runs at once: 168 lines identical
+  ok    both files are in the image on the host: 129 of 129 blocks found at least twice
+  ok    8 /tmp/tcc_stage3 compile tcc at once, all to the same bits: 8 lines identical
+  ok    all four CPUs run user code in ring 3, long mode, paging on during 2 parallel builds: samples per CPU: 332 325 334 323 of 383
+  ok    3 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 383 samples
+  ok    all 350 files of the image are intact after the builds: 2 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    boot 17: QEMU pid 24009, tcg,thread=multi, 4 CPUs on host threads 24014 24015 24016 24017, shell after 0.5 s
+  ok    stage 2 and 3 after a cold boot: 2 lines identical
+  ok    the program after a cold boot: 14 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G9 PASS  (24 checks ok, 0 failed, 15.5 s)
+
+V1 PASS  V1SMP PASS  G6 PASS  G7 PASS  G8 PASS  G9 PASS  in 187 s
+PASS
+
+==================== v2, run 2 of 3, 2026-12-25 06:41:46 UTC ====================
+$ python3 verify_os_v2.py
+verify_os_v2.py  2026-12-25 06:41:46 +0000
+seed 8ac0603563659c26
+logs /home/user/temp-works/apps/ondol/verify-out/v2-20261225-064146-9f30
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); -smp 4 -accel tcg,thread=multi
+locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+locked 815005c0db2cfc53edbe2453edb398102dcc10dd2f63c69bd675cec5bd75eceb  nbd_adversary.py
+locked 3382ecf4fec259690aac0e3990b5708cdf315738581f7f94335b410e1d0b26b0  targets_v2/shmtest
+locked 720509011cd8dd369c34001bedce4b6f0ef99f9eebd74e72d1cc80cecc1633bf  targets_v2/shmtest.c
+locked 3a2b87a6fc73c8c024aa2462ad5bcb47a052a918a8f079cdb1d6ff50392c2dca  targets_v2/tlbtest
+locked 3c4e5beeda3d6ab02d5e2ce2d610c598b677bb0e9721e3ebf42d079c6123ccfd  targets_v2/tlbtest.c
+locked dacb5bd022712191b32d18a2ab92dc0b64d562990db56e6475c333aac585595f  verify_os_v2.py
+locked 322 more files of tcc and its sysroot
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    targets/busybox is a static x86-64 ELF without PT_INTERP
+  ok    targets/sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    targets/faulttest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/tlbtest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/shmtest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/tcc/stage1_tcc is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 512 MiB, 350 files, 0.3 s
+  ok    original bytes of every file are in the image
+image PASS  (8 checks ok, 0 failed, 0.9 s)
+
+V1
+  | verify_os.py  2026-12-25 06:41:47 +0000
+  | seed 9d91c67661b226e3
+  | logs /home/user/temp-works/apps/ondol/verify-out/v2-20261225-064146-9f30/v1
+  | QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+  | locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+  | locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+  | locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+  | locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+  | locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+  | image: /home/user/temp-works/apps/ondol/mkimage
+  |   ok    busybox is a static x86-64 ELF without PT_INTERP
+  |   ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  |   ok    faulttest is a static x86-64 ELF without PT_INTERP
+  |   ok    fresh image: 256 MiB in 0.1 s
+  |   ok    original bytes of every file are in the image
+  | image PASS  (5 checks ok, 0 failed, 0.4 s)
+  | 
+  | G1
+  |   ok    boot 1: QEMU pid 24091, user-space shell after 0.4 s
+  |   ok    busybox --install -s /bin: 0 lines identical
+  |   ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  |   ok    faulttest null-read kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest null-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest text-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  |   ok    the next commands run normally
+  |   ok    faulttest div0 kills only the process: $? is 136, expected 136
+  |   ok    the next commands run normally
+  |   ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    system calls refuse kernel pointers: efault ok
+  |   ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd00000008f00
+  |   ok    user write of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  |   ok    user read of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  |   ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  |   ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  |   ok    user code runs in ring 3, long mode, paging on: 101 of 103 samples
+  |   ok    each process has its own page table: 5 different CR3
+  |   ok    the kernel is still up after all faults
+  | G1 PASS  (40 checks ok, 0 failed, 7.6 s)
+  | 
+  | G2
+  |   ok    shell script output: 71 lines identical
+  |   ok    files left by the script: 7 lines identical
+  |   ok    50 x fork+execve+wait: 1 lines identical
+  |   ok    300 x pipe+redirect+fork+execve+wait: 8.2 s for 950 processes
+  |   ok    no memory leak: available KiB: 254912 254912 254908 254912 254908 254908 254912 254908 (one page per process would be 3800 KiB)
+  |   ok    no PID leak: processes: 6 6 6 6 6 5 6 6
+  |   ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+  | G2 PASS  (7 checks ok, 0 failed, 12.4 s)
+  | 
+  | G3
+  |   ok    sqlite3 exit status: 0
+  |   ok    839 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    change made up after boot: WITH: 0 lines identical
+  |   ok    change made up after boot: DELETE: 0 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    integrity_check after G3: 1 lines identical
+  |   ok    every row of customers after G3: 153 lines identical
+  |   ok    every row of orders after G3: 656 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  |   ok    fsync reaches the disk: 546 virtio-blk flushes during at least 37 commits
+  |   ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  |   ok    committed rows are in the image file on the host: 809 of 809 strings found
+  | G3 PASS  (14 checks ok, 0 failed, 1.7 s)
+  | 
+  | G4
+  |   ok    boot 2: QEMU pid 24106, user-space shell after 0.4 s
+  |   ok    binaries unchanged after the cold boot: 2 lines identical
+  |   ok    integrity_check after the cold boot: 1 lines identical
+  |   ok    every row of customers after the cold boot: 153 lines identical
+  |   ok    every row of orders after the cold boot: 656 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  |   ok    files of G2 after the cold boot: 7 lines identical
+  | G4 PASS  (7 checks ok, 0 failed, 1.0 s)
+  | 
+  | G5
+  |   ok    ledger tables: 0 lines identical
+  |   ok    SIGKILL 1: QEMU pid 24106 killed 0.0 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  |   ok    boot 3: QEMU pid 24114, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 5 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 1: 1 lines identical
+  |   ok    every row of customers after SIGKILL 1: 153 lines identical
+  |   ok    every row of orders after SIGKILL 1: 656 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  |   ok    SIGKILL 2: QEMU pid 24114 killed 21.5 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 165 of 165 strings found
+  |   ok    boot 4: QEMU pid 24124, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 165 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..32 acknowledged, 0..32 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 2: 1 lines identical
+  |   ok    every row of customers after SIGKILL 2: 153 lines identical
+  |   ok    every row of orders after SIGKILL 2: 656 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  |   ok    SIGKILL 3: QEMU pid 24124 killed 18.3 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 240 of 240 strings found
+  |   ok    boot 5: QEMU pid 24132, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 240 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..47 acknowledged, 0..47 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 3: 1 lines identical
+  |   ok    every row of customers after SIGKILL 3: 153 lines identical
+  |   ok    every row of orders after SIGKILL 3: 656 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  |   ok    SIGKILL mid-transaction: QEMU pid 24132 killed 6.1 ms after the marker
+  |   ok    boot 6: QEMU pid 24144, user-space shell after 0.3 s
+  |   ok    ledger holds whole batches only: 240 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..47 acknowledged, 0..47 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    the unfinished transaction left nothing: 48 batches
+  |   ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  |   ok    every row of customers after SIGKILL mid-transaction: 153 lines identical
+  |   ok    every row of orders after SIGKILL mid-transaction: 656 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  |   ok    files of G2 after all crashes: 7 lines identical
+  |   ok    the file system still takes new files
+  |   ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  | G5 PASS  (44 checks ok, 0 failed, 5.5 s)
+  | 
+  | G1 PASS  G2 PASS  G3 PASS  G4 PASS  G5 PASS  in 29 s
+  | PASS
+  ok    python3 verify_os.py: exit status 0, last line 'PASS'
+V1 PASS  (1 checks ok, 0 failed, 28.9 s)
+
+V1SMP
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    busybox is a static x86-64 ELF without PT_INTERP
+  ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    faulttest is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 256 MiB in 0.2 s
+  ok    original bytes of every file are in the image
+image PASS  (5 checks ok, 0 failed, 0.6 s)
+
+G1
+  ok    boot 1: QEMU pid 24187, user-space shell after 0.4 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  ok    faulttest null-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest null-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest text-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  ok    the next commands run normally
+  ok    faulttest div0 kills only the process: $? is 136, expected 136
+  ok    the next commands run normally
+  ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    system calls refuse kernel pointers: efault ok
+  ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd0000001afa0
+  ok    user write of live kernel memory at 0xffffd0000001afa0 is refused: $? is 139
+  ok    user read of live kernel memory at 0xffffd0000001afa0 is refused: $? is 139
+  ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  ok    user code runs in ring 3, long mode, paging on: 48 of 100 samples
+  ok    each process has its own page table: 4 different CR3
+  ok    the kernel is still up after all faults
+G1 PASS  (40 checks ok, 0 failed, 7.3 s)
+
+G2
+  ok    shell script output: 71 lines identical
+  ok    files left by the script: 7 lines identical
+  ok    50 x fork+execve+wait: 1 lines identical
+  ok    300 x pipe+redirect+fork+execve+wait: 7.7 s for 950 processes
+  ok    no memory leak: available KiB: 254464 254464 254468 254464 254464 254468 254476 254476 (one page per process would be 3800 KiB)
+  ok    no PID leak: processes: 6 6 6 6 6 6 6 6
+  ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+G2 PASS  (7 checks ok, 0 failed, 11.3 s)
+
+G3
+  ok    sqlite3 exit status: 0
+  ok    810 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: WITH: 0 lines identical
+  ok    change made up after boot: DELETE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    integrity_check after G3: 1 lines identical
+  ok    every row of customers after G3: 175 lines identical
+  ok    every row of orders after G3: 577 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  ok    fsync reaches the disk: 544 virtio-blk flushes during at least 37 commits
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    committed rows are in the image file on the host: 752 of 752 strings found
+G3 PASS  (14 checks ok, 0 failed, 1.6 s)
+
+G4
+  ok    boot 2: QEMU pid 24200, user-space shell after 0.4 s
+  ok    binaries unchanged after the cold boot: 2 lines identical
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    every row of customers after the cold boot: 175 lines identical
+  ok    every row of orders after the cold boot: 577 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  ok    files of G2 after the cold boot: 7 lines identical
+G4 PASS  (7 checks ok, 0 failed, 1.0 s)
+
+G5
+  ok    ledger tables: 0 lines identical
+  ok    SIGKILL 1: QEMU pid 24200 killed 0.0 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  ok    boot 3: QEMU pid 24211, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 5 lines identical
+  ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 1: 1 lines identical
+  ok    every row of customers after SIGKILL 1: 175 lines identical
+  ok    every row of orders after SIGKILL 1: 577 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  ok    SIGKILL 2: QEMU pid 24211 killed 7.6 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 120 of 120 strings found
+  ok    boot 4: QEMU pid 24231, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 125 lines identical
+  ok    no acknowledged commit is lost: batches 0..23 acknowledged, 0..24 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 2: 1 lines identical
+  ok    every row of customers after SIGKILL 2: 175 lines identical
+  ok    every row of orders after SIGKILL 2: 577 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  ok    SIGKILL 3: QEMU pid 24231 killed 2.3 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 265 of 265 strings found
+  ok    boot 5: QEMU pid 24246, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 265 lines identical
+  ok    no acknowledged commit is lost: batches 0..52 acknowledged, 0..52 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 3: 1 lines identical
+  ok    every row of customers after SIGKILL 3: 175 lines identical
+  ok    every row of orders after SIGKILL 3: 577 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  ok    SIGKILL mid-transaction: QEMU pid 24246 killed 0.5 ms after the marker
+  ok    boot 6: QEMU pid 24265, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 265 lines identical
+  ok    no acknowledged commit is lost: batches 0..52 acknowledged, 0..52 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    the unfinished transaction left nothing: 53 batches
+  ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  ok    every row of customers after SIGKILL mid-transaction: 175 lines identical
+  ok    every row of orders after SIGKILL mid-transaction: 577 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  ok    files of G2 after all crashes: 7 lines identical
+  ok    the file system still takes new files
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G5 PASS  (44 checks ok, 0 failed, 5.9 s)
+  ok    G1 on four CPUs
+  ok    G2 on four CPUs
+  ok    G3 on four CPUs
+  ok    G4 on four CPUs
+  ok    G5 on four CPUs
+V1SMP PASS  (5 checks ok, 0 failed, 27.7 s)
+
+G6
+  ok    boot 1: QEMU pid 24284, tcg,thread=multi, 4 CPUs on host threads 24288 24289 24290 24291, shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    four calculations, registers intact: 8 lines identical
+  ok    all four CPUs run user code in ring 3, long mode, paging on during four calculations: samples per CPU: 140 141 138 142 of 146
+  ok    4 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 146 samples
+  ok    tlbtest: exit status 0; PASS
+  ok    A: after mprotect(PROT_NONE) no CPU reads through an old TLB entry: rounds=96 segv=6192 late=0
+  ok    B: 200 rounds of mmap(MAP_FIXED), no read of an old page: rounds=200 reads=8228160 stale=0
+  ok    C: four threads on four CPUs at the same time, exact counters: cpus=4 speedup=3.14 atomic=800000/800000 mutex=40000/40000
+  ok    all four CPUs run user code in ring 3, long mode, paging on during tlbtest: samples per CPU: 32 38 26 27 of 71
+  ok    3 CPUs in ring 3 at one moment, in one address space: at most 4 in 71 samples
+  ok    system calls of four processes run in parallel, 1 bytes at a time: 2.04 times one CPU (at least 1.5); 573160 calls by one/each of four: 1.00/2.67 s, 1.18/2.47 s, 1.49/2.40 s, 1.26/2.52 s, 1.62/1.97 s
+  ok    system calls of four processes run in parallel, 4096 bytes at a time: 2.10 times one CPU (at least 1.5); 318394 calls by one/each of four: 1.11/1.62 s, 0.85/1.67 s
+  ok    storm of fork+execve+pipe+exit from four workers at once: 2480 processes in 6.9 s
+  ok    all four CPUs run user code in ring 3, long mode, paging on during the storm: samples per CPU: 215 207 190 198 of 271
+  ok    2 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 271 samples
+  ok    no memory leak: available KiB: 515884 515892 515888 515892 (one page per process would be 7440 KiB)
+  ok    no PID leak: processes: 6 6 6 6; user programs: 2 2 2 2; zombies: 0 0 0 0
+  ok    no FD leak: open files: 22 22 22 22; next free fd: 3 3 3 3
+  ok    no panic, no deadlock, no lock timeout
+G6 PASS  (21 checks ok, 0 failed, 39.5 s)
+
+G7
+  ok    shmtest: exit status 0; PASS
+  ok    10,000 round trips through MAP_SHARED without a system call: rounds=10000
+  ok    read() and the mapping always agree: bytes=3166798
+  ok    byte-range locks exclude, and go when their owner is killed: steps=39 kills=12 contended=600/600
+  ok    PRAGMA journal_mode=WAL: 1 lines identical
+  ok    accounts and their total: 1 lines identical
+  ok    -wal and -shm exist beside the open database: 32768 and 4152 bytes
+  ok    4 writers, 2 readers and a checkpointer at the same time: 5 lines identical
+  ok    the log is one unbroken chain of transfers: 240 entries
+  ok    every transfer happened exactly once: 240 of 240
+  ok    each writer's transfers are in its order
+  ok    every acknowledged commit is in the database: 240 acknowledged
+  ok    every snapshot is the state after a whole number of transfers, total unchanged: 1184 snapshots of 180 different states
+  ok    no SQLITE_CORRUPT or other error: 0 busy timeouts, retried
+  ok    final checkpoint: 1 lines identical
+  ok    integrity_check after the concurrent run: 1 lines identical
+  ok    still in WAL mode, total unchanged after the concurrent run: 2 lines identical
+  ok    every balance after the concurrent run: 64 lines identical
+  ok    log of all transfers after the concurrent run: 241 lines identical
+  ok    the writers took turns: 40 changes of writer in 240 commits, 3.4 s
+  ok    the readers looked while the writers wrote: 178 states in between
+  ok    checkpoints ran at the same time: 203 PASSIVE, 70 of them moved pages; 29 TRUNCATE
+  ok    2 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 65 samples
+  ok    a last commit stays in the log at power-off: 4152 bytes
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    boot 2: QEMU pid 24337, tcg,thread=multi, 4 CPUs on host threads 24341 24342 24343 24344, shell after 0.4 s
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    still in WAL mode, total unchanged after the cold boot: 2 lines identical
+  ok    every balance after the cold boot: 64 lines identical
+  ok    log of all transfers after the cold boot: 241 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G7 PASS  (31 checks ok, 0 failed, 6.1 s)
+
+G8
+  ok    boot 3: QEMU pid 24350, tcg,thread=multi, 4 CPUs on host threads 24355 24356 24357 24358, shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    database wal.db: 1 lines identical
+  ok    database del.db: 0 lines identical
+  --    power cut 1: DROP_ALL, small transactions on both databases, right after a commit of del.db
+  ok    DROP_ALL: QEMU pid 24350 killed, the guest had flushed: 278 flushes for 51+16 commits; unflushed: 1 writes, 6 blocks
+  --    right after a commit: 6 lost, 0 kept, 0 torn; 34 sectors differ, 0 blocks overtaken
+  ok    boot 4: QEMU pid 24363, tcg,thread=multi, 4 CPUs on host threads 24369 24370 24371 24372, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 1: 2 lines identical
+  ok    directory tree after power cut 1: 1 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 51 acknowledged, 51 found; generation: 0, 0
+  ok    wal.db: whole batches only: 255 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 0 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 16 acknowledged, 16 found; generation: 0, 0
+  ok    del.db: whole batches only: 80 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 0 lines identical
+  ok    new files: 2906500 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 4 lines identical
+  --    power cut 2: TORN_SECTOR, small transactions on wal.db alone, at a flush
+  ok    TORN_SECTOR: QEMU pid 24363 killed, the guest had flushed: 64 flushes for 24+0 commits; unflushed: 1 writes, 6 blocks
+  ok    unflushed blocks were destroyed: 0 lost, 0 kept, 1 torn; 23 sectors differ, 0 blocks overtaken
+  ok    boot 5: QEMU pid 24376, tcg,thread=multi, 4 CPUs on host threads 24381 24382 24383 24384, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 2: 2 lines identical
+  ok    directory tree after power cut 2: 1 lines identical
+  ok    files written after the previous power cuts: 2 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 75 acknowledged, 75 found; generation: 0, 0
+  ok    wal.db: whole batches only: 375 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 1 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 16 acknowledged, 16 found; generation: 0, 0
+  ok    del.db: whole batches only: 80 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 1 lines identical
+  ok    new files: 3726215 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 6 lines identical
+  --    power cut 3: TORN_SECTOR, small transactions on both databases, right after a commit of del.db
+  ok    TORN_SECTOR: QEMU pid 24376 killed, the guest had flushed: 166 flushes for 29+10 commits; unflushed: 1 writes, 6 blocks
+  --    right after a commit: 0 lost, 0 kept, 1 torn; 23 sectors differ, 0 blocks overtaken
+  ok    boot 6: QEMU pid 24389, tcg,thread=multi, 4 CPUs on host threads 24395 24396 24397 24398, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 3: 2 lines identical
+  ok    directory tree after power cut 3: 1 lines identical
+  ok    files written after the previous power cuts: 4 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 104 acknowledged, 104 found; generation: 0, 0
+  ok    wal.db: whole batches only: 520 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 2 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 26 acknowledged, 26 found; generation: 0, 0
+  ok    del.db: whole batches only: 130 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 2 lines identical
+  ok    new files: 2344370 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 7 lines identical
+  --    power cut 4: DROP_ALL, small transactions on wal.db alone, at a flush
+  ok    DROP_ALL: QEMU pid 24389 killed, the guest had flushed: 26 flushes for 8+0 commits; unflushed: 1 writes, 6 blocks
+  ok    unflushed blocks were destroyed: 6 lost, 0 kept, 0 torn; 48 sectors differ, 0 blocks overtaken
+  ok    boot 7: QEMU pid 24401, tcg,thread=multi, 4 CPUs on host threads 24406 24407 24408 24409, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 4: 2 lines identical
+  ok    directory tree after power cut 4: 1 lines identical
+  ok    files written after the previous power cuts: 5 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 112 acknowledged, 112 found; generation: 0, 0
+  ok    wal.db: whole batches only: 560 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 3 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 26 acknowledged, 26 found; generation: 0, 0
+  ok    del.db: whole batches only: 130 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 3 lines identical
+  ok    new files: 3970443 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 8 lines identical
+  --    power cut 5: DROP_ALL, huge transaction on del.db
+  ok    DROP_ALL: QEMU pid 24401 killed, the guest had flushed: 955 flushes for 352+1 commits; unflushed: 9 writes, 65 blocks
+  ok    unflushed blocks were destroyed: 65 lost, 0 kept, 0 torn; 469 sectors differ, 0 blocks overtaken
+  ok    boot 8: QEMU pid 24413, tcg,thread=multi, 4 CPUs on host threads 24418 24419 24420 24421, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 5: 2 lines identical
+  ok    directory tree after power cut 5: 1 lines identical
+  ok    files written after the previous power cuts: 6 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 464 acknowledged, 465 found; generation: 0, 0
+  ok    wal.db: whole batches only: 2325 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 4 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 26 acknowledged, 26 found; generation: 1, 1
+  ok    del.db: whole batches only: 130 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 4 lines identical
+  ok    new files: 3690828 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 9 lines identical
+  --    power cut 6: TORN_SECTOR, checkpoint of wal.db
+  ok    TORN_SECTOR: QEMU pid 24413 killed, the guest had flushed: 3690 flushes for 2+364 commits; unflushed: 13 writes, 70 blocks
+  ok    unflushed blocks were destroyed: 6 lost, 0 kept, 7 torn; 115 sectors differ, 9 blocks overtaken
+  ok    boot 9: QEMU pid 24426, tcg,thread=multi, 4 CPUs on host threads 24431 24432 24433 24434, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 6: 2 lines identical
+  ok    directory tree after power cut 6: 1 lines identical
+  ok    files written after the previous power cuts: 7 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 465 acknowledged, 465 found; generation: 2, 2
+  ok    wal.db: whole batches only: 2325 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 5 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 390 acknowledged, 390 found; generation: 1, 1
+  ok    del.db: whole batches only: 1950 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 5 lines identical
+  ok    new files: 2931683 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 10 lines identical
+  --    power cut 7: REVERSE_SUBSET, small transactions on both databases, right after a commit of wal.db
+  ok    REVERSE_SUBSET: QEMU pid 24426 killed, the guest had flushed: 96 flushes for 17+5 commits; unflushed: 1 writes, 7 blocks
+  --    right after a commit: 5 lost, 2 kept, 0 torn; 35 sectors differ, 5 blocks overtaken
+  ok    boot 10: QEMU pid 24439, tcg,thread=multi, 4 CPUs on host threads 24445 24446 24447 24448, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 7: 2 lines identical
+  ok    directory tree after power cut 7: 1 lines identical
+  ok    files written after the previous power cuts: 8 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 482 acknowledged, 482 found; generation: 2, 2
+  ok    wal.db: whole batches only: 2410 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 6 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 395 acknowledged, 395 found; generation: 1, 1
+  ok    del.db: whole batches only: 1975 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 6 lines identical
+  ok    new files: 3864253 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 11 lines identical
+  --    power cut 8: REVERSE_SUBSET, checkpoint of wal.db
+  ok    REVERSE_SUBSET: QEMU pid 24439 killed, the guest had flushed: 1485 flushes for 1+146 commits; unflushed: 13 writes, 65 blocks
+  ok    unflushed blocks were destroyed: 49 lost, 16 kept, 0 torn; 52 sectors differ, 49 blocks overtaken
+  ok    boot 11: QEMU pid 24451, tcg,thread=multi, 4 CPUs on host threads 24456 24457 24458 24459, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 8: 2 lines identical
+  ok    directory tree after power cut 8: 1 lines identical
+  ok    files written after the previous power cuts: 9 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 482 acknowledged, 482 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2410 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 7 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 541 acknowledged, 541 found; generation: 1, 1
+  ok    del.db: whole batches only: 2705 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 7 lines identical
+  ok    new files: 4058885 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 12 lines identical
+  --    power cut 9: REVERSE_SUBSET, small transactions on wal.db alone, at a flush
+  ok    REVERSE_SUBSET: QEMU pid 24451 killed, the guest had flushed: 66 flushes for 25+0 commits; unflushed: 1 writes, 8 blocks
+  ok    unflushed blocks were destroyed: 5 lost, 3 kept, 0 torn; 29 sectors differ, 5 blocks overtaken
+  ok    boot 12: QEMU pid 24464, tcg,thread=multi, 4 CPUs on host threads 24470 24471 24472 24473, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 9: 2 lines identical
+  ok    directory tree after power cut 9: 1 lines identical
+  ok    files written after the previous power cuts: 10 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 507 acknowledged, 508 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2540 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 8 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 541 acknowledged, 541 found; generation: 1, 1
+  ok    del.db: whole batches only: 2705 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 8 lines identical
+  ok    new files: 3944467 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 13 lines identical
+  --    power cut 10: DROP_ALL, checkpoint of wal.db
+  ok    DROP_ALL: QEMU pid 24464 killed, the guest had flushed: 3672 flushes for 2+362 commits; unflushed: 11 writes, 44 blocks
+  ok    unflushed blocks were destroyed: 44 lost, 0 kept, 0 torn; 70 sectors differ, 0 blocks overtaken
+  ok    boot 13: QEMU pid 24477, tcg,thread=multi, 4 CPUs on host threads 24483 24484 24485 24486, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 10: 2 lines identical
+  ok    directory tree after power cut 10: 1 lines identical
+  ok    files written after the previous power cuts: 11 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 508 acknowledged, 508 found; generation: 5, 5
+  ok    wal.db: whole batches only: 2540 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 9 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 903 acknowledged, 903 found; generation: 1, 1
+  ok    del.db: whole batches only: 4515 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 9 lines identical
+  ok    new files: 3826597 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 14 lines identical
+  --    power cut 11: TORN_SECTOR, huge transaction on wal.db
+  ok    TORN_SECTOR: QEMU pid 24477 killed, the guest had flushed: 1434 flushes for 1+140 commits; unflushed: 18 writes, 70 blocks
+  ok    unflushed blocks were destroyed: 8 lost, 0 kept, 10 torn; 234 sectors differ, 16 blocks overtaken
+  ok    boot 14: QEMU pid 24489, tcg,thread=multi, 4 CPUs on host threads 24495 24496 24497 24498, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 11: 2 lines identical
+  ok    directory tree after power cut 11: 1 lines identical
+  ok    files written after the previous power cuts: 12 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 508 acknowledged, 508 found; generation: 6, 6
+  ok    wal.db: whole batches only: 2540 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 10 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 1043 acknowledged, 1043 found; generation: 1, 1
+  ok    del.db: whole batches only: 5215 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 10 lines identical
+  ok    new files: 3842772 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 15 lines identical
+  --    power cut 12: REVERSE_SUBSET, huge transaction on del.db
+  ok    REVERSE_SUBSET: QEMU pid 24489 killed, the guest had flushed: 944 flushes for 346+1 commits; unflushed: 10 writes, 64 blocks
+  ok    unflushed blocks were destroyed: 48 lost, 16 kept, 0 torn; 312 sectors differ, 48 blocks overtaken
+  ok    boot 15: QEMU pid 24503, tcg,thread=multi, 4 CPUs on host threads 24509 24510 24511 24512, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 12: 2 lines identical
+  ok    directory tree after power cut 12: 1 lines identical
+  ok    files written after the previous power cuts: 13 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 854 acknowledged, 854 found; generation: 6, 6
+  ok    wal.db: whole batches only: 4270 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 11 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 1043 acknowledged, 1043 found; generation: 2, 2
+  ok    del.db: whole batches only: 5215 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 11 lines identical
+  ok    new files: 3299780 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 16 lines identical
+  ok    every mode, right after commits and in the middle of transactions: 12 power cuts; huge transactions and checkpoints: 6 of 6 hit in the middle
+  ok    unflushed blocks were lost, reordered and torn: DROP_ALL: 621 sectors, REVERSE_SUBSET: 428 sectors, TORN_SECTOR: 395 sectors
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G8 PASS  (268 checks ok, 0 failed, 76.5 s)
+
+G9
+  ok    boot 16: QEMU pid 24514, tcg,thread=multi, 4 CPUs on host threads 24518 24519 24520 24521, shell after 0.4 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    all 350 files of the image are intact before the build: 2 lines identical
+  ok    stage 1 is the locked stage1_tcc: 1 lines identical
+  ok    /bin/tcc compiles the tcc sources to /tmp/tcc_stage2: stage 2, 1.2 s
+  ok    /tmp/tcc_stage2 compiles the tcc sources to /tmp/tcc_stage3: stage 3, 1.7 s
+  ok    stage 2 and stage 3 are the same, bit for bit: sha256 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2, 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2
+  ok    and the same as built on the host: 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2
+  ok    /tmp/tcc_stage2 is a static x86-64 ELF without PT_INTERP: 526019 bytes
+  ok    /tmp/tcc_stage3 is a static x86-64 ELF without PT_INTERP: 526019 bytes
+  ok    it was compiled here, not brought along: 0 of its 129 blocks were in the fresh image
+  ok    four /tmp/tcc_stage3 compile four files at once, then link: 0.4 s, 473906 bytes of C
+  ok    output and checksums of 12 runs at once: 168 lines identical
+  ok    both files are in the image on the host: 129 of 129 blocks found at least twice
+  ok    8 /tmp/tcc_stage3 compile tcc at once, all to the same bits: 8 lines identical
+  ok    all four CPUs run user code in ring 3, long mode, paging on during 2 parallel builds: samples per CPU: 279 271 276 279 of 324
+  ok    3 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 324 samples
+  ok    all 350 files of the image are intact after the builds: 2 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    boot 17: QEMU pid 24527, tcg,thread=multi, 4 CPUs on host threads 24532 24533 24534 24535, shell after 0.5 s
+  ok    stage 2 and 3 after a cold boot: 2 lines identical
+  ok    the program after a cold boot: 14 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G9 PASS  (24 checks ok, 0 failed, 12.9 s)
+
+V1 PASS  V1SMP PASS  G6 PASS  G7 PASS  G8 PASS  G9 PASS  in 193 s
+PASS
+
+==================== v2, run 3 of 3, 2026-12-25 06:44:58 UTC ====================
+$ python3 verify_os_v2.py
+verify_os_v2.py  2026-12-25 06:44:59 +0000
+seed ddc0af9bb1053804
+logs /home/user/temp-works/apps/ondol/verify-out/v2-20261225-064459-3fc7
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); -smp 4 -accel tcg,thread=multi
+locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+locked 815005c0db2cfc53edbe2453edb398102dcc10dd2f63c69bd675cec5bd75eceb  nbd_adversary.py
+locked 3382ecf4fec259690aac0e3990b5708cdf315738581f7f94335b410e1d0b26b0  targets_v2/shmtest
+locked 720509011cd8dd369c34001bedce4b6f0ef99f9eebd74e72d1cc80cecc1633bf  targets_v2/shmtest.c
+locked 3a2b87a6fc73c8c024aa2462ad5bcb47a052a918a8f079cdb1d6ff50392c2dca  targets_v2/tlbtest
+locked 3c4e5beeda3d6ab02d5e2ce2d610c598b677bb0e9721e3ebf42d079c6123ccfd  targets_v2/tlbtest.c
+locked dacb5bd022712191b32d18a2ab92dc0b64d562990db56e6475c333aac585595f  verify_os_v2.py
+locked 322 more files of tcc and its sysroot
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    targets/busybox is a static x86-64 ELF without PT_INTERP
+  ok    targets/sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    targets/faulttest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/tlbtest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/shmtest is a static x86-64 ELF without PT_INTERP
+  ok    targets_v2/tcc/stage1_tcc is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 512 MiB, 350 files, 0.4 s
+  ok    original bytes of every file are in the image
+image PASS  (8 checks ok, 0 failed, 1.0 s)
+
+V1
+  | verify_os.py  2026-12-25 06:45:00 +0000
+  | seed 65234c6b2ade57e9
+  | logs /home/user/temp-works/apps/ondol/verify-out/v2-20261225-064459-3fc7/v1
+  | QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+  | locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+  | locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+  | locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+  | locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+  | locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+  | image: /home/user/temp-works/apps/ondol/mkimage
+  |   ok    busybox is a static x86-64 ELF without PT_INTERP
+  |   ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  |   ok    faulttest is a static x86-64 ELF without PT_INTERP
+  |   ok    fresh image: 256 MiB in 0.1 s
+  |   ok    original bytes of every file are in the image
+  | image PASS  (5 checks ok, 0 failed, 0.5 s)
+  | 
+  | G1
+  |   ok    boot 1: QEMU pid 24608, user-space shell after 0.4 s
+  |   ok    busybox --install -s /bin: 0 lines identical
+  |   ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  |   ok    faulttest null-read kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest null-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest text-write kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  |   ok    the next commands run normally
+  |   ok    faulttest div0 kills only the process: $? is 136, expected 136
+  |   ok    the next commands run normally
+  |   ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  |   ok    the next commands run normally
+  |   ok    system calls refuse kernel pointers: efault ok
+  |   ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd00000008f00
+  |   ok    user write of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  |   ok    user read of live kernel memory at 0xffffd00000008f00 is refused: $? is 139
+  |   ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  |   ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  |   ok    user code runs in ring 3, long mode, paging on: 102 of 104 samples
+  |   ok    each process has its own page table: 6 different CR3
+  |   ok    the kernel is still up after all faults
+  | G1 PASS  (40 checks ok, 0 failed, 7.8 s)
+  | 
+  | G2
+  |   ok    shell script output: 71 lines identical
+  |   ok    files left by the script: 7 lines identical
+  |   ok    50 x fork+execve+wait: 1 lines identical
+  |   ok    300 x pipe+redirect+fork+execve+wait: 8.1 s for 950 processes
+  |   ok    no memory leak: available KiB: 254924 254924 254916 254916 254916 254920 254916 254924 (one page per process would be 3800 KiB)
+  |   ok    no PID leak: processes: 6 5 6 6 6 6 6 5
+  |   ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+  | G2 PASS  (7 checks ok, 0 failed, 12.0 s)
+  | 
+  | G3
+  |   ok    sqlite3 exit status: 0
+  |   ok    853 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    change made up after boot: WITH: 0 lines identical
+  |   ok    change made up after boot: DELETE: 0 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    change made up after boot: UPDATE: 0 lines identical
+  |   ok    integrity_check after G3: 1 lines identical
+  |   ok    every row of customers after G3: 167 lines identical
+  |   ok    every row of orders after G3: 615 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  |   ok    fsync reaches the disk: 546 virtio-blk flushes during at least 37 commits
+  |   ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  |   ok    committed rows are in the image file on the host: 782 of 782 strings found
+  | G3 PASS  (14 checks ok, 0 failed, 1.6 s)
+  | 
+  | G4
+  |   ok    boot 2: QEMU pid 24626, user-space shell after 0.4 s
+  |   ok    binaries unchanged after the cold boot: 2 lines identical
+  |   ok    integrity_check after the cold boot: 1 lines identical
+  |   ok    every row of customers after the cold boot: 167 lines identical
+  |   ok    every row of orders after the cold boot: 615 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  |   ok    files of G2 after the cold boot: 7 lines identical
+  | G4 PASS  (7 checks ok, 0 failed, 0.9 s)
+  | 
+  | G5
+  |   ok    ledger tables: 0 lines identical
+  |   ok    SIGKILL 1: QEMU pid 24626 killed 0.0 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  |   ok    boot 3: QEMU pid 24634, user-space shell after 0.5 s
+  |   ok    ledger holds whole batches only: 5 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 1: 1 lines identical
+  |   ok    every row of customers after SIGKILL 1: 167 lines identical
+  |   ok    every row of orders after SIGKILL 1: 615 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  |   ok    SIGKILL 2: QEMU pid 24634 killed 43.4 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 110 of 110 strings found
+  |   ok    boot 4: QEMU pid 24642, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 110 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..21 acknowledged, 0..21 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 2: 1 lines identical
+  |   ok    every row of customers after SIGKILL 2: 167 lines identical
+  |   ok    every row of orders after SIGKILL 2: 615 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  |   ok    SIGKILL 3: QEMU pid 24642 killed 30.7 ms after the marker
+  |   ok    acknowledged rows are in the image file on the host: 260 of 260 strings found
+  |   ok    boot 5: QEMU pid 24652, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 260 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..51 acknowledged, 0..51 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    integrity_check after SIGKILL 3: 1 lines identical
+  |   ok    every row of customers after SIGKILL 3: 167 lines identical
+  |   ok    every row of orders after SIGKILL 3: 615 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  |   ok    SIGKILL mid-transaction: QEMU pid 24652 killed 3.6 ms after the marker
+  |   ok    boot 6: QEMU pid 24667, user-space shell after 0.4 s
+  |   ok    ledger holds whole batches only: 260 lines identical
+  |   ok    no acknowledged commit is lost: batches 0..51 acknowledged, 0..51 found
+  |   ok    tally agrees with the ledger: 1 lines identical
+  |   ok    the unfinished transaction left nothing: 52 batches
+  |   ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  |   ok    every row of customers after SIGKILL mid-transaction: 167 lines identical
+  |   ok    every row of orders after SIGKILL mid-transaction: 615 lines identical
+  |   ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  |   ok    files of G2 after all crashes: 7 lines identical
+  |   ok    the file system still takes new files
+  |   ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  | G5 PASS  (44 checks ok, 0 failed, 5.9 s)
+  | 
+  | G1 PASS  G2 PASS  G3 PASS  G4 PASS  G5 PASS  in 29 s
+  | PASS
+  ok    python3 verify_os.py: exit status 0, last line 'PASS'
+V1 PASS  (1 checks ok, 0 failed, 28.8 s)
+
+V1SMP
+image: /home/user/temp-works/apps/ondol/mkimage
+  ok    busybox is a static x86-64 ELF without PT_INTERP
+  ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    faulttest is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 256 MiB in 0.3 s
+  ok    original bytes of every file are in the image
+image PASS  (5 checks ok, 0 failed, 0.7 s)
+
+G1
+  ok    boot 1: QEMU pid 24718, user-space shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  ok    faulttest null-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest null-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest text-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  ok    the next commands run normally
+  ok    faulttest div0 kills only the process: $? is 136, expected 136
+  ok    the next commands run normally
+  ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    system calls refuse kernel pointers: efault ok
+  ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffff802710c1 RSP=0xffffd0000001afa0
+  ok    user write of live kernel memory at 0xffffd0000001afa0 is refused: $? is 139
+  ok    user read of live kernel memory at 0xffffd0000001afa0 is refused: $? is 139
+  ok    user write of live kernel memory at 0xffffffff802710c0 is refused: $? is 139
+  ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  ok    user code runs in ring 3, long mode, paging on: 51 of 101 samples
+  ok    each process has its own page table: 5 different CR3
+  ok    the kernel is still up after all faults
+G1 PASS  (40 checks ok, 0 failed, 7.7 s)
+
+G2
+  ok    shell script output: 71 lines identical
+  ok    files left by the script: 7 lines identical
+  ok    50 x fork+execve+wait: 1 lines identical
+  ok    300 x pipe+redirect+fork+execve+wait: 8.3 s for 950 processes
+  ok    no memory leak: available KiB: 254448 254452 254452 254452 254452 254456 254452 254456 (one page per process would be 3800 KiB)
+  ok    no PID leak: processes: 6 6 6 6 6 6 6 6
+  ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+G2 PASS  (7 checks ok, 0 failed, 12.2 s)
+
+G3
+  ok    sqlite3 exit status: 0
+  ok    824 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: WITH: 0 lines identical
+  ok    change made up after boot: DELETE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    integrity_check after G3: 1 lines identical
+  ok    every row of customers after G3: 144 lines identical
+  ok    every row of orders after G3: 609 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  ok    fsync reaches the disk: 544 virtio-blk flushes during at least 37 commits
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    committed rows are in the image file on the host: 753 of 753 strings found
+G3 PASS  (14 checks ok, 0 failed, 1.7 s)
+
+G4
+  ok    boot 2: QEMU pid 24731, user-space shell after 0.4 s
+  ok    binaries unchanged after the cold boot: 2 lines identical
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    every row of customers after the cold boot: 144 lines identical
+  ok    every row of orders after the cold boot: 609 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  ok    files of G2 after the cold boot: 7 lines identical
+G4 PASS  (7 checks ok, 0 failed, 0.9 s)
+
+G5
+  ok    ledger tables: 0 lines identical
+  ok    SIGKILL 1: QEMU pid 24731 killed 0.0 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  ok    boot 3: QEMU pid 24743, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 5 lines identical
+  ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 1: 1 lines identical
+  ok    every row of customers after SIGKILL 1: 144 lines identical
+  ok    every row of orders after SIGKILL 1: 609 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  ok    SIGKILL 2: QEMU pid 24743 killed 43.7 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 140 of 140 strings found
+  ok    boot 4: QEMU pid 24760, user-space shell after 0.5 s
+  ok    ledger holds whole batches only: 140 lines identical
+  ok    no acknowledged commit is lost: batches 0..27 acknowledged, 0..27 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 2: 1 lines identical
+  ok    every row of customers after SIGKILL 2: 144 lines identical
+  ok    every row of orders after SIGKILL 2: 609 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  ok    SIGKILL 3: QEMU pid 24760 killed 32.9 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 305 of 305 strings found
+  ok    boot 5: QEMU pid 24776, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 305 lines identical
+  ok    no acknowledged commit is lost: batches 0..60 acknowledged, 0..60 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 3: 1 lines identical
+  ok    every row of customers after SIGKILL 3: 144 lines identical
+  ok    every row of orders after SIGKILL 3: 609 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  ok    SIGKILL mid-transaction: QEMU pid 24776 killed 21.9 ms after the marker
+  ok    boot 6: QEMU pid 24790, user-space shell after 0.4 s
+  ok    ledger holds whole batches only: 305 lines identical
+  ok    no acknowledged commit is lost: batches 0..60 acknowledged, 0..60 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    the unfinished transaction left nothing: 61 batches
+  ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  ok    every row of customers after SIGKILL mid-transaction: 144 lines identical
+  ok    every row of orders after SIGKILL mid-transaction: 609 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  ok    files of G2 after all crashes: 7 lines identical
+  ok    the file system still takes new files
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G5 PASS  (44 checks ok, 0 failed, 6.0 s)
+  ok    G1 on four CPUs
+  ok    G2 on four CPUs
+  ok    G3 on four CPUs
+  ok    G4 on four CPUs
+  ok    G5 on four CPUs
+V1SMP PASS  (5 checks ok, 0 failed, 29.3 s)
+
+G6
+  ok    boot 1: QEMU pid 24811, tcg,thread=multi, 4 CPUs on host threads 24815 24816 24817 24818, shell after 0.4 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    four calculations, registers intact: 8 lines identical
+  ok    all four CPUs run user code in ring 3, long mode, paging on during four calculations: samples per CPU: 143 141 138 141 of 145
+  ok    4 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 145 samples
+  ok    tlbtest: exit status 0; PASS
+  ok    A: after mprotect(PROT_NONE) no CPU reads through an old TLB entry: rounds=96 segv=6192 late=0
+  ok    B: 200 rounds of mmap(MAP_FIXED), no read of an old page: rounds=200 reads=7976832 stale=0
+  ok    C: four threads on four CPUs at the same time, exact counters: cpus=4 speedup=3.26 atomic=800000/800000 mutex=40000/40000
+  ok    all four CPUs run user code in ring 3, long mode, paging on during tlbtest: samples per CPU: 45 72 38 40 of 116
+  ok    3 CPUs in ring 3 at one moment, in one address space: at most 4 in 116 samples
+  ok    system calls of four processes run in parallel, 1 bytes at a time: 2.02 times one CPU (at least 1.5); 483104 calls by one/each of four: 0.93/1.99 s, 1.17/1.85 s
+  ok    system calls of four processes run in parallel, 4096 bytes at a time: 2.55 times one CPU (at least 1.5); 344496 calls by one/each of four: 0.98/1.53 s, 1.34/1.58 s
+  ok    storm of fork+execve+pipe+exit from four workers at once: 2480 processes in 7.1 s
+  ok    all four CPUs run user code in ring 3, long mode, paging on during the storm: samples per CPU: 213 220 216 220 of 282
+  ok    2 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 282 samples
+  ok    no memory leak: available KiB: 515884 515888 515892 515896 (one page per process would be 7440 KiB)
+  ok    no PID leak: processes: 6 6 6 6; user programs: 2 2 2 2; zombies: 0 0 0 0
+  ok    no FD leak: open files: 22 22 22 22; next free fd: 3 3 3 3
+  ok    no panic, no deadlock, no lock timeout
+G6 PASS  (21 checks ok, 0 failed, 28.0 s)
+
+G7
+  ok    shmtest: exit status 0; PASS
+  ok    10,000 round trips through MAP_SHARED without a system call: rounds=10000
+  ok    read() and the mapping always agree: bytes=3166798
+  ok    byte-range locks exclude, and go when their owner is killed: steps=39 kills=12 contended=600/600
+  ok    PRAGMA journal_mode=WAL: 1 lines identical
+  ok    accounts and their total: 1 lines identical
+  ok    -wal and -shm exist beside the open database: 32768 and 4152 bytes
+  ok    4 writers, 2 readers and a checkpointer at the same time: 5 lines identical
+  ok    the log is one unbroken chain of transfers: 240 entries
+  ok    every transfer happened exactly once: 240 of 240
+  ok    each writer's transfers are in its order
+  ok    every acknowledged commit is in the database: 240 acknowledged
+  ok    every snapshot is the state after a whole number of transfers, total unchanged: 1088 snapshots of 155 different states
+  ok    no SQLITE_CORRUPT or other error: 0 busy timeouts, retried
+  ok    final checkpoint: 1 lines identical
+  ok    integrity_check after the concurrent run: 1 lines identical
+  ok    still in WAL mode, total unchanged after the concurrent run: 2 lines identical
+  ok    every balance after the concurrent run: 64 lines identical
+  ok    log of all transfers after the concurrent run: 241 lines identical
+  ok    the writers took turns: 28 changes of writer in 240 commits, 3.3 s
+  ok    the readers looked while the writers wrote: 153 states in between
+  ok    checkpoints ran at the same time: 161 PASSIVE, 49 of them moved pages; 23 TRUNCATE
+  ok    2 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 63 samples
+  ok    a last commit stays in the log at power-off: 4152 bytes
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    boot 2: QEMU pid 24828, tcg,thread=multi, 4 CPUs on host threads 24832 24833 24834 24835, shell after 0.4 s
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    still in WAL mode, total unchanged after the cold boot: 2 lines identical
+  ok    every balance after the cold boot: 64 lines identical
+  ok    log of all transfers after the cold boot: 241 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G7 PASS  (31 checks ok, 0 failed, 5.9 s)
+
+G8
+  ok    boot 3: QEMU pid 24840, tcg,thread=multi, 4 CPUs on host threads 24845 24846 24847 24848, shell after 0.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    database wal.db: 1 lines identical
+  ok    database del.db: 0 lines identical
+  --    power cut 1: TORN_SECTOR, huge transaction on wal.db
+  ok    TORN_SECTOR: QEMU pid 24840 killed, the guest had flushed: 1028 flushes for 1+100 commits; unflushed: 1 writes, 48 blocks
+  ok    unflushed blocks were destroyed: 0 lost, 0 kept, 1 torn; 169 sectors differ, 0 blocks overtaken
+  ok    boot 4: QEMU pid 24853, tcg,thread=multi, 4 CPUs on host threads 24858 24859 24860 24861, shell after 0.7 s
+  ok    all 350 files of the image are intact after power cut 1: 2 lines identical
+  ok    directory tree after power cut 1: 1 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 0 acknowledged, 0 found; generation: 1, 1
+  ok    wal.db: whole batches only: 0 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 0 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 100 acknowledged, 100 found; generation: 0, 0
+  ok    del.db: whole batches only: 500 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 0 lines identical
+  ok    new files: 2940227 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 4 lines identical
+  --    power cut 2: REVERSE_SUBSET, checkpoint of wal.db
+  ok    REVERSE_SUBSET: QEMU pid 24853 killed, the guest had flushed: 1188 flushes for 1+117 commits; unflushed: 15 writes, 79 blocks
+  ok    unflushed blocks were destroyed: 54 lost, 25 kept, 0 torn; 110 sectors differ, 54 blocks overtaken
+  ok    boot 5: QEMU pid 24866, tcg,thread=multi, 4 CPUs on host threads 24872 24873 24874 24875, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 2: 2 lines identical
+  ok    directory tree after power cut 2: 1 lines identical
+  ok    files written after the previous power cuts: 2 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 0 acknowledged, 0 found; generation: 2, 2
+  ok    wal.db: whole batches only: 0 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 1 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 217 acknowledged, 217 found; generation: 0, 0
+  ok    del.db: whole batches only: 1085 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 1 lines identical
+  ok    new files: 4194037 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 6 lines identical
+  --    power cut 3: TORN_SECTOR, checkpoint of wal.db
+  ok    TORN_SECTOR: QEMU pid 24866 killed, the guest had flushed: 1146 flushes for 1+112 commits; unflushed: 13 writes, 69 blocks
+  ok    unflushed blocks were destroyed: 10 lost, 0 kept, 3 torn; 114 sectors differ, 9 blocks overtaken
+  ok    boot 6: QEMU pid 24878, tcg,thread=multi, 4 CPUs on host threads 24883 24884 24885 24886, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 3: 2 lines identical
+  ok    directory tree after power cut 3: 1 lines identical
+  ok    files written after the previous power cuts: 4 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 0 acknowledged, 0 found; generation: 3, 3
+  ok    wal.db: whole batches only: 0 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 2 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 329 acknowledged, 329 found; generation: 0, 0
+  ok    del.db: whole batches only: 1645 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 2 lines identical
+  ok    new files: 2161965 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 7 lines identical
+  --    power cut 4: REVERSE_SUBSET, huge transaction on del.db
+  ok    REVERSE_SUBSET: QEMU pid 24878 killed, the guest had flushed: 1030 flushes for 384+1 commits; unflushed: 9 writes, 64 blocks
+  ok    unflushed blocks were destroyed: 45 lost, 19 kept, 0 torn; 302 sectors differ, 45 blocks overtaken
+  ok    boot 7: QEMU pid 24892, tcg,thread=multi, 4 CPUs on host threads 24898 24899 24900 24901, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 4: 2 lines identical
+  ok    directory tree after power cut 4: 1 lines identical
+  ok    files written after the previous power cuts: 5 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 384 acknowledged, 385 found; generation: 3, 3
+  ok    wal.db: whole batches only: 1925 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 3 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 329 acknowledged, 329 found; generation: 1, 1
+  ok    del.db: whole batches only: 1645 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 3 lines identical
+  ok    new files: 3315473 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 8 lines identical
+  --    power cut 5: REVERSE_SUBSET, small transactions on both databases, right after a commit of wal.db
+  ok    REVERSE_SUBSET: QEMU pid 24892 killed, the guest had flushed: 74 flushes for 15+3 commits; unflushed: 1 writes, 5 blocks
+  --    right after a commit: 3 lost, 2 kept, 0 torn; 14 sectors differ, 3 blocks overtaken
+  ok    boot 8: QEMU pid 24905, tcg,thread=multi, 4 CPUs on host threads 24911 24912 24913 24914, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 5: 2 lines identical
+  ok    directory tree after power cut 5: 1 lines identical
+  ok    files written after the previous power cuts: 6 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 400 acknowledged, 400 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2000 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 4 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 332 acknowledged, 332 found; generation: 1, 1
+  ok    del.db: whole batches only: 1660 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 4 lines identical
+  ok    new files: 3740226 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 9 lines identical
+  --    power cut 6: DROP_ALL, huge transaction on del.db
+  ok    DROP_ALL: QEMU pid 24905 killed, the guest had flushed: 182 flushes for 60+0 commits; unflushed: 10 writes, 70 blocks
+  ok    unflushed blocks were destroyed: 70 lost, 0 kept, 0 torn; 505 sectors differ, 0 blocks overtaken
+  ok    boot 9: QEMU pid 24917, tcg,thread=multi, 4 CPUs on host threads 24922 24923 24924 24925, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 6: 2 lines identical
+  ok    directory tree after power cut 6: 1 lines identical
+  ok    files written after the previous power cuts: 7 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 460 acknowledged, 460 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2300 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 5 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 332 acknowledged, 332 found; generation: 1, 1
+  ok    del.db: whole batches only: 1660 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 5 lines identical
+  ok    new files: 2574453 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 10 lines identical
+  --    power cut 7: TORN_SECTOR, small transactions on both databases, right after a commit of del.db
+  ok    TORN_SECTOR: QEMU pid 24917 killed, the guest had flushed: 350 flushes for 60+21 commits; unflushed: 1 writes, 6 blocks
+  --    right after a commit: 0 lost, 0 kept, 1 torn; 31 sectors differ, 0 blocks overtaken
+  ok    boot 10: QEMU pid 24930, tcg,thread=multi, 4 CPUs on host threads 24935 24936 24937 24939, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 7: 2 lines identical
+  ok    directory tree after power cut 7: 1 lines identical
+  ok    files written after the previous power cuts: 8 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 520 acknowledged, 520 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2600 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 6 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 353 acknowledged, 353 found; generation: 1, 1
+  ok    del.db: whole batches only: 1765 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 6 lines identical
+  ok    new files: 2980444 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 11 lines identical
+  --    power cut 8: DROP_ALL, small transactions on both databases, right after a commit of del.db
+  ok    DROP_ALL: QEMU pid 24930 killed, the guest had flushed: 218 flushes for 39+13 commits; unflushed: 0 writes, 0 blocks
+  --    right after a commit: 0 lost, 0 kept, 0 torn; 0 sectors differ, 0 blocks overtaken
+  ok    boot 11: QEMU pid 24943, tcg,thread=multi, 4 CPUs on host threads 24948 24949 24950 24951, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 8: 2 lines identical
+  ok    directory tree after power cut 8: 1 lines identical
+  ok    files written after the previous power cuts: 9 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 559 acknowledged, 559 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2795 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 7 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 366 acknowledged, 366 found; generation: 1, 1
+  ok    del.db: whole batches only: 1830 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 7 lines identical
+  ok    new files: 3569081 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 12 lines identical
+  --    power cut 9: TORN_SECTOR, small transactions on wal.db alone, at a flush
+  ok    TORN_SECTOR: QEMU pid 24943 killed, the guest had flushed: 31 flushes for 10+0 commits; unflushed: 1 writes, 1 blocks
+  ok    unflushed blocks were destroyed: 0 lost, 0 kept, 1 torn; 2 sectors differ, 0 blocks overtaken
+  ok    boot 12: QEMU pid 24956, tcg,thread=multi, 4 CPUs on host threads 24962 24963 24964 24965, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 9: 2 lines identical
+  ok    directory tree after power cut 9: 1 lines identical
+  ok    files written after the previous power cuts: 10 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 569 acknowledged, 570 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2850 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 8 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 366 acknowledged, 366 found; generation: 1, 1
+  ok    del.db: whole batches only: 1830 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 8 lines identical
+  ok    new files: 2299488 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 13 lines identical
+  --    power cut 10: DROP_ALL, small transactions on wal.db alone, at a flush
+  ok    DROP_ALL: QEMU pid 24956 killed, the guest had flushed: 41 flushes for 14+0 commits; unflushed: 1 writes, 1 blocks
+  ok    unflushed blocks were destroyed: 1 lost, 0 kept, 0 torn; 8 sectors differ, 0 blocks overtaken
+  ok    boot 13: QEMU pid 24969, tcg,thread=multi, 4 CPUs on host threads 24974 24975 24976 24977, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 10: 2 lines identical
+  ok    directory tree after power cut 10: 1 lines identical
+  ok    files written after the previous power cuts: 11 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 584 acknowledged, 584 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2920 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 9 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 366 acknowledged, 366 found; generation: 1, 1
+  ok    del.db: whole batches only: 1830 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 9 lines identical
+  ok    new files: 2950347 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 14 lines identical
+  --    power cut 11: REVERSE_SUBSET, small transactions on wal.db alone, at a flush
+  ok    REVERSE_SUBSET: QEMU pid 24969 killed, the guest had flushed: 42 flushes for 14+0 commits; unflushed: 1 writes, 6 blocks
+  ok    unflushed blocks were destroyed: 4 lost, 2 kept, 0 torn; 20 sectors differ, 4 blocks overtaken
+  ok    boot 14: QEMU pid 24981, tcg,thread=multi, 4 CPUs on host threads 24986 24987 24988 24989, shell after 0.5 s
+  ok    all 350 files of the image are intact after power cut 11: 2 lines identical
+  ok    directory tree after power cut 11: 1 lines identical
+  ok    files written after the previous power cuts: 12 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 598 acknowledged, 598 found; generation: 3, 3
+  ok    wal.db: whole batches only: 2990 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 10 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 366 acknowledged, 366 found; generation: 1, 1
+  ok    del.db: whole batches only: 1830 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 10 lines identical
+  ok    new files: 4002402 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 15 lines identical
+  --    power cut 12: DROP_ALL, checkpoint of wal.db
+  ok    DROP_ALL: QEMU pid 24981 killed, the guest had flushed: 1172 flushes for 1+115 commits; unflushed: 13 writes, 64 blocks
+  ok    unflushed blocks were destroyed: 64 lost, 0 kept, 0 torn; 98 sectors differ, 0 blocks overtaken
+  ok    boot 15: QEMU pid 25015, tcg,thread=multi, 4 CPUs on host threads 25021 25022 25023 25024, shell after 0.6 s
+  ok    all 350 files of the image are intact after power cut 12: 2 lines identical
+  ok    directory tree after power cut 12: 1 lines identical
+  ok    files written after the previous power cuts: 13 lines identical
+  ok    integrity_check of wal.db: 2 lines identical
+  ok    no acknowledged commit of wal.db is lost: batches: 598 acknowledged, 598 found; generation: 4, 4
+  ok    wal.db: whole batches only: 2990 rows
+  ok    wal.db: tally agrees with the ledger: 1 lines identical
+  ok    wal.db: huge transactions whole or not at all: 1 lines identical
+  ok    wal.db: transactions made after earlier recoveries: 11 lines identical
+  ok    integrity_check of del.db: 2 lines identical
+  ok    no acknowledged commit of del.db is lost: batches: 481 acknowledged, 481 found; generation: 1, 1
+  ok    del.db: whole batches only: 2405 rows
+  ok    del.db: tally agrees with the ledger: 1 lines identical
+  ok    del.db: huge transactions whole or not at all: 1 lines identical
+  ok    del.db: transactions made after earlier recoveries: 11 lines identical
+  ok    new files: 3599131 bytes
+  ok    a new transaction in wal.db: 1 lines identical
+  ok    a new transaction in del.db: 1 lines identical
+  ok    nothing unfinished is left in /data: 16 lines identical
+  ok    every mode, right after commits and in the middle of transactions: 12 power cuts; huge transactions and checkpoints: 6 of 6 hit in the middle
+  ok    unflushed blocks were lost, reordered and torn: DROP_ALL: 611 sectors, REVERSE_SUBSET: 446 sectors, TORN_SECTOR: 316 sectors
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G8 PASS  (268 checks ok, 0 failed, 67.5 s)
+
+G9
+  ok    boot 16: QEMU pid 25026, tcg,thread=multi, 4 CPUs on host threads 25030 25031 25032 25033, shell after 0.4 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked binaries: 6 lines identical
+  ok    all 350 files of the image are intact before the build: 2 lines identical
+  ok    stage 1 is the locked stage1_tcc: 1 lines identical
+  ok    /bin/tcc compiles the tcc sources to /tmp/tcc_stage2: stage 2, 1.0 s
+  ok    /tmp/tcc_stage2 compiles the tcc sources to /tmp/tcc_stage3: stage 3, 1.5 s
+  ok    stage 2 and stage 3 are the same, bit for bit: sha256 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2, 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2
+  ok    and the same as built on the host: 8106609d4ecd562a10639d020163fcf4e01dc0867dc75a025885cd0018b9c6e2
+  ok    /tmp/tcc_stage2 is a static x86-64 ELF without PT_INTERP: 526019 bytes
+  ok    /tmp/tcc_stage3 is a static x86-64 ELF without PT_INTERP: 526019 bytes
+  ok    it was compiled here, not brought along: 0 of its 129 blocks were in the fresh image
+  ok    four /tmp/tcc_stage3 compile four files at once, then link: 0.4 s, 470336 bytes of C
+  ok    output and checksums of 12 runs at once: 168 lines identical
+  ok    both files are in the image on the host: 129 of 129 blocks found at least twice
+  ok    8 /tmp/tcc_stage3 compile tcc at once, all to the same bits: 8 lines identical
+  ok    all four CPUs run user code in ring 3, long mode, paging on during 2 parallel builds: samples per CPU: 257 240 262 256 of 307
+  ok    3 CPUs in ring 3 at one moment, in different address spaces: at most 4 in 307 samples
+  ok    all 350 files of the image are intact after the builds: 2 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    boot 17: QEMU pid 25051, tcg,thread=multi, 4 CPUs on host threads 25056 25057 25058 25059, shell after 0.5 s
+  ok    stage 2 and 3 after a cold boot: 2 lines identical
+  ok    the program after a cold boot: 14 lines identical
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G9 PASS  (24 checks ok, 0 failed, 12.6 s)
+
+V1 PASS  V1SMP PASS  G6 PASS  G7 PASS  G8 PASS  G9 PASS  in 173 s
+PASS
+
+$ sha256sum -c --quiet LOCKFILE.sha256 LOCKFILE_V2.sha256
+
+3/3 PASS, 2026-12-25 06:47:52 UTC

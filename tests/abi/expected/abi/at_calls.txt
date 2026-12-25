@@ -1,0 +1,42 @@
+open("d", O_RDONLY | O_DIRECTORY) = 3
+openat(d, "f", O_WRONLY | O_CREAT, 0644) = 4
+write(f, "text", 4) = 4
+d/f [4] "text"
+openat(d, "/tmp/abi/at_calls/d/f", O_RDONLY) = 5
+openat(99, "/tmp/abi/at_calls/d/f", O_RDONLY) = 6
+openat(99, "f", O_RDONLY) = -1 EBADF
+openat(f, "f", O_RDONLY) = -1 ENOTDIR
+openat(d, "../d/f", O_RDONLY) = 7
+openat(d, "", O_RDONLY) = -1 ENOENT
+fstatat(d, "f", &st, 0) = 0
+fstatat(f, "", &s2, AT_EMPTY_PATH) = 0
+st.st_ino == s2.st_ino: yes
+fstatat(d, "", &st, 0) = -1 ENOENT
+fstatat(d, "f", &st, 0x40000000) = -1 EINVAL
+mkdirat(d, "sub", 0700) = 0
+mkdirat(f, "sub", 0700) = -1 ENOTDIR
+symlinkat("f", d, "l") = 0
+readlinkat(d, "l", b, sizeof b) = 1
+link [2] "f\x00"
+fstatat(d, "l", &st, AT_SYMLINK_NOFOLLOW) = 0
+is link 1
+linkat(d, "f", d, "h", 0) = 0
+renameat(d, "h", AT_FDCWD, "out") = 0
+out [4] "text"
+unlinkat(d, "sub", 0) = -1 EISDIR
+unlinkat(d, "f", AT_REMOVEDIR) = -1 ENOTDIR
+unlinkat(d, "sub", AT_REMOVEDIR) = 0
+unlinkat(d, "l", 0) = 0
+unlinkat(d, "f", 1) = -1 EINVAL
+faccessat(d, "f", R_OK, 0) = 0
+faccessat(d, "nope", R_OK, 0) = -1 ENOENT
+fchmodat(d, "f", 0600, 0) = 0
+mknodat(d, "fifo", S_IFIFO | 0644, 0) = 0
+mknodat(d, "reg", S_IFREG | 0644, 0) = 0
+mknodat(d, "reg", S_IFREG | 0644, 0) = -1 EEXIST
+mknodat(d, "null", S_IFCHR | 0666, makedev(1, 3)) = 0
+openat(d, "null", O_RDWR) = 8
+write(n, "gone", 4) = 4
+read(n, b, 4) = 0
+syscall(SYS_openat, 0xffffff9cL, "d/f", O_RDONLY) = 9
+[exit 0]

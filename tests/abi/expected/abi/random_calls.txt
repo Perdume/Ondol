@@ -1,0 +1,7 @@
+syscall(SYS_getrandom, a, 256, 0) = 256
+syscall(SYS_getrandom, b, 256, 1) = 256
+differ 1, spread 1
+syscall(SYS_getrandom, a, 0, 0) = 0
+syscall(SYS_getrandom, 8, 16, 0) = -1 EFAULT
+syscall(SYS_getrandom, a, 16, 0xff00) = -1 EINVAL
+[exit 0]

@@ -1,0 +1,4 @@
+ping-pong done, turn 0
+same pid 1, other tid 1
+timed wait ETIMEDOUT
+[exit 0]

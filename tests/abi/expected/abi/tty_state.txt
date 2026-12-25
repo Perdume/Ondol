@@ -1,0 +1,31 @@
+open("/dev/tty", O_RDWR) = 3
+tcgetattr(fd, &t) = 0
+now: i 12400 o 5 c 260 l 105073
+ cc intr 3 quit 28 erase 127 kill 21 eof 4 time 0 min 1 start 17 stop 19 susp 26 eol 0 reprint 18 werase 23 lnext 22
+isatty 1 1
+tcgetsid(fd) == getsid(0): yes
+tcgetpgrp(fd) == getpgrp(): yes
+tcsetattr(fd, TCSADRAIN, &u) = 0
+tcgetattr(fd, &u) = 0
+changed: i 12400 o 5 c 260 l 105061
+ cc intr 3 quit 28 erase 127 kill 21 eof 4 time 7 min 3 start 17 stop 19 susp 26 eol 0 reprint 18 werase 23 lnext 22
+tcsetattr(fd, TCSANOW, &t) = 0
+ioctl(fd, TCGETS, raw) = 0
+bytes past the structure 0
+ioctl(fd, TIOCGWINSZ, &old) = 0
+ioctl(fd, TIOCSWINSZ, &ws) = 0
+ioctl(fd, TIOCGWINSZ, &ws) = 0
+31 x 97
+ioctl(fd, TIOCSWINSZ, &old) = 0
+ioctl(fd, FIONREAD, &n) = 0
+waiting 0
+ioctl(fd, TCGETS, 8) = -1 EFAULT
+ioctl(fd, 0x5600, &n) = -1 ENOTTY
+tcdrain(fd) = 0
+tcflush(fd, TCIFLUSH) = 0
+lseek(fd, 0, SEEK_CUR) = -1 ESPIPE
+poll(&p, 1, 0) = 1
+revents 4
+read(fd, &n, 1) = -1 EAGAIN
+character device 1
+[exit 0]

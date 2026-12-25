@@ -1,0 +1,17 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+pwrite(fd, "hello", 5, 10) = 5
+f [15] "{\x00*10}hello"
+lseek(fd, 0, SEEK_CUR) = 0
+pread(fd, b, 5, 8) = 5
+pread [5] "\x00\x00hel"
+pread(fd, b, 5, 15) = 0
+pread(fd, b, 5, 1000) = 0
+pread(fd, b, 5, -1) = -1 EINVAL
+pwrite(fd, b, 5, -1) = -1 EINVAL
+pipe(p) = 0
+pread(p[0], b, 1, 0) = -1 ESPIPE
+pwrite(p[1], b, 1, 0) = -1 ESPIPE
+open("f", O_WRONLY | O_APPEND) = 6
+pwrite(ap, "END", 3, 0) = 3
+f [18] "{\x00*10}helloEND"
+[exit 0]

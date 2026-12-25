@@ -1,0 +1,22 @@
+setsid gives own pid 1
+getsid(0) == getpid() && getpgrp() == getpid(): yes
+setsid() = -1 EPERM
+setpgid(0, 0) = -1 EPERM
+setpgid(p, 0) = -1 EPERM
+setpgid(p, getpgrp()) = -1 EPERM
+setpgid(1, 0) = -1 ESRCH
+setpgid(1 << 21, 0) = -1 ESRCH
+setpgid(-1, 0) = -1 EINVAL
+setpgid(0, -1) = -1 EINVAL
+getpgid(1 << 21) = -1 ESRCH
+getsid(1 << 21) = -1 ESRCH
+getsid(p) == p: yes
+setpgid(p, p) = -1 EACCES
+setpgid(p, p) = 0
+getpgid(p) == p: yes
+setpgid(0, p) = 0
+getpgrp() == p: yes
+setpgid(p, getpgid(me)) = 0
+setpgid(p, 1 << 20) = -1 EPERM
+1
+[exit 0]

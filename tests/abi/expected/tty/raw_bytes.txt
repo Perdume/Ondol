@@ -1,0 +1,4 @@
+ready
+read [4] "\x03\x04\x0d\n"
+read [4] "\x1a\x11\x13\x7f"
+[exit 0]

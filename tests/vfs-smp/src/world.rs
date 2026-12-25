@@ -1,0 +1,369 @@
+//! What the VFS sees of the rest of the kernel. Every thread of this program is a CPU with one task on it.
+
+pub mod arch {
+    use std::time::{Instant, SystemTime};
+    pub fn now_ns() -> u64 {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+    }
+    pub fn realtime_ns() -> u64 {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos() as u64
+    }
+    pub fn boot_ns() -> u64 {
+        realtime_ns() - now_ns()
+    }
+    pub fn fill_random(to: &mut [u8]) {
+        to.fill(4);
+    }
+    pub mod percpu {
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        pub const MAX_CPUS: usize = 16;
+        pub struct Cpu {
+            pub lent: Cell<u32>,
+        }
+        // SAFETY: every thread uses only the one with its own number.
+        unsafe impl Sync for Cpu {}
+        static CPUS: [Cpu; MAX_CPUS] = [const { Cpu { lent: Cell::new(0) } }; MAX_CPUS];
+        thread_local!(static ID: Cell<usize> = const { Cell::new(0) });
+        pub static COUNT: AtomicUsize = AtomicUsize::new(1);
+        pub fn become_cpu(id: usize) {
+            ID.set(id);
+        }
+        pub fn cpu() -> &'static Cpu {
+            &CPUS[cpu_id()]
+        }
+        pub fn cpu_id() -> usize {
+            ID.get()
+        }
+        pub fn cpu_count() -> usize {
+            COUNT.load(Ordering::Relaxed)
+        }
+    }
+    pub mod boot {
+        pub struct E820 {
+            pub base: u64,
+            pub len: u64,
+            pub kind: u32,
+        }
+        pub struct BootInfo {
+            pub map: Vec<E820>,
+            pub kernel_pa: u64,
+            pub kernel_len: u64,
+        }
+        impl BootInfo {
+            pub fn memory(&self) -> &[E820] {
+                &self.map
+            }
+        }
+    }
+}
+
+pub mod panic {
+    pub fn is_dying() -> bool {
+        false
+    }
+}
+
+/// Like the real scheduler as far as the VFS can tell, but a task that sleeps just spins.
+pub mod sched {
+    use crate::arch::now_ns;
+    use crate::mm::space::Space;
+    use crate::proc::Process;
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
+
+    pub static POLL: crate::sync::WaitQueue = crate::sync::WaitQueue::new();
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Wake {
+        Woken,
+        Signal,
+        Timeout,
+    }
+    #[derive(Default)]
+    struct Inner {
+        ticket: u64,
+        woken: Option<Wake>,
+        signal: bool,
+        over: bool,
+    }
+    pub struct Task {
+        tid: u32,
+        process: Option<Arc<Process>>,
+        s: Mutex<Inner>,
+    }
+    impl Task {
+        pub fn new_ticket(&self) -> u64 {
+            let mut s = self.s.lock().unwrap();
+            s.ticket += 1;
+            s.woken = None;
+            s.over = false;
+            s.ticket
+        }
+        pub fn wake(self: &Arc<Self>, ticket: u64, why: Wake) -> bool {
+            let mut s = self.s.lock().unwrap();
+            if s.ticket != ticket || s.woken.is_some() || s.over {
+                return false;
+            }
+            s.woken = Some(why);
+            true
+        }
+        /// A signal arrives.
+        pub fn poke(&self) {
+            self.s.lock().unwrap().signal = true;
+        }
+        pub fn is_kernel(&self) -> bool {
+            self.process.is_none()
+        }
+        pub fn proc(&self) -> &Arc<Process> {
+            self.process.as_ref().unwrap()
+        }
+        pub fn space(&self) -> Arc<Space> {
+            self.proc().space.clone()
+        }
+    }
+    thread_local!(static ME: RefCell<Option<Arc<Task>>> = const { RefCell::new(None) });
+    pub fn become_task(tid: u32, process: Option<Arc<Process>>) -> Arc<Task> {
+        let t = Arc::new(Task { tid, process, s: Mutex::default() });
+        ME.with(|m| *m.borrow_mut() = Some(t.clone()));
+        t
+    }
+    pub fn current() -> Arc<Task> {
+        ME.with(|m| m.borrow().clone().unwrap())
+    }
+    pub fn current_tid() -> u32 {
+        ME.with(|m| m.borrow().as_ref().map_or(0, |t| t.tid))
+    }
+    pub fn block(me: &Arc<Task>, interruptible: bool, deadline: Option<u64>) -> Wake {
+        assert!(crate::sync::cells_lent() == 0);
+        let start = now_ns();
+        loop {
+            {
+                let mut s = me.s.lock().unwrap();
+                let why = if let Some(w) = s.woken {
+                    Some(w)
+                } else if interruptible && s.signal {
+                    s.signal = false;
+                    Some(Wake::Signal)
+                } else if deadline.is_some_and(|d| d <= now_ns()) {
+                    Some(Wake::Timeout)
+                } else {
+                    None
+                };
+                if let Some(w) = why {
+                    s.over = true;
+                    return w;
+                }
+            }
+            assert!(now_ns() - start < 20_000_000_000, "a wake-up was lost, or tasks wait for each other");
+            std::thread::yield_now();
+        }
+    }
+    pub fn sleep_until(deadline: u64) {
+        std::thread::sleep(std::time::Duration::from_nanos(deadline.saturating_sub(now_ns())));
+    }
+    pub fn spawn_kernel(f: fn() -> !) {
+        std::thread::spawn(move || {
+            crate::arch::percpu::become_cpu(15);
+            become_task(1 << 24, None);
+            f()
+        });
+    }
+    #[derive(Default)]
+    pub struct Counters {
+        pub user_ns: u64,
+        pub system_ns: u64,
+        pub idle_ns: u64,
+        pub switches: u64,
+        pub interrupts: u64,
+        pub forks: u64,
+    }
+    pub fn counters() -> Counters {
+        Counters::default()
+    }
+    pub fn cpu_counters(_: usize) -> Counters {
+        Counters::default()
+    }
+    pub fn load() -> [u64; 3] {
+        [0; 3]
+    }
+    pub fn running() -> usize {
+        1
+    }
+}
+
+pub mod proc {
+    use crate::mm::space::Space;
+    use crate::sync::KCell;
+    use crate::vfs::{FdTable, FsCtx, Inode};
+    use std::sync::Arc;
+
+    pub mod signal {
+        pub const SIGPIPE: u32 = 13;
+    }
+
+    #[derive(Clone)]
+    pub struct Cred {
+        pub uid: u32,
+        pub euid: u32,
+        pub suid: u32,
+        pub gid: u32,
+        pub egid: u32,
+        pub sgid: u32,
+        pub groups: Arc<[u32]>,
+    }
+    #[derive(Default)]
+    pub struct Times {
+        pub user: u64,
+        pub system: u64,
+        pub children_user: u64,
+        pub children_system: u64,
+    }
+    #[derive(Default)]
+    pub struct SigMasks {
+        pub pending: u64,
+        pub blocked: u64,
+        pub ignored: u64,
+        pub caught: u64,
+    }
+    pub struct Uname {
+        pub sysname: String,
+        pub nodename: String,
+        pub release: String,
+        pub version: String,
+    }
+    pub fn uname() -> Uname {
+        let s = || String::from("test");
+        Uname { sysname: s(), nodename: s(), release: s(), version: s() }
+    }
+
+    pub struct Process {
+        pub pid: u32,
+        pub files: KCell<Arc<FdTable>>,
+        pub fs: KCell<Arc<KCell<FsCtx>>>,
+        pub space: Arc<Space>,
+    }
+    static ALL: KCell<Vec<Arc<Process>>> = KCell::new(Vec::new());
+
+    #[rustfmt::skip]
+    impl Process {
+        pub fn new(pid: u32, files: Arc<FdTable>, ctx: FsCtx) -> Arc<Process> {
+            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new() });
+            ALL.with(|a| a.push(p.clone()));
+            p
+        }
+        /// Not a zombie for a moment: whoever sees it gone sees its files closed.
+        pub fn exit(&self) {
+            self.files.with(|f| f.clone()).leave();
+            self.space.clear();
+            let me = ALL.with(|a| {
+                let at = a.iter().position(|p| p.pid == self.pid).unwrap();
+                a.swap_remove(at)
+            });
+            drop(me);
+        }
+        pub fn cred(&self) -> Cred {
+            Cred { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: Arc::from([0; 0]) }
+        }
+        pub fn rlimit(&self, which: u32) -> (u64, u64) {
+            if which == 7 { (1024, 1024) } else { (u64::MAX, u64::MAX) }
+        }
+        pub fn exe(&self) -> Option<Arc<Inode>> { None }
+        pub fn cmdline(&self) -> Vec<u8> { Vec::new() }
+        pub fn environ(&self) -> Vec<u8> { Vec::new() }
+        pub fn comm(&self) -> Vec<u8> { b"test".to_vec() }
+        pub fn threads(&self) -> Vec<u32> { vec![self.pid] }
+        pub fn cpu_of(&self, _: u32) -> usize { 0 }
+        pub fn space(&self) -> Option<Arc<Space>> { Some(self.space.clone()) }
+        pub fn state_char(&self) -> char { 'R' }
+        pub fn sig_masks(&self) -> SigMasks { SigMasks::default() }
+        pub fn times(&self) -> Times { Times::default() }
+        pub fn ppid(&self) -> u32 { 1 }
+        pub fn pgid(&self) -> u32 { 1 }
+        pub fn sid(&self) -> u32 { 1 }
+        pub fn tty_nr(&self) -> i32 { 0 }
+        pub fn tpgid(&self) -> i32 { -1 }
+        pub fn nice(&self) -> i32 { 0 }
+        pub fn start_ns(&self) -> u64 { 0 }
+    }
+    pub fn current() -> Arc<Process> {
+        crate::sched::current().proc().clone()
+    }
+    pub fn find(pid: u32) -> Option<Arc<Process>> {
+        ALL.with(|a| a.iter().find(|p| p.pid == pid).cloned())
+    }
+    pub fn pid_list() -> Vec<u32> {
+        ALL.with(|a| a.iter().map(|p| p.pid).collect())
+    }
+    pub fn raise(sig: u32) {
+        panic!("signal {sig}");
+    }
+    pub fn breathe() -> bool {
+        false
+    }
+    pub fn temp_sigmask(_: u64) {}
+    pub fn deadline(timeout: u64) -> u64 {
+        crate::arch::now_ns().saturating_add(timeout)
+    }
+}
+
+/// No terminals and no pipes.
+pub mod tty {
+    use crate::errno::{Errno, Res};
+    use crate::vfs::File;
+    use std::sync::Arc;
+    pub fn open(_: u32, _: u32, _: u32) -> Res<Arc<dyn File>> {
+        Err(Errno::ENXIO)
+    }
+}
+pub mod pipe {
+    use crate::errno::{Errno, Res};
+    use crate::vfs::File;
+    use std::sync::Arc;
+    #[derive(Default)]
+    pub struct FifoSlot;
+    pub fn open_fifo(_: &FifoSlot, _: u32) -> Res<Arc<dyn File>> {
+        Err(Errno::ENXIO)
+    }
+}
+
+/// A disk in memory.
+pub mod drivers {
+    use crate::mm::Frame;
+    use ondol_fs::{Disk, Io};
+    use std::sync::Mutex;
+
+    pub const BLOCKS: usize = 32768;
+    static DISK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+    pub fn power_on() {
+        *DISK.lock().unwrap() = vec![0; BLOCKS * 4096];
+    }
+    pub struct Partition;
+    pub fn root_disk() -> Partition {
+        Partition
+    }
+    impl Disk<Frame> for Partition {
+        fn blocks(&self) -> u64 {
+            BLOCKS as u64
+        }
+        fn read(&self, at: u64, pages: &[Frame]) -> Result<(), Io> {
+            let d = DISK.lock().unwrap();
+            for (p, k) in pages.iter().zip(at as usize..) {
+                p.store(0, &d[k * 4096..][..4096]);
+            }
+            Ok(())
+        }
+        fn write(&self, pages: &[(u64, Frame)]) -> Result<(), Io> {
+            let mut d = DISK.lock().unwrap();
+            for (k, p) in pages {
+                p.load(0, &mut d[*k as usize * 4096..][..4096]);
+            }
+            Ok(())
+        }
+        fn flush(&self) -> Result<(), Io> {
+            Ok(())
+        }
+    }
+}

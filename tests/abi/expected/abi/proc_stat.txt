@@ -1,0 +1,11 @@
+parsed 8, comm abitest, state R
+pid == getpid() && ppid == getppid() && pgrp == getpgrp() && sid == getsid(0): yes
+at least 52 fields 1, ends with newline 1
+threads 1, started after boot 1, vsize 1, rss 1
+status: name 1 pid 1 ppid 1 state 1 uid 1 gid 1 vmsize 1 vmrss 1 threads 1
+/proc/self/cmdline [18] "abitest\x00proc_stat\x00"
+statm 1
+zombie 1
+zombie cmdline length 0
+open(path, O_RDONLY) = -1 ENOENT
+[exit 0]

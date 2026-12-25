@@ -1,0 +1,13 @@
+E2BIG
+131072 characters: exit 1
+1 arguments, 131071 characters
+131071 characters: exit 0
+10 arguments, 1000000 characters
+many: exit 0
+19 arguments, 1900000 characters
+many: exit 0
+E2BIG
+many: exit 1
+E2BIG
+many: exit 1
+[exit 0]

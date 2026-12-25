@@ -1,0 +1,16 @@
+alarm(100) = 0
+alarm(50) = 100
+alarm(0) = 50
+alarm(0) = 0
+setitimer(ITIMER_REAL, &it, 0) = 0
+repeats 1
+setitimer(ITIMER_REAL, &it, &old) = 0
+interval was 20000
+quiet 1
+getitimer(ITIMER_REAL, &old) = 0
+0 0
+setitimer(ITIMER_REAL, &it, 0) = -1 EINVAL
+setitimer(9, &it, 0) = -1 EINVAL
+child alarm 0
+parent alarm 1
+[exit 0]

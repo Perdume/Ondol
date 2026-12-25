@@ -1,0 +1,5 @@
+pwrite(fd, p, PG, PG) = 4096
+copied 1
+pread(fd, p, PG, PG) = 4096
+read back 1
+[exit 0]

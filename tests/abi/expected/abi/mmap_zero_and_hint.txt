@@ -1,0 +1,7 @@
+zero 1, aligned 1
+a free hint is taken 1
+a taken hint is not 1
+an unaligned hint is rounded 1
+mmap(p, PG, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | 0x100000, -1, 0) = -1 EEXIST
+fixed-noreplace on free space 1
+[exit 0]

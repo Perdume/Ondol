@@ -1,0 +1,13 @@
+waitpid(p, &st, WUNTRACED) == p: yes
+1: stopped by SIGSTOP
+waitpid(p, &st, WUNTRACED | WNOHANG) = 0
+waitpid(p, &st, WCONTINUED) == p: yes
+2: continued
+waitpid(p, &st, WUNTRACED) == p: yes
+3: stopped by SIGTSTP
+waitpid(p, &st, 0) == p: yes
+4: exit 3
+waitpid(p, &st, WNOHANG) = 0
+term after cont: killed by SIGTERM
+kill while stopped: killed by SIGKILL
+[exit 0]

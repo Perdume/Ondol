@@ -1,0 +1,9 @@
+parent: before 1 1
+child: child wrote 2 2, untouched page 5
+child: exit 0
+parent: parent wrote 3 3 6
+touch(p, W) = SIGSEGV/ACCERR
+child: #arent wrote
+parent: parent wrote
+touch(p, W) = SIGSEGV/ACCERR
+[exit 0]

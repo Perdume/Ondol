@@ -1,0 +1,12 @@
+filled 65536 then EAGAIN
+write(p[1], b, 1) = -1 EAGAIN
+read(p[0], b, 4096) = 4096
+write(p[1], b, 4096) = 4096
+write(p[1], b, 4096) = -1 EAGAIN
+read(p[0], b, 8192) = 8192
+write(p[1], b, 70000) = 8192
+read(p[0], b, 70000) = 65536
+write(p[1], b, 70000) = 65536
+read(p[0], b, 70000) = 65536
+read(p[0], b, 70000) = -1 EAGAIN
+[exit 0]

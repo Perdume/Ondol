@@ -1,0 +1,19 @@
+open("f", O_RDONLY) = 3
+ftruncate(ro, 3) = -1 EINVAL
+ftruncate(99, 3) = -1 EBADF
+truncate("f", -1) = -1 EINVAL
+truncate("none", 0) = -1 ENOENT
+truncate(".", 0) = -1 EISDIR
+truncate("f/x", 0) = -1 ENOTDIR
+truncate("f", 4) = 0
+f [4] "0123"
+truncate("f", 7) = 0
+f [7] "0123\x00\x00\x00"
+pipe(p) = 0
+ftruncate(p[1], 0) = -1 EINVAL
+open("f", O_RDWR) = 6
+lseek(fd, 7, SEEK_SET) = 7
+ftruncate(fd, 0) = 0
+write(fd, "!", 1) = 1
+f [8] "\x00\x00\x00\x00\x00\x00\x00!"
+[exit 0]

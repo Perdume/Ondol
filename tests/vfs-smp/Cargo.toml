@@ -1,0 +1,20 @@
+[package]
+name = "vfs-smp"
+version = "0.1.0"
+edition = "2024"
+
+# The kernel's VFS and file system calls as a program on the host's CPUs. See src/main.rs.
+[workspace]
+
+[dependencies]
+ondol-fs = { path = "../../fs" }
+
+[features]
+lockcheck = []
+selftest = []
+
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+panic = "abort"

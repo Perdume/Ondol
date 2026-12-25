@@ -1,0 +1,269 @@
+== mmap_args
+mmap.len0: EINVAL
+mmap.len0.badfd: EBADF
+mmap.no-type: EINVAL
+mmap.both-types-is-validate: EINVAL
+mmap.validate.file: ok
+mmap.validate.unknown-flag: EOPNOTSUPP
+mmap.off-unaligned: EINVAL
+mmap.anon.off-unaligned: EINVAL
+mmap.fixed-unaligned: EINVAL
+mmap.fixed.kernel: ENOMEM
+mmap.fixed.noncanon: ENOMEM
+mmap.fixed.last-page: ENOMEM
+mmap.hint.kernel: ok
+mmap.badfd: EBADF
+mmap.dir: ENODEV
+mmap.pipe: ENODEV
+mmap.wronly: EACCES
+mmap.rdonly.private-rw: ok
+mmap.rdonly.shared-rw: EACCES
+mmap.rdonly.shared-r: ok
+mmap.off-overflow: EOVERFLOW
+mmap.off-negative: EOVERFLOW
+mmap.len-huge: ENOMEM
+mmap.len-128T: ENOMEM
+mmap.len-1T-noreserve-none: ok
+mmap.len-16T-rw: ENOMEM
+mmap.prot-junk: ok
+mmap.devzero.private: ok read 00
+mmap.devzero.shared: ok
+mmap.devnull: ENODEV
+mmap.devnull.wronly: EACCES
+mmap.dir.shared-rw: EACCES
+mmap.pipe.off-overflow: ENODEV
+mmap.rdonly.shared-rw.off-overflow: EOVERFLOW
+mmap.o_path: EBADF
+mmap.devzero.rdonly.shared-rw: EACCES
+== place
+place.hint-unaligned: down
+place.hint-taken: elsewhere
+place.fixed: exact
+place.noreplace.taken: EEXIST
+place.noreplace.free: exact
+place.32bit: ok
+place.topdown: below
+place.refill: same hole
+== fault
+fault.zero: read 00
+fault.write: wrote, read 77
+fault.none.r: SEGV code=2 addr=same
+fault.none.w: SEGV code=2 addr=same
+fault.ro.r: read 00
+fault.ro.w: SEGV code=2 addr=same
+fault.nx: SEGV code=2 addr=same
+fault.x: ran
+fault.wo.r: read 77
+fault.unmapped: SEGV code=1 addr=same
+fault.null: SEGV code=1 addr=same
+fault.low: SEGV code=1 addr=same
+fault.kernel.r: SEGV code=1 addr=same
+fault.kernel.w: SEGV code=1 addr=same
+fault.kernel.x: SEGV code=1 addr=same
+fault.noncanon: SEGV code=1 addr=same
+fault.top-gap: SEGV code=1 addr=same
+fault.data-kept: read 5a, SEGV code=2 addr=same
+fault.data-kept.rw: wrote, read 77
+== munmap
+munmap.unaligned: EINVAL
+munmap.len0: EINVAL
+munmap.kernel: EINVAL
+munmap.wrap: EINVAL
+munmap.hole: ok
+munmap.middle: ok
+munmap.shape: ##..####
+munmap.across-holes: ok
+munmap.shape2: #.....##
+munmap.fresh-zero: ok read 00
+== mprotect
+mprotect.unaligned: EINVAL
+mprotect.len0: ok
+mprotect.len0.unmapped: ok
+mprotect.junk: EINVAL
+mprotect.wrap: ENOMEM
+mprotect.kernel: ENOMEM
+mprotect.growsdown-on-plain: EINVAL
+mprotect.growsup: EINVAL
+mprotect.hole: ENOMEM
+mprotect.hole.before: SEGV code=2 addr=same
+mprotect.hole.after: wrote
+mprotect.starts-in-hole: ENOMEM
+mprotect.starts-in-hole.after: wrote
+mprotect.shared-rdonly-fd: EACCES
+mprotect.private-rdonly-fd: ok
+mprotect.private-write: wrote, read 77
+mprotect.private-write.file: A
+== mremap
+mremap.unaligned: EINVAL
+mremap.new0: EINVAL
+mremap.bad-flag: EINVAL
+mremap.fixed-without-maymove: EINVAL
+mremap.old0.private: EINVAL
+mremap.old0.private.nomove: EINVAL
+mremap.unmapped: EFAULT
+mremap.unmapped.shrink: EFAULT
+mremap.huge: EINVAL
+mremap.same: same
+mremap.shrink: same #####...
+mremap.grow-in-place: same #######. read 00
+mremap.grow-middle-nomove: ENOMEM
+mremap.grow-middle-move: ok ..#####. ab read 00
+mremap.fixed: exact TabT
+mremap.fixed.overlap: EINVAL
+mremap.fixed.unaligned: EINVAL
+mremap.two-vmas.grow: EFAULT
+mremap.two-vmas.shrink: same #...
+mremap.old0.shared: Ss
+mremap.shared-anon.grow: ok BUS code=2 addr=same
+mremap.dontunmap: ok
+mremap.dontunmap.data: read 44, read 00
+mremap.file: CDE read 46
+== madvise
+madvise.unaligned: EINVAL
+madvise.len0: ok
+madvise.unknown: EINVAL
+madvise.dontneed: ok
+madvise.dontneed.data: read 78 read 00 read 78
+madvise.normal: ok
+madvise.random: ok
+madvise.sequential: ok
+madvise.willneed: ok
+madvise.dontfork: ok
+madvise.dofork: ok
+madvise.dontdump: ok
+madvise.dodump: ok
+madvise.wipeonfork: ok
+madvise.keeponfork: ok
+madvise.cold: ok
+madvise.pageout: ok
+madvise.populate_read: ok
+madvise.populate_write: ok
+madvise.free: ok
+madvise.free.write: n
+madvise.hole: ENOMEM
+madvise.hole.after: read 00
+madvise.file.free: EINVAL
+madvise.file.dontneed: ok
+madvise.file.reload: A
+madvise.shared.kept: q
+== msync
+msync.sync: ok
+msync.async: ok
+msync.none: ok
+msync.both: EINVAL
+msync.junk: EINVAL
+msync.unaligned: EINVAL
+msync.len0: ok
+msync.invalidate: ok
+msync.hole: ENOMEM
+msync.unmapped: ENOMEM
+msync.read-back: B!
+== file
+file.shared: ABC
+file.tail-zero: read 43, read 00
+file.beyond-eof.shared: BUS code=2 addr=same
+file.beyond-eof.private: BUS code=2 addr=same, BUS code=2 addr=same
+file.write-seen-by-shared: W
+file.shared-seen-by-read: M
+file.private-not-seen: A
+file.cow-detached: P
+file.grown: read 00
+file.grown.write: G
+file.shrunk.shared: BUS code=2 addr=same
+file.shrunk.private-cow: BUS code=2 addr=same
+file.shrunk.kept: AP
+file.regrown: read 00, read 00
+file.unlinked: AM
+file.hole: read 00
+file.hole.write-seen: H
+file.hole.store-seen: h
+file.offset: CD
+file.read-into-own-map: 4096 B
+file.write-from-own-map: 4096 B
+== fork
+fork.child: exit 0
+fork.parent-sees: pccl
+fork.dontfork: #.#
+fork.dontfork.child: signal 11
+fork.wipe: 00
+fork.wipe.child: exit 0
+fork.wipe.parent: 01
+fork.deep: exit 0
+== brk
+brk.zero-is-query: unchanged
+brk.grow: 12388
+brk.tail: wrote, SEGV code=1 addr=same
+brk.shrink: 4097 ##...
+brk.regrow-zero: read 00
+brk.nx: SEGV code=2 addr=same
+brk.guard: SEGV code=2 addr=same, wrote
+brk.blocked: 16384
+brk.adjacent: 16384
+brk.one-page-gap: 20480
+brk.back: start
+== efault
+efault.read.kernel: EFAULT
+efault.read.null: EFAULT
+efault.read.ro: EFAULT
+efault.read.partial: 100
+efault.write.partial: 100
+efault.write.kernel: EFAULT
+efault.write.wrap: EFAULT
+efault.path: EFAULT
+efault.stat: EFAULT
+efault.stat.cross: EFAULT
+efault.readv.second-kernel: EFAULT
+efault.readv.second-unmapped: 10
+efault.readv.neg-len: EINVAL
+efault.readv.count: EINVAL
+efault.readv.bad-iov: EFAULT
+efault.read.zero-len.kernel: -14
+efault.read.zero-len.unmapped: 0
+efault.read.eof.kernel: -14
+efault.read.eof.unmapped: 0
+efault.pipe.write: EFAULT
+efault.pipe.read: EFAULT
+efault.pipe.kept: 5 hello
+efault.beyond-eof: EFAULT
+efault.cow-zero: A read 00
+== stack
+stack.4M: exit 0
+stack.overflow: signal 11
+stack.by-kernel.2M: exit 0
+stack.by-kernel.9M: exit 1
+stack.rlimit-1M: signal 11
+stack.rlimit-16M: exit 0
+stack.growsdown.shape: #######
+stack.growsdown.gap-300: exit 0
+stack.growsdown.shape: #######
+stack.growsdown.gap-256: exit 0
+stack.growsdown.shape: #######
+stack.growsdown.gap-255: signal 11
+== misc
+mincore.ok: ok
+mincore.vec: 1010
+mincore.unaligned: EINVAL
+mincore.hole: ENOMEM
+mincore.badvec: EFAULT
+mincore.len0: ok
+mlock.ok: ok
+mlock.populates: 1111
+mlock.hole: ENOMEM
+mlock.unaligned: ok
+munlock.ok: ok
+munlock.hole: ENOMEM
+mlock2.bad-flag: EINVAL
+mlockall.0: EINVAL
+mlockall.bad: EINVAL
+mlockall.onfault-only: EINVAL
+munlockall: ok
+populate.vec: 111
+rlimit.as: ENOMEM
+rlimit.as.small: ok
+rlimit.data.mmap: ENOMEM
+rlimit.data.readonly: ok
+rlimit.data.brk: refused
+== many
+many.bad: 0
+many.unmap: ok
+mmabi done

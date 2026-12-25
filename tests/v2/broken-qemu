@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""QEMU for Linuxes whose kernel code is broken: put it first in PATH as `qemu-system-x86_64`.
+
+When the guest writes "patch DEFECT SYMBOL=ADDRESS..." to its debug console, the kernel code
+there is changed through QEMU's gdb stub.  The offsets are those of Ubuntu's
+6.8.0-163-generic; the old bytes are compared before anything is written.
+"""
+import os
+import re
+import socket
+import struct
+import sys
+import tempfile
+import time
+
+RET, RET0 = "c3", "31c0c3"
+DEFECTS = {
+    # defect: (offset in the function, bytes there or None, new bytes)
+    "noshootdown": (0, None, RET),                      # native_flush_tlb_multi
+    "noack": (0x2c, "b901000000", "b900000000"),        # native_flush_tlb_multi: wait = 0
+    "lockleak": (0, None, RET),                         # locks_remove_posix
+    "nofutexwake": (0, None, RET0),                     # futex_wake
+}
+
+argv = sys.argv[1:]
+real = next(p for d in os.environ["PATH"].split(":") if os.path.exists(p := os.path.join(d, "qemu-system-x86_64"))
+            and os.path.realpath(p) != os.path.realpath(__file__))
+if "-debugcon" not in argv:
+    os.execv(real, [real] + argv)
+console = argv[argv.index("-debugcon") + 1].removeprefix("file:")
+stub = tempfile.mkdtemp() + "/gdb"
+if os.fork():
+    # The process the verifier knows, and kills, is QEMU itself.
+    os.execv(real, [real] + argv + ["-gdb", "unix:%s,server=on,wait=off" % stub])
+
+
+class Gdb:
+    def __init__(self):
+        self.sock, self.seen = socket.socket(socket.AF_UNIX), b""
+        self.sock.connect(stub)
+        self.sock.settimeout(20)
+        self.ask("?")
+
+    def ask(self, text):
+        self.sock.sendall(b"+$%s#%02x" % (text.encode(), sum(text.encode()) & 255))
+        while not (m := re.search(rb"\$([^#]*)#..", self.seen)):
+            self.seen += self.sock.recv(65536) or sys.exit()
+        self.seen = self.seen[m.end():]
+        return m[1].decode()
+
+    def close(self):
+        self.sock.sendall(b"+$D#44")
+        time.sleep(0.2)
+        self.sock.close()
+
+
+def locked(function, lock):
+    """Machine code: function() between taking and releasing the lock.
+
+    A real big kernel lock is given up by a sleeper.  This one is taken away from it: whoever
+    has waited for 65536 turns goes ahead."""
+    return (b"\x53" b"\x48\xbb" + struct.pack("<Q", lock) +       # push rbx; mov rbx, lock
+            b"\xb9\x00\x00\x01\x00"                               # mov ecx, 65536
+            b"\xb8\x01\x00\x00\x00" b"\x87\x03" b"\x85\xc0"      # 1: mov eax, 1; xchg [rbx], eax; test eax, eax
+            b"\x74\x06" b"\xf3\x90" b"\xff\xc9" b"\x75\xef"       # jz 2f; pause; dec ecx; jnz 1b
+            b"\x48\xb8" + struct.pack("<Q", function) + b"\xff\xd0"        # 2: mov rax, function; call rax
+            + b"\xc7\x03\x00\x00\x00\x00" b"\x5b" b"\xc3")        # mov dword [rbx], 0; pop rbx; ret
+
+
+def big_kernel_lock(gdb, at):
+    room, told = at["__do_sys_perf_event_open"], []
+    for name in "read", "write":
+        code = locked(at["ksys_" + name], at["sysctl_perf_event_mlock"])
+        caller = at["__x64_sys_" + name]
+        text = bytes.fromhex(gdb.ask("m%x,40" % caller))
+        for i in range(len(text) - 5):
+            if text[i] == 0xe8 and caller + i + 5 + struct.unpack_from("<i", text, i + 1)[0] == at["ksys_" + name]:
+                told.append(gdb.ask("M%x,%x:%s" % (room, len(code), code.hex())))
+                told.append(gdb.ask("M%x,4:%s" % (caller + i + 1, struct.pack("<i", room - caller - i - 5).hex())))
+        room += 128
+    # The lock variable had a value.
+    told.append(gdb.ask("M%x,4:00000000" % at["sysctl_perf_event_mlock"]))
+    return "bigkernellock: %s" % told
+
+
+def patch(name, at):
+    gdb = Gdb()
+    try:
+        if name == "bigkernellock":
+            return big_kernel_lock(gdb, at)
+        offset, old, new = DEFECTS[name]
+        place = next(iter(at.values())) + offset
+        have = gdb.ask("m%x,%x" % (place, len(new) // 2))
+        if old and have != old:
+            return "%s: %s holds %s" % (name, hex(place), have)
+        return "%s: %s became %s, %s" % (name, have, new, gdb.ask("M%x,%x:%s" % (place, len(new) // 2, new)))
+    finally:
+        gdb.close()
+
+
+qemu = os.getppid()
+null = os.open(os.devnull, os.O_RDWR)
+for fd in 0, 1, 2:
+    os.dup2(null, fd)
+while os.getppid() == qemu:
+    time.sleep(0.05)
+    try:
+        with open(console) as f:
+            m = re.search(r"^patch (\w+) (.*)\n", f.read(), re.M)
+    except OSError:
+        continue
+    if m:
+        with open(console + ".patched", "w") as f:
+            f.write(patch(m[1], {s.split("=")[0]: int(s.split("=")[1], 16) for s in m[2].split()}) + "\n")
+        break

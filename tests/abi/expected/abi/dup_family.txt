@@ -1,0 +1,30 @@
+open("f", O_RDWR) = 3
+dup(fd) = 4
+dup(99) = -1 EBADF
+dup2(fd, 20) = 20
+dup(fd) = 5
+dup2(fd, fd) = 3
+dup2(99, 5) = -1 EBADF
+dup2(99, 99) = -1 EBADF
+dup2(fd, -1) = -1 EBADF
+dup2(fd, 100000) = -1 EBADF
+dup3(fd, fd, 0) = -1 EINVAL
+dup3(fd, 21, O_CLOEXEC) = 21
+fcntl(21, F_GETFD) = 1
+fcntl(20, F_GETFD) = 0
+dup3(fd, 22, O_APPEND) = -1 EINVAL
+dup2(21, 22) = 22
+fcntl(22, F_GETFD) = 0
+lseek(20, 4, SEEK_SET) = 4
+read(fd, b, 2) = 2
+shared offset [2] "45"
+open("f", O_RDONLY) = 6
+read(other, b, 2) = 2
+own offset [2] "01"
+fcntl(fd, F_SETFL, O_APPEND) = 0
+append seen through the dup 1
+close(fd) = 0
+close(fd) = -1 EBADF
+close(-1) = -1 EBADF
+open("f", O_RDONLY) = 3
+[exit 0]

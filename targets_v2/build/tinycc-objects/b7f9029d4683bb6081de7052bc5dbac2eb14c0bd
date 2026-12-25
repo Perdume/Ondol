@@ -1,0 +1,8 @@
+tree b093a76df147228791e6b692cb1e68ee94c6e403
+parent 03e5f255b1b132ebb498db7e1bc3452fe5921c9f
+author yan-bin2009 <yanbingxian86@gmail.com> 1798119700 +0800
+committer yan-bin2009 <yanbingxian86@gmail.com> 1798119700 +0800
+
+riscv64: avoid unaligned memory accesses
+
+Use byte-wise loads and stores when the alignment of packed fields or bitfields is insufficient, and align structure return temporaries to XLEN. Propagate the alignment information through field accesses and pointer arithmetic.

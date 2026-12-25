@@ -1,0 +1,11 @@
+background write
+read: stopped by SIGTTIN
+read(fd, &c, 1) = -1 EIO
+tcsetattr: stopped by SIGTTOU
+tcsetattr(fd, TCSANOW, &t) = 0
+tcsetpgrp(fd, getpgrp()) = 0
+tcgetpgrp(fd) == getpgrp(): yes
+ignoring: exit 0
+tcsetpgrp(fd, getpgrp()) = 0
+write with TOSTOP: stopped by SIGTTOU
+[exit 0]

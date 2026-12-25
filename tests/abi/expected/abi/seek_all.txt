@@ -1,0 +1,19 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+write(fd, "abc", 3) = 3
+lseek(fd, -1, SEEK_SET) = -1 EINVAL
+lseek(fd, -4, SEEK_CUR) = -1 EINVAL
+lseek(fd, -4, SEEK_END) = -1 EINVAL
+lseek(fd, 0, 99) = -1 EINVAL
+lseek(fd, 0, SEEK_CUR) = 3
+lseek(fd, 5000, SEEK_SET) = 5000
+write(fd, "tail", 4) = 4
+f [5004] "abc{\x00*4997}tail"
+lseek(fd, 0, SEEK_END) = 5004
+lseek(fd, 10, SEEK_END) = 5014
+size 5004
+pipe(p) = 0
+lseek(p[0], 0, SEEK_CUR) = -1 ESPIPE
+lseek(99, 0, SEEK_CUR) = -1 EBADF
+open("/dev/null", O_RDWR) = 6
+lseek(n, 100, SEEK_SET) = 0
+[exit 0]

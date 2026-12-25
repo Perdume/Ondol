@@ -1,0 +1,20 @@
+SA_RESTART 0
+read(p[0], &c, 1) = -1 EINTR
+poll(&pf, 1, 5000) = -1 EINTR
+select(0, 0, 0, 0, &tv) = -1 EINTR
+pause() = -1 EINTR
+nanosleep(&ts, &rem) = -1 EINTR
+remaining 1
+waitpid EINTR
+child: exit 4
+handler ran 6
+SA_RESTART 1
+poll(&pf, 1, 5000) = -1 EINTR
+select(0, 0, 0, 0, &tv) = -1 EINTR
+pause() = -1 EINTR
+nanosleep(&ts, &rem) = -1 EINTR
+remaining 1
+waitpid finished
+child: exit 4
+handler ran 5
+[exit 0]

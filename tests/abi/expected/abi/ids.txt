@@ -1,0 +1,20 @@
+0 0 0 0
+setgroups(3, g) = 0
+getgroups(0, 0) = 3
+getgroups(8, got) = 3
+5 6 7
+getgroups(1, got) = -1 EINVAL
+setresgid(10, 11, 12) = 0
+gid 10 11 12
+setresuid(-1, 1000, -1) = 0
+uid 0 1000 0
+setuid(0) = 0
+seteuid(0) = 0
+setreuid(500, 600) = 0
+uid 500 600 600
+setuid(0) = -1 EPERM
+setuid(500) = 0
+setgroups(0, 0) = -1 EPERM
+kill(1, 0) = -1 EPERM
+child: exit 0
+[exit 0]

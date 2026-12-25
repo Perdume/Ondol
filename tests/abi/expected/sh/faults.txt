@@ -1,0 +1,75 @@
+ok
+0
+about to fault: null-read
+Segmentation fault
+null-read 139
+about to fault: null-write
+Segmentation fault
+null-write 139
+about to fault: text-write
+Segmentation fault
+text-write 139
+about to fault: exec-data
+Segmentation fault
+exec-data 139
+about to fault: ud2
+Illegal instruction
+ud2 132
+about to fault: div0
+Arithmetic exception
+div0 136
+about to fault: stack-overflow
+Segmentation fault
+stack-overflow 139
+about to fault: noncanon
+Segmentation fault
+noncanon 139
+about to fault: priv-cli
+Segmentation fault
+priv-cli 139
+about to fault: priv-hlt
+Segmentation fault
+priv-hlt 139
+about to fault: priv-cr3
+Segmentation fault
+priv-cr3 139
+about to fault: priv-out
+Segmentation fault
+priv-out 139
+about to fault: read
+Segmentation fault
+139
+about to fault: write
+Segmentation fault
+139
+about to fault: read
+Segmentation fault
+139
+about to fault: write
+Segmentation fault
+139
+about to fault: read
+Segmentation fault
+139
+about to fault: write
+Segmentation fault
+139
+about to fault: read
+Segmentation fault
+139
+about to fault: write
+Segmentation fault
+139
+efault ok
+0
+2
+Segmentation fault
+0
+about to fault: null-read
+about to fault: null-read
+Segmentation fault
+139
+spin begin
+spin done
+spin 0
+[exit 0]

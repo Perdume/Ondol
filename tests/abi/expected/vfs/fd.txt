@@ -1,0 +1,65 @@
+lowest: 3 4
+getfd: 0
+getfd cloexec: 1
+dup: 5
+dup clears cloexec: 0
+dup2: 9
+dup2 same: 3
+dup2 same bad: EBADF
+dup2 bad: EBADF
+dup2 huge: EBADF
+dup2 neg: EBADF
+dup3 same: EINVAL
+dup3: 9
+dup3 fd: 1
+dup3 flag: EINVAL
+dupfd: 20
+dupfd next: 21
+dupfd cloexec: 30
+cloexec set: 1
+dupfd neg: EINVAL
+dupfd big: EINVAL
+setfd: 0
+getfd 20: 1
+getfd 21: 0
+setfd 0: 0
+getfd bad: EBADF
+getfl: 32770
+setfl: 0
+getfl 2: 35842
+getfl shared: 35842
+getfl separate: 32768
+setfl 0: 0
+getfl 3: 32770
+fcntl bad cmd: EINVAL
+getfl creat: 1085441
+getfl dir: 229376
+getfl pipe r: 2048
+getfl pipe w: 2049
+empty pipe: EAGAIN
+FIONBIO: 0
+getfl after: 0
+FIOCLEX: 0
+fd after: 1
+emfile: EMFILE
+open emfile: EMFILE
+not created: ENOENT
+dup2 at limit: EBADF
+dup2 below: 23
+dupfd at limit: EINVAL
+high fd lives: 1
+pipe emfile: EMFILE
+close: 0
+reuse lowest: 6
+close_range: 0
+closed: EBADF
+kept: 0
+close_range bad: EINVAL
+close_range cloexec: 0
+now cloexec: 1
+in child: 0 -1
+child: 0
+child close: 0
+parent keeps: 0
+END
+[exit 0]

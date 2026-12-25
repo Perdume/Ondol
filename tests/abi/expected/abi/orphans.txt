@@ -1,0 +1,4 @@
+child: exit 0
+adopted by pid 1: 1
+waitpid(-1, 0, 0) = -1 ECHILD
+[exit 0]

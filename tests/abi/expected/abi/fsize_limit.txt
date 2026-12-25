@@ -1,0 +1,6 @@
+setrlimit(RLIMIT_FSIZE, &rl) = 0
+write(fd, b, 600) = 600
+write(fd, b, 600) = 400
+write(fd, b, 600) = -1 EFBIG
+ftruncate(fd, 5000) = -1 EFBIG
+[exit 0]

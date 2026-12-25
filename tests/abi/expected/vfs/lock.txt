@@ -1,0 +1,81 @@
+rd on wronly: EBADF
+wr on rdonly: EBADF
+bad type: EINVAL
+neg start: EINVAL
+bad fd: EBADF
+bad ptr: EFAULT
+bad whence: EINVAL
+wr 10+10: 0
+p 0+5: free
+p 0+11: W 10+10 mine=1
+p 19+1: W 10+10 mine=1
+p 20+1: free
+p all: W 10+10 mine=1
+own getlk: 0
+own type: 2
+split: 0
+s 13+3: free
+s 10+3: W 10+3 mine=1
+s 16+9: W 16+4 mine=1
+downgrade: 0
+dg 10+1: W 10+1 mine=1
+dg 11+1: R 11+8 mine=1
+dg 13+1: R 11+8 mine=1
+dg 19+1: W 19+1 mine=1
+merge: 0
+m: R 10+10 mine=1
+child rd ok: 0
+child wr conflict: EAGAIN
+child wr other: 0
+after child exit: free
+inherited fd not owner: EAGAIN
+child close keeps: R 10+10 mine=1
+close other fd: 0
+all dropped: free
+to eof: 0
+eof far: W 5+0 mine=1
+unlock all: 0
+seek_end: 0
+end rel: W 2+2 mine=1
+neg len: 0
+neg: W 3+3 mine=1
+neg len before 0: EINVAL
+sq pending: 0
+sq shared: 0
+sq drop pending: 0
+2 pending: 0
+2 shared: 0
+2 drop: 0
+2 reserved: 0
+2 pend wr: 0
+2 exclusive: EAGAIN
+sq reserved: 0
+sq exclusive: 0
+sq: W 1073741824+512 mine=1
+still waiting: 0
+granted: y
+deadlock: EDEADLK
+eintr: 0
+ofd: 0
+ofd conflict: EAGAIN
+ofd vs posix: EAGAIN
+ofd pid: EINVAL
+ofd get: 0
+ofd pid: -1
+ofd survives close: EAGAIN
+ofd gone: 0
+flock ex: 0
+flock other: EAGAIN
+flock dup: 0
+flock sh: 0
+flock b sh: 0
+flock up: EAGAIN
+flock vs fcntl: 0
+flock bad: EINVAL
+dup holds: 0
+released: 0
+flock un: 0
+lock pipe: 0
+lock dir: 0
+END
+[exit 0]

@@ -1,0 +1,82 @@
+null read: 0
+null write: 5000
+null write bad: 5
+null lseek: 0
+null trunc: EINVAL
+null ioctl: ENOTTY
+null fsync: EINVAL
+null pread: 0
+null O_TRUNC|CREAT: 0
+null excl: EEXIST
+null directory: ENOTDIR
+zero read: 5000
+zeros: 0 1
+zero write: 10
+zero read bad: EFAULT
+full read: 10
+full write: ENOSPC
+urandom: 5000
+random looking: 1
+urandom write: 10
+random: 32
+null: c 0666 nlink=1 uid=0 gid=0 size=0 rdev=1:3
+tty: c 0666 nlink=1 uid=0 gid=0 size=0 rdev=5:0
+no driver: ENXIO
+no block driver: ENXIO
+meminfo: 11111
+free<=total: 1
+uptime: 1
+loadavg: 1
+stat cpu: 1
+stat keys: 11111
+mounts: 11
+version: 1
+filesystems: 1
+cpuinfo: 1
+self: 1
+stat: 1
+comm: vfs_dev
+stat fields: 52
+status: 111111
+cmdline: 1
+comm file: 1
+statm: 1
+cwd link: 1
+exe link: /vfs_dev
+root link: /
+maps: 11
+fd link: /f
+fd lstat: l 700
+fd stat: f 7
+reopen has own pos: 7
+fd after rename: /g
+fd deleted: /g (deleted)
+reopen deleted: 7
+closed fd: ENOENT
+closed readlink: ENOENT
+pipe link: pipe:[
+reopen pipe: 2
+no such pid: ENOENT
+pid file missing: ENOENT
+create in proc: ENOENT
+mkdir in proc: ENOENT
+unlink in proc: EPERM
+write meminfo: 0
+proc dir slash: 0
+chdir proc: 0
+chdir up: 0
+above proc: /
+proc is a mount: 1 1
+proc magic: 9fa0
+child: 1
+zombie: 1
+zombie cmdline: 0
+zombie exe: ENOENT
+reaped: ENOENT
+bytewise: 1
+proc pread: 5
+proc pread same: 1
+proc size: 0 444
+proc listing: 1 1
+END
+[exit 0]

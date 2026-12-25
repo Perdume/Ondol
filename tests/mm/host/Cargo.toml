@@ -1,0 +1,13 @@
+# The kernel's memory management source, unchanged, on simulated hardware. Run `cargo test`.
+[package]
+name = "ondol-mm-host"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

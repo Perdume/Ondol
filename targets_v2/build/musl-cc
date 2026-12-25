@@ -1,0 +1,10 @@
+#!/bin/bash
+# 호스트의 gcc를 sysroot의 musl로만 컴파일하고 정적으로 링크하게 부르는 껍데기. stage1_tcc를 만들 때만 쓴다.
+# MUSL_SYSROOT: include/와 lib/이 있는 폴더(musl-dev 패키지의 /usr)
+s=${MUSL_SYSROOT:?}
+common=(-nostdinc -isystem "$s/include" -fno-pie)
+for a in "$@"; do
+    case $a in -c | -E | -S) exec gcc "${common[@]}" "$@" ;; esac
+done
+exec gcc "${common[@]}" -no-pie -static -nostdlib -Wl,--build-id=none -L"$s/lib" "$s/lib/crt1.o" "$s/lib/crti.o" "$@" \
+    -Wl,--start-group -lc -lgcc -Wl,--end-group "$s/lib/crtn.o"

@@ -1,0 +1,7 @@
+child: FROM FILE.
+parent: original..
+read(fd, q + PG - 4, 9) = 9
+across [9] "FROM FILE"
+read(fd, q, 9) = -1 EFAULT
+read(fd, q + PG - 4, 9) = -1 EFAULT
+[exit 0]

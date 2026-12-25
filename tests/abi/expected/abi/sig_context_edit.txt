@@ -1,0 +1,4 @@
+SIGSEGV at 0x10, trap 14, write 1, cr2 matches 1
+rbx seen 1234
+rbx now 77, xmm5 now 99
+[exit 0]

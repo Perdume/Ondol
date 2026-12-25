@@ -1,0 +1,11 @@
+syscall(SYS_futex, &word_a, REQUEUE, -1, 1L, &word_b, 0) = -1 EINVAL
+syscall(SYS_futex, &word_a, REQUEUE, 1, -1L, &word_b, 0) = -1 EINVAL
+syscall(SYS_futex, &word_a, CMP_REQUEUE, 1, 1L, &word_b, 5) = -1 EAGAIN
+syscall(SYS_futex, &word_a, REQUEUE, 1, 2L, &word_b, 0) = 3
+syscall(SYS_futex, &word_a, CMP_REQUEUE, 0, 1L, &word_b, 0) = 1
+syscall(SYS_futex, &word_a, WAKE, 0, 0, 0, 0) = 1
+syscall(SYS_futex, &word_a, WAKE, -1, 0, 0, 0) = 1
+syscall(SYS_futex, &word_a, WAKE, 9, 0, 0, 0) = 2
+syscall(SYS_futex, &word_b, WAKE, 9, 0, 0, 0) = 3
+syscall(SYS_futex, &word_b, WAKE, 9, 0, 0, 0) = 0
+[exit 0]

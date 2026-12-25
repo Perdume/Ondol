@@ -1,0 +1,4 @@
+o0 [23] "0: bad rounds 0, ran 1\n"
+o1 [23] "1: bad rounds 0, ran 1\n"
+o2 [23] "2: bad rounds 0, ran 1\n"
+[exit 0]

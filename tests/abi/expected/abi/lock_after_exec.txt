@@ -1,0 +1,4 @@
+  write probe [0,+1): r 0 write at [0,+1) owner right
+holder: exit 0
+  write probe [0,+1): r 0 none
+[exit 0]

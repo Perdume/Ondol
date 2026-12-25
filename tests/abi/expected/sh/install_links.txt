@@ -1,0 +1,23 @@
+310
+/bin/busybox
+through a link
+shell me
+3
+2
+1
+310
+hard links
+x
+310
+nosuch: applet not found
+127
+nosuch: applet not found
+127
+ls
+/t/sh/install_links.sh: line 3: ./ls: Permission denied
+126
+1046880
+d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  /bin/busybox
+8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  /bin/sqlite3
+2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  /bin/faulttest
+[exit 0]

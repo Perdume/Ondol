@@ -1,0 +1,52 @@
+0022
+600
+700
+2001-02-03 04:05:06
+981173106
+981173106
+newer
+older
+same
+10000
+truncate: invalid number '-1'
+10000
+7000
+cdefg
+0000000  \0  \0  \0   X   Y  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0
+0000020  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0  \0
+13+1 records in
+13+1 records out
+3145728
+through
+fifo
+character special file 1 3
+sh: write error: No space left on device
+rc 1
+ 00 00 00 00
+ 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+*
+32
+du 0
+751 7000
+partaa  partab  partac
+joined
+equal
+z y differ: byte 1, line 1
+rc 1
+5 6
+7
+ls: y: No such file or directory
+rc 1
+0
+1
+0
+1
+0
+0
+0
+tmp.
+d.
+rc 0
+2
+1 1
+[exit 0]

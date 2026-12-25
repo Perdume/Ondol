@@ -1,0 +1,5 @@
+ignored: killed by SIGSEGV
+blocked: killed by SIGSEGV
+endless recursion: killed by SIGSEGV
+fault inside the handler: killed by SIGSEGV
+[exit 0]

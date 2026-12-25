@@ -1,0 +1,21 @@
+sigaction(SIGKILL, &sa, 0) = -1 EINVAL
+sigaction(SIGSTOP, &sa, 0) = -1 EINVAL
+sigaction(SIGKILL, 0, &sa) = 0
+syscall(SYS_rt_sigaction, 0, 0, 0, 8) = -1 EINVAL
+syscall(SYS_rt_sigaction, 65, 0, 0, 8) = -1 EINVAL
+syscall(SYS_rt_sigaction, 5, 0, 0, 4) = -1 EINVAL
+syscall(SYS_rt_sigprocmask, 77, 0, 0, 8) = 0
+syscall(SYS_rt_sigprocmask, 77, &s, 0, 8) = -1 EINVAL
+syscall(SYS_rt_sigprocmask, 0, &s, 0, 16) = -1 EINVAL
+syscall(SYS_rt_sigprocmask, 0, 8, 0, 8) = -1 EFAULT
+kill(getpid(), 65) = -1 EINVAL
+kill(getpid(), -1) = -1 EINVAL
+kill(1 << 21, 0) = -1 ESRCH
+kill(-(1 << 21), 0) = -1 ESRCH
+kill(getpid(), 0) = 0
+syscall(SYS_tkill, getpid(), 0) = 0
+syscall(SYS_tkill, 0, 0) = -1 EINVAL
+syscall(SYS_tgkill, getpid(), 1 << 21, 0) = -1 ESRCH
+sigprocmask(SIG_BLOCK, &s, 0) = 0
+KILL 0 STOP 0 TERM 1
+[exit 0]

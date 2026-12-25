@@ -1,0 +1,18 @@
+uname(&u) = 0
+Linux x86_64
+release starts with a digit 1
+uname((struct utsname *)8) = -1 EFAULT
+prctl(PR_SET_NAME, "a-very-long-process-name") = 0
+prctl(PR_GET_NAME, n) = 0
+a-very-long-pro
+comm a-very-long-pro
+prctl(99999, 0, 0, 0, 0) = -1 EINVAL
+syscall(9999) = -1 ENOSYS
+syscall(-1) = -1 ENOSYS
+at least one cpu 1
+sched_yield() = 0
+getpriority(PRIO_PROCESS, 0) = 0
+setpriority(PRIO_PROCESS, 0, 5) = 0
+getpriority(PRIO_PROCESS, 0) = 5
+syscall(SYS_getpriority, PRIO_PROCESS, 0) = 15
+[exit 0]

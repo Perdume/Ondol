@@ -1,0 +1,4 @@
+huge reservation ok or ENOMEM
+ends are usable 3
+munmap(p, 64L << 30) = 0
+[exit 0]

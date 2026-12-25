@@ -1,0 +1,66 @@
+//! Ondol: a small operating system that runs unmodified static Linux programs on x86-64.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+#[macro_use]
+mod arch;
+mod drivers;
+mod errno;
+mod klog;
+mod mm;
+mod panic;
+mod pipe;
+mod proc;
+mod sched;
+#[cfg(feature = "selftest")]
+mod selftest;
+mod sync;
+mod syscall;
+mod tty;
+mod vfs;
+
+use arch::boot::BootInfo;
+
+extern "C" fn kernel_main(boot_pa: u64) -> ! {
+    arch::desc::init(); // before the first lock
+    arch::uart::init();
+    arch::trap::init();
+    arch::irq::init_early();
+    arch::cpu::init();
+    let boot = BootInfo::read(boot_pa);
+    mm::frame::init(&boot);
+    arch::acpi::init();
+    mm::paging::init(&boot);
+    arch::cpu::enable_smap();
+    arch::time::init();
+    arch::apic::init(arch::irq::is_legacy());
+    arch::irq::init();
+    arch::rand::init();
+    kprintln!(
+        "ondol: {} MiB RAM, TSC {} MHz, {}",
+        mm::frame::total_pages() / 256,
+        arch::time::tsc_khz() / 1000,
+        arch::cpu::describe()
+    );
+    sched::init();
+    arch::apic::start_timer();
+    arch::smp::start_others();
+    sched::spawn_kernel(bring_up);
+    sched::exit_current()
+}
+
+/// The rest of the start needs to sleep, so it runs as a task.
+fn bring_up() -> ! {
+    drivers::init();
+    #[cfg(feature = "selftest")]
+    selftest::run();
+    #[cfg_attr(feature = "selftest", allow(unreachable_code))]
+    {
+        vfs::init();
+        arch::uart::enable_input();
+        proc::start_init();
+        sched::exit_current()
+    }
+}

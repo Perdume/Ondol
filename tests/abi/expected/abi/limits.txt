@@ -1,0 +1,21 @@
+getrlimit(which[i], &rl) = 0
+ STACK 8388608
+getrlimit(which[i], &rl) = 0
+ CORE 0
+getrlimit(which[i], &rl) = 0
+ DATA -1
+getrlimit(which[i], &rl) = 0
+ AS -1
+getrlimit(which[i], &rl) = 0
+ FSIZE -1
+getrlimit(which[i], &rl) = 0
+ CPU -1
+NOFILE 1024
+getrlimit(99, &rl) = -1 EINVAL
+setrlimit(RLIMIT_NOFILE, &rl) = -1 EINVAL
+setrlimit(RLIMIT_NOFILE, &rl) = 0
+10 20
+inherited 10 20
+setrlimit(RLIMIT_NOFILE, &rl) = -1 EPERM
+prlimit(0, RLIMIT_NOFILE, 0, &rl) = 0
+[exit 0]

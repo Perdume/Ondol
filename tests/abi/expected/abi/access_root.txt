@@ -1,0 +1,11 @@
+access("plain", F_OK) = 0
+access("plain", R_OK | W_OK) = 0
+access("plain", X_OK) = -1 EACCES
+access("exec", R_OK | W_OK | X_OK) = 0
+access("d", R_OK | W_OK | X_OK) = 0
+access("none", F_OK) = -1 ENOENT
+access("plain/x", F_OK) = -1 ENOTDIR
+access("plain", 8) = -1 EINVAL
+syscall(SYS_faccessat, AT_FDCWD, "exec", X_OK) = 0
+access("dangling", F_OK) = -1 ENOENT
+[exit 0]

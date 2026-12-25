@@ -1,0 +1,34 @@
+link("a", "b") = 0
+link("a", "b") = -1 EEXIST
+link("none", "c") = -1 ENOENT
+link("d", "dd") = -1 EPERM
+link("a", "d") = -1 EEXIST
+link("a", "none/c") = -1 ENOENT
+b: mode 100644 nlink 2 uid 0 gid 0 size 4 rdev 0:0
+open("a", O_RDWR) = 3
+unlink("a") = 0
+fd: mode 100644 nlink 1 uid 0 gid 0 size 4 rdev 0:0
+unlink("b") = 0
+fd: mode 100644 nlink 0 uid 0 gid 0 size 4 rdev 0:0
+read(fd, b, 8) = 4
+still there [4] "data"
+write(fd, "more", 4) = 4
+open("a", O_RDONLY) = -1 ENOENT
+lseek(fd, 0, SEEK_SET) = 0
+read(fd, b, 8) = 8
+old file [8] "datamore"
+a [7] "another"
+close(fd) = 0
+unlink("a") = 0
+unlink("a") = -1 ENOENT
+unlink("d") = -1 EISDIR
+unlink("d/") = -1 EISDIR
+unlink("f/") = -1 ENOTDIR
+unlink("f/x") = -1 ENOTDIR
+unlink(".") = -1 EISDIR
+unlink("") = -1 ENOENT
+linkat(AT_FDCWD, "l", AT_FDCWD, "hl", 0) = 0
+hard link to the link itself: 1
+linkat(AT_FDCWD, "l", AT_FDCWD, "hf", AT_SYMLINK_FOLLOW) = 0
+hard link to the file: 1
+[exit 0]

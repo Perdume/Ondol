@@ -1,0 +1,27 @@
+open(name, O_CREAT | O_WRONLY, 0644) = 3
+stat(name, &st) = 0
+unlink(name) = 0
+open(name, O_CREAT | O_WRONLY, 0644) = -1 ENAMETOOLONG
+mkdir(name, 0755) = -1 ENAMETOOLONG
+stat(name, &st) = -1 ENAMETOOLONG
+open(path, O_RDONLY) = 4
+open(path, O_RDONLY) = -1 ENAMETOOLONG
+name [1] " "
+ open ok, unlink 0
+name [3] "a b"
+ open ok, unlink 0
+name [2] "-x"
+ open ok, unlink 0
+name [1] "\n"
+ open ok, unlink 0
+name [2] "\x01\xff"
+ open ok, unlink 0
+name [6] "\xed\x95\x9c\xea\xb8\x80"
+ open ok, unlink 0
+name [3] "a\b"
+ open ok, unlink 0
+name [3] "..."
+ open ok, unlink 0
+name [1] "*"
+ open ok, unlink 0
+[exit 0]

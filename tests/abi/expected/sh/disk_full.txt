@@ -1,0 +1,32 @@
+a5a208cd26b07cadade3450fe14d1d93  keep/a
+full 1
+No space left on device
+No space left on device
+nothing free
+a5a208cd26b07cadade3450fe14d1d93  keep/a
+5000
+1
+╭─────────────────╮
+│ integrity_check │
+╞═════════════════╡
+│ ok              │
+╰─────────────────╯
+╭──────────┬────────╮
+│ count(*) │ max(a) │
+╞══════════╪════════╡
+│     2000 │   2000 │
+╰──────────┴────────╯
+space is back
+╭─────────────────╮
+│ integrity_check │
+╞═════════════════╡
+│ ok              │
+╰─────────────────╯
+╭──────────┬────────╮
+│ count(*) │ max(a) │
+╞══════════╪════════╡
+│     4001 │   5000 │
+╰──────────┴────────╯
+33554432
+a5a208cd26b07cadade3450fe14d1d93  keep/a
+[exit 0]

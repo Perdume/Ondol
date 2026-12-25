@@ -1,0 +1,10 @@
+select(p[1] + 1, &r, &w, &x, &tv) = 1
+r 0 w 1 x 0
+select(p[0] + 1, &r, 0, 0, &tv) = 0
+r 0 waited 1
+pselect(p[0] + 1, &r, 0, 0, &ts, 0) = 1
+r 1
+select(78, &r, 0, 0, &tv) = 0
+select(-1, 0, 0, 0, &tv) = -1 EINVAL
+select(0, 0, 0, 0, &tv) = 0
+[exit 0]

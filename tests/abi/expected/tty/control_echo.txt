@@ -1,0 +1,4 @@
+ready
+x^A^[[A	y
+read [8] "x\x01\x1b[A\x09y\n"
+[exit 0]

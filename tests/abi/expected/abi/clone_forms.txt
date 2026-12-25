@@ -1,0 +1,13 @@
+shared store 5
+child: exit 21
+child: exit 21
+copied store 5
+ptid == p: yes
+child: exit 21
+clear tid 0, store 7
+waitpid(p, &st, WNOHANG) = -1 ECHILD
+waitpid(p, &st, 0x40000000) == p: yes
+wall: exit 21
+syscall(SYS_clone, CLONE_THREAD | SIGCHLD, 0, 0, 0, 0) = -1 EINVAL
+syscall(SYS_clone, CLONE_SIGHAND | SIGCHLD, 0, 0, 0, 0) = -1 EINVAL
+[exit 0]

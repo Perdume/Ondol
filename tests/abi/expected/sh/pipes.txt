@@ -1,0 +1,81 @@
+997
+987
+979
+978
+977
+100000
+1
+y
+y
+y
+100000
+same through four pipes
+1
+0
+1
+7
+/
+/tmp/box
+2
+out
+err
+x
+0
+deep
+1
+2
+3
+status 1
+[x]
+1 2 3 4 5 
+2 1
+0
+6
+0
+0
+y
+yes ended 141
+Killed
+137
+Terminated
+143
+Segmentation fault
+139
+44
+/t/sh/pipes.sh: line 18: nosuchcommand: not found
+127
+/t/sh/pipes.sh: line 18: /tmp: Permission denied
+126
+/t/sh/pipes.sh: line 18: ./noexec: Permission denied
+126
+/t/sh/pipes.sh: line 18: ./none: not found
+127
+ran ./script arg
+ran /t/sh/pipes.sh
+ran script b
+a
+b
+/t/sh/pipes.sh: line 20: can't open none: no such file
+1
+0
+/t/sh/pipes.sh: line 20: can't create /no/dir: nonexistent directory
+1
+/t/sh/pipes.sh: line 21: can't create o: File exists
+1
+d
+to five
+/t/sh/pipes.sh: line 21: dup2(5,1): Bad file descriptor
+1
+to five
+HERE 42 OLD "QUOTED"
+no $expansion `here`
+tabs gone
+got 1
+got 2
+got 3
+real
+user
+sys
+done
+1
+[exit 0]

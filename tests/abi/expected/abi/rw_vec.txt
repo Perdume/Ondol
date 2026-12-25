@@ -1,0 +1,21 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+writev(fd, w, 4) = 13
+f [13] "one-two-three"
+lseek(fd, 1, SEEK_SET) = 1
+readv(fd, r, 3) = 12
+a [4] "ne-t"
+b [4] "wo-t"
+c [8] "hree\x00\x00\x00\x00"
+readv(fd, r, 0) = 0
+writev(fd, w, 0) = 0
+readv(fd, r, -1) = -1 EINVAL
+writev(fd, many, 1024) = 1024
+writev(fd, many, 1025) = -1 EINVAL
+writev(fd, neg, 2) = -1 EINVAL
+readv(fd, (struct iovec *)8, 1) = -1 EFAULT
+preadv(fd, bad, 2, 0) = 4
+preadv(fd, r, 2, 2) = 8
+a [4] "e-tw"
+pwritev(fd, w, 3, 100) = 8
+size 1037
+[exit 0]

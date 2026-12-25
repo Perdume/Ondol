@@ -1,0 +1,98 @@
+Alpha one
+betA two
+gAmma three
+deltA four
+AlphA one
+betA two
+gAmmA three
+deltA four
+beta two
+gamma three
+alpha one
+gamma three
+delta four
+alpha one
+delta four
+one alpha
+two beta
+three gamma
+four delta
+alpha oneone
+beta [two]
+gamma three
+delta four
+gammX three
+top
+alpha one
+beta two
+gamma three
+delta four
+alpha one
+after
+beta two
+gamma three
+delta four
+alpha one
+changed
+gamma three
+delta four
+xlphx one
+yetx two
+gxmmx three
+deltx four
+delta four
+gamma three
+beta two
+alpha one
+4
+alpha one + beta two
+gamma three + delta four
+alpha one,beta two,gamma three,delta four
+ALPHA one
+beta two
+gamma three
+delta four
+-A-L-P-H-A- -o-n-e-
+beta two
+ALPHA one
+beta two
+\usr\bin
+1 2 ALPHA
+2 2 beta
+3 2 gamma
+4 2 delta
+4
+
+ta two
+
+lta four
+3
+Abgd 4 ABGD
+16 9 4 1 0 
+0.333333 1024 1 -3 1.41421 2.71828 0.841471 3.14159
+3.141592654 1.234568e+04  2.50|ab      |00000042
+3 2 2 2
+3 c
+a+b+c
+6 bcd abc
+0.3 1000000 1e+20 100000000000
+from a command
+6
+a
+b
+c
+3
+2584
+6
+/root
+rc 4
+5050
+0 3
+1 4
+2 3
+back ALPHA one
+gamma three
+a-b-c
+1: p1
+2: p2
+[exit 0]

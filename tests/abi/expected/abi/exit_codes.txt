@@ -1,0 +1,11 @@
+exit: exit 0
+exit: exit 1
+exit: exit 127
+exit: exit 128
+exit: exit 255
+exit: exit 0
+exit: exit 1
+exit: exit 255
+plain exit: exit 3
+libc exit: exit 9
+[exit 0]

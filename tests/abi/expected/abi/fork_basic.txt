@@ -1,0 +1,12 @@
+getppid() == me: yes
+getpid() != me: yes
+getpgrp() == getpgid(me): yes
+getsid(0) == getsid(me): yes
+waitpid(p, &st, 0) == p: yes
+p > 0: yes
+child: exit 42
+waitpid(p, &st, 0) = -1 ECHILD
+waitpid(-1, &st, WNOHANG) = -1 ECHILD
+waitpid(1 << 21, &st, 0) = -1 ECHILD
+kill(p, 0) = -1 ESRCH
+[exit 0]

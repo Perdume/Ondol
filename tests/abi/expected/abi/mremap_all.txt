@@ -1,0 +1,16 @@
+shrink in place 1
+pages: ww..
+mremap(p, 2 * PG, 8 * PG, 0) = -1 ENOMEM
+moved 1, kept ab, new is zero 1
+old place: ..
+fixed 1 ab
+room: wwxx
+source: ..w
+mremap(room + 1, PG, PG, 0) = -1 EINVAL
+mremap(room, PG, 0, 0) = -1 EINVAL
+mremap(q, PG, 2 * PG, MREMAP_MAYMOVE) = -1 EFAULT
+mremap(room, 2 * PG, 2 * PG, MREMAP_FIXED, q) = -1 EINVAL
+mremap(room, 4 * PG, 8 * PG, MREMAP_MAYMOVE) = -1 EFAULT
+file map grew [5] "third"
+file [10] "File bytes"
+[exit 0]

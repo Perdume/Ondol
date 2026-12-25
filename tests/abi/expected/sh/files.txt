@@ -1,0 +1,85 @@
+a:
+1  b
+
+a/b:
+2  c
+
+a/b/c:
+3  d
+
+a/b/c/d:
+one
+z
+z/1
+z/b
+z/b/2
+z/b/c
+z/b/c/3
+z/b/c/d
+z
+z/1
+z/a
+z/a/1
+z/a/b
+z/a/b/2
+z/a/b/c
+z/a/b/c/3
+z/a/b/c/d
+z/b
+z/b/2
+z/b/c
+z/b/c/3
+z/b/c/d
+1  2  3  a  b
+cp: can't create 'nowhere/1': No such file or directory
+cp: can't create 'nowhere/2': No such file or directory
+rc 1
+cp: can't stat 'nofile': No such file or directory
+rc 1
+cp: omitting directory 'a'
+rc 1
+cp: 'a/1' and 'a/1' are the same file
+rc 1
+ls: copy: No such file or directory
+moved
+rc 1
+one
+a
+a/1
+a/bb
+a/bb/2
+a/bb/c
+a/bb/c/3
+a/bb/c/d
+a/bb/moved
+mv: can't rename 'a/bb': Invalid argument
+rc 1
+rm: 'a' is a directory
+rc 1
+rm: can't remove 'a/none': No such file or directory
+rc 1
+rc 0
+rmdir: 'x': No such file or directory
+rc 1
+mkdir: can't create directory 'x': File exists
+rc 1
+-rw-r--r--
+-rw-r-----
+707 -rwx---rwx 0 1 regular empty file root root
+444
+2 regular empty file
+1 symbolic link
+t
+/tmp/box/t
+/tmp/box/t
+ln: soft: File exists
+rc 1
+hard
+hard
+hard
+regular empty file
+followed  hard      kept@     kept2@    soft@     t
+6
+.
+..
+[exit 0]

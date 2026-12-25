@@ -1,0 +1,8 @@
+exit from a thread: exit 17
+3 arguments, 15 characters
+exec from a thread: exit 0
+signal to the process: killed by SIGTERM
+last thread
+main thread first: exit 0
+cancelled out of read: exit 33
+[exit 0]

@@ -1,0 +1,6 @@
+ready
+partread [4] "part"
+read [0] ""
+line
+read [5] "line\n"
+[exit 0]

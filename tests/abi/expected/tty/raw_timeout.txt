@@ -1,0 +1,4 @@
+ready
+read [0] ""
+read [0] ""
+[exit 0]

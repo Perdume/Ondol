@@ -1,0 +1,37 @@
+symlink("t", "l1") = 0
+symlink("l1", "l2") = 0
+l2 [6] "target"
+open("l1", O_RDONLY | O_NOFOLLOW) = -1 ELOOP
+open("l1", O_PATH | O_NOFOLLOW) = 3
+symlink("loop", "loop") = 0
+open("loop", O_RDONLY) = -1 ELOOP
+stat("loop", &st) = -1 ELOOP
+lstat("loop", &st) = 0
+symlink("later", "dangling") = 0
+open("dangling", O_RDONLY) = -1 ENOENT
+open("dangling", O_RDONLY | O_CREAT | O_EXCL, 0644) = -1 EEXIST
+open("dangling", O_WRONLY | O_CREAT, 0644) = 4
+write(fd, "made", 4) = 4
+later [4] "made"
+mkdir("d", 0755) = 0
+symlink("d", "ld") = 0
+ld/in [6] "inside"
+symlink("../t", "d/up") = 0
+ld/up [6] "target"
+symlink("/tmp/abi/open_symlink/d/in", "abs") = 0
+abs [6] "inside"
+lstat("ld", &st) = 0
+ld is a link: 1
+lstat("ld/", &st) = 0
+ld/ is a directory: 1
+open("ld", O_RDONLY | O_DIRECTORY | O_NOFOLLOW) = -1 ENOTDIR
+open("ld/", O_RDONLY | O_DIRECTORY | O_NOFOLLOW) = 5
+rmdir("ld") = -1 ENOTDIR
+unlink("ld/") = -1 ENOTDIR
+unlink("ld") = 0
+symlink("", "empty") = -1 ENOENT
+symlink("x", "t") = -1 EEXIST
+symlink("x", "") = -1 ENOENT
+c40 [16] "end of the chain"
+open("c41", O_RDONLY) = -1 ELOOP
+[exit 0]

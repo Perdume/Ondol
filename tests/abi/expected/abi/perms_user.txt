@@ -1,0 +1,23 @@
+open("secret", O_RDONLY) = -1 EACCES
+open("secret", O_WRONLY) = -1 EACCES
+open("public", O_RDONLY) = 3
+open("public", O_WRONLY) = -1 EACCES
+open("fresh", O_WRONLY | O_CREAT, 0644) = -1 EACCES
+mkdir("sub", 0755) = -1 EACCES
+unlink("public") = -1 EACCES
+rename("public", "p2") = -1 EACCES
+open("closed/x", O_RDONLY) = -1 EACCES
+open("closed", O_RDONLY) = -1 EACCES
+chdir("closed") = -1 EACCES
+chmod("public", 0777) = -1 EPERM
+chown("public", 1000, 1000) = -1 EPERM
+access("public", R_OK) = 0
+access("public", W_OK) = -1 EACCES
+setuid(0) = -1 EPERM
+open("open/mine", O_WRONLY | O_CREAT, 0644) = 3
+owner 1000:1000
+unlink("open/roots") = -1 EPERM
+unlink("open/mine") = 0
+execl("secret", "secret", (char *)0) = -1 EACCES
+user: exit 0
+[exit 0]

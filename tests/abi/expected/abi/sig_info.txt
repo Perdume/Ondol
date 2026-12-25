@@ -1,0 +1,7 @@
+SIGUSR1 code 0 pid ok 1 uid 0 value 0
+SIGUSR1 code -6 pid ok 1 uid 0 value 0
+SIGUSR1 code -1 pid ok 1 uid 0 value 1234
+signal40 code -1 pid ok 1 uid 0 value 1
+signal40 code -1 pid ok 1 uid 0 value 2
+signal40 code -1 pid ok 1 uid 0 value 3
+[exit 0]

@@ -1,0 +1,5 @@
+ready
+canonical count 5
+raw count 9
+read [9] "line\npart"
+[exit 0]

@@ -1,0 +1,4 @@
+onetwo~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~- v.txt 1/2 50%- v.txt 2/2 100%I v.txt [Modified] 2/2 100%changed- v.txt [Modified] 2/2 100%I v.txt [Modified] 3/3 100%added- v.txt [Modified] 3/3 100%:wq'v.txt' 3L, 18Cone
+changed
+added
+[exit 0]

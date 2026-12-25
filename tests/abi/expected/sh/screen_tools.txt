@@ -1,0 +1,19 @@
+1
+2
+3
+4
+5
+1
+2
+3
+4
+5
+0000000 033   [   H 033   [   J
+0000006
+rc 0
+stty: standard input: Not a tty
+rc 1
+not a tty
+rc 1
+mesg: not a tty
+[exit 0]

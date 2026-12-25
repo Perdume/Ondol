@@ -1,0 +1,4 @@
+go
+hello
+got hello
+[exit 0]

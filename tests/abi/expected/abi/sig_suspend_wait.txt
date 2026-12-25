@@ -1,0 +1,12 @@
+sigsuspend(&none) = -1 EINTR
+hits 1
+mask is back 1
+sigwaitinfo(&block, &si) = 10
+code -6 hits 1
+sigtimedwait(&block, &si, &z) = -1 EAGAIN
+sigtimedwait(&block, &si, &s) = -1 EAGAIN
+ppoll(0, 0, &(struct timespec){1, 0}, &none) = -1 EINTR
+hits 2
+SIGCHLD
+code 1 pid ok 1
+[exit 0]

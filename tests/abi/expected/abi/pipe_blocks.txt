@@ -1,0 +1,3 @@
+1000003 bytes, same 1, short writes 0
+reader: exit 0
+[exit 0]

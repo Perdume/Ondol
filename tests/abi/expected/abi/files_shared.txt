@@ -1,0 +1,5 @@
+child: exit 0
+cwd moved to /
+umask 077
+read(3, b, 1) = 0
+[exit 0]

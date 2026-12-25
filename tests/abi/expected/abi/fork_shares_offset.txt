@@ -1,0 +1,4 @@
+child [3] "cde"
+read(fd, b, 3) = 3
+parent [3] "fgh"
+[exit 0]

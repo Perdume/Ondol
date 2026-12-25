@@ -1,0 +1,11 @@
+syscall(SYS_futex, &v, 0, 4, 0) = -1 EAGAIN
+syscall(SYS_futex, &v, 0, 5, &ts) = -1 ETIMEDOUT
+syscall(SYS_futex, &v, 128, 5, &ts) = -1 ETIMEDOUT
+syscall(SYS_futex, &v, 1, 1) = 0
+syscall(SYS_futex, 8, 0, 5, &ts) = -1 EFAULT
+syscall(SYS_futex, (char *)&v + 1, 0, 5, &ts) = -1 EINVAL
+syscall(SYS_futex, &v, 0, 5, &ts) = -1 EINVAL
+woken 0, value 9
+child: exit 0
+woke 1
+[exit 0]

@@ -1,0 +1,46 @@
+0
+4
+143
+137
+early
+late
+1
+2
+3
+4
+5
+all
+127
+sh: can't kill pid 999999: No such process
+1
+0
+TERM
+33
+Terminated
+143
+0
+Killed
+137
+8
+caught
+ignored
+child done
+end
+rc 0
+5
+0
+own session
+T
+S
+143
+killall 0
+1
+done
+1
+sub got it
+6
+exec keeps children
+0
+60
+40
+[exit 0]

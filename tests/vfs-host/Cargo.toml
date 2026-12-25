@@ -1,0 +1,7 @@
+[package]
+name = "vfs-host"
+version = "0.1.0"
+edition = "2024"
+
+# Host-side tests for the parts of the kernel's VFS that do not touch the kernel.
+[workspace]

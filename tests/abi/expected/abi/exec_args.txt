@@ -1,0 +1,21 @@
+argc 4
+ arg [1] "x"
+ arg [0] ""
+ arg [9] "two words"
+ arg [3] "\xed\x95\x9c"
+argv ends with null 1
+ env [3] "A=1"
+ env [2] "B="
+ env [4] "=odd"
+ env [8] "noequals"
+env 4
+child: exit 0
+argc 0
+argv ends with null 1
+env 0
+child: exit 0
+argc 0
+argv ends with null 1
+env 0
+null envp: exit 0
+[exit 0]

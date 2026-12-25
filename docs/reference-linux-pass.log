@@ -1,0 +1,146 @@
+verify_os.py  2026-12-25 00:08:39 +0000
+seed b87e0d68bf73ab43
+logs /home/user/temp-works/apps/ondol/verify-out/20261225-000839-807c
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+locked ad4acff7f9f9246eca4959c23d7d9dea9773978df71aee9fbb497f7f9fea33f9  targets/build/faulttest.c
+locked d8183ca90f7fa4baec8cdb03f1922fd4926d618c56748a68f956ec56d74e0342  targets/busybox
+locked 2f9aeb5d7016f341b666dba4ec2a70141194492615e0c79d3ba8ea173c8c581a  targets/faulttest
+locked 8a4dc6bbe84f23f4e0a829daa922ff417b2baeca51344daeb69a2fc6c2d48a4f  targets/sqlite3
+locked fbd1ba8761fe4c79dcc6a4563d48184e54e8d4b549435ce69c20411210974acb  verify_os.py
+image: /home/user/temp-works/apps/ondol/refs/linux/mkimage
+  ok    busybox is a static x86-64 ELF without PT_INTERP
+  ok    sqlite3 is a static x86-64 ELF without PT_INTERP
+  ok    faulttest is a static x86-64 ELF without PT_INTERP
+  ok    fresh image: 256 MiB in 4.9 s
+  ok    original bytes of every file are in the image
+image PASS  (5 checks ok, 0 failed, 5.2 s)
+
+G1
+  ok    boot 1: QEMU pid 5198, user-space shell after 6.5 s
+  ok    busybox --install -s /bin: 0 lines identical
+  ok    sha256sum inside the guest equals the locked files: 12 lines identical
+  ok    faulttest null-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest null-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-read kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest kernel-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest noncanon kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest text-write kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest exec-data kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cli kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-hlt kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-cr3 kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest priv-out kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    faulttest ud2 kills only the process: $? is 132, expected 132
+  ok    the next commands run normally
+  ok    faulttest div0 kills only the process: $? is 136, expected 136
+  ok    the next commands run normally
+  ok    faulttest stack-overflow kills only the process: $? is 139, expected 139
+  ok    the next commands run normally
+  ok    system calls refuse kernel pointers: efault ok
+  ok    the kernel idles in ring 0 at high addresses: RIP=0xffffffffa76756ab RSP=0xffffffffa8a03e18
+  ok    user write of live kernel memory at 0xffffffffa8a03e18 is refused: $? is 139
+  ok    user read of live kernel memory at 0xffffffffa8a03e18 is refused: $? is 139
+  ok    user write of live kernel memory at 0xffffffffa76756a8 is refused: $? is 139
+  ok    ten commands finish while two loops hog the CPU: 20 lines identical
+  ok    user code runs in ring 3, long mode, paging on: 104 of 115 samples
+  ok    each process has its own page table: 4 different CR3
+  ok    the kernel is still up after all faults
+G1 PASS  (40 checks ok, 0 failed, 16.1 s)
+
+G2
+  ok    shell script output: 71 lines identical
+  ok    files left by the script: 7 lines identical
+  ok    50 x fork+execve+wait: 1 lines identical
+  ok    300 x pipe+redirect+fork+execve+wait: 20.9 s for 950 processes
+  ok    no memory leak: available KiB: 189124 189108 191060 191068 191072 191080 191088 191088 (one page per process would be 3800 KiB)
+  ok    no PID leak: processes: 65 65 65 65 65 65 65 65
+  ok    no FD leak: open files: 22 22 22 22 22 22 22 22; next free fd: 3, 3
+G2 PASS  (7 checks ok, 0 failed, 28.6 s)
+
+G3
+  ok    sqlite3 exit status: 0
+  ok    776 inserted rows, UPDATE, DELETE, JOIN+GROUP BY, ROLLBACK, integrity_check: 17 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: WITH: 0 lines identical
+  ok    change made up after boot: DELETE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    change made up after boot: UPDATE: 0 lines identical
+  ok    integrity_check after G3: 1 lines identical
+  ok    every row of customers after G3: 142 lines identical
+  ok    every row of orders after G3: 587 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after G3: 8 lines identical
+  ok    fsync reaches the disk: 543 virtio-blk flushes during at least 37 commits
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+  ok    committed rows are in the image file on the host: 729 of 729 strings found
+G3 PASS  (14 checks ok, 0 failed, 3.2 s)
+
+G4
+  ok    boot 2: QEMU pid 5209, user-space shell after 6.5 s
+  ok    binaries unchanged after the cold boot: 2 lines identical
+  ok    integrity_check after the cold boot: 1 lines identical
+  ok    every row of customers after the cold boot: 142 lines identical
+  ok    every row of orders after the cold boot: 587 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after the cold boot: 8 lines identical
+  ok    files of G2 after the cold boot: 7 lines identical
+G4 PASS  (7 checks ok, 0 failed, 7.4 s)
+
+G5
+  ok    ledger tables: 0 lines identical
+  ok    SIGKILL 1: QEMU pid 5209 killed 0.0 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 5 of 5 strings found
+  ok    boot 3: QEMU pid 5218, user-space shell after 6.1 s
+  ok    ledger holds whole batches only: 5 lines identical
+  ok    no acknowledged commit is lost: batches 0..0 acknowledged, 0..0 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 1: 1 lines identical
+  ok    every row of customers after SIGKILL 1: 142 lines identical
+  ok    every row of orders after SIGKILL 1: 587 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 1: 8 lines identical
+  ok    SIGKILL 2: QEMU pid 5218 killed 37.9 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 95 of 95 strings found
+  ok    boot 4: QEMU pid 5229, user-space shell after 7.3 s
+  ok    ledger holds whole batches only: 95 lines identical
+  ok    no acknowledged commit is lost: batches 0..18 acknowledged, 0..18 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 2: 1 lines identical
+  ok    every row of customers after SIGKILL 2: 142 lines identical
+  ok    every row of orders after SIGKILL 2: 587 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 2: 8 lines identical
+  ok    SIGKILL 3: QEMU pid 5229 killed 9.4 ms after the marker
+  ok    acknowledged rows are in the image file on the host: 195 of 195 strings found
+  ok    boot 5: QEMU pid 5238, user-space shell after 7.1 s
+  ok    ledger holds whole batches only: 195 lines identical
+  ok    no acknowledged commit is lost: batches 0..38 acknowledged, 0..38 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    integrity_check after SIGKILL 3: 1 lines identical
+  ok    every row of customers after SIGKILL 3: 142 lines identical
+  ok    every row of orders after SIGKILL 3: 587 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL 3: 8 lines identical
+  ok    SIGKILL mid-transaction: QEMU pid 5238 killed 39.8 ms after the marker
+  ok    boot 6: QEMU pid 5247, user-space shell after 6.4 s
+  ok    ledger holds whole batches only: 195 lines identical
+  ok    no acknowledged commit is lost: batches 0..38 acknowledged, 0..38 found
+  ok    tally agrees with the ledger: 1 lines identical
+  ok    the unfinished transaction left nothing: 39 batches
+  ok    integrity_check after SIGKILL mid-transaction: 1 lines identical
+  ok    every row of customers after SIGKILL mid-transaction: 142 lines identical
+  ok    every row of orders after SIGKILL mid-transaction: 587 lines identical
+  ok    row counts, checksum, aggregates, no rolled-back row after SIGKILL mid-transaction: 8 lines identical
+  ok    files of G2 after all crashes: 7 lines identical
+  ok    the file system still takes new files
+  ok    clean power-off: QEMU exit status 0, reason guest-shutdown
+G5 PASS  (44 checks ok, 0 failed, 33.9 s)
+
+G1 PASS  G2 PASS  G3 PASS  G4 PASS  G5 PASS  in 95 s
+PASS

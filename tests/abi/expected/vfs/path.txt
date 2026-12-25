@@ -1,0 +1,224 @@
+stat empty: ENOENT
+mkdir name255: 0
+rmdir name255: 0
+mkdir name256: ENAMETOOLONG
+stat name256: ENAMETOOLONG
+stat path4095: 0
+stat path4096: ENAMETOOLONG
+stat bad ptr: EFAULT
+stat bad out: EFAULT
+stat kernel ptr: EFAULT
+stat f/x: ENOTDIR
+stat f/: ENOTDIR
+stat f/.: ENOTDIR
+stat d/: 0
+stat d//sub/../in: 0
+stat no/x: ENOENT
+stat no/..: ENOENT
+stat lf: 0
+stat lf/: ENOTDIR
+stat lx: ENOENT
+stat loop: ELOOP
+stat la: ELOOP
+stat la/x: ELOOP
+lstat loop: 0
+lstat loop/: ELOOP
+lstat ld/: 0
+stat ld/in: 0
+stat lds: 0
+stat d/up: 0
+lstat lf/: ENOTDIR
+lstat lf: l 0777 nlink=1 uid=0 gid=0 size=1
+lstat ld slash: d 0755 nlink=3 uid=0 gid=0
+root dotdot: 1
+40 links: 0
+41 links: ELOOP
+mkdir exists: EEXIST
+mkdir over file: EEXIST
+mkdir over dangling: EEXIST
+mkdir slash: 0
+mkdir dangling slash: EEXIST
+nowhere: ENOENT
+mkdir no parent: ENOENT
+mkdir under file: ENOTDIR
+mkdir dot: EEXIST
+mkdir dotdot: EEXIST
+mkdir d/.: EEXIST
+mkdir new/.: ENOENT
+mkdir /: EEXIST
+mkdir empty: ENOENT
+symlink exists: EEXIST
+symlink empty target: ENOENT
+symlink slash: ENOENT
+symlink dir slash: EEXIST
+symlink dot: EEXIST
+symlink 4095: 0
+long: l 0777 nlink=1 uid=0 gid=0 size=4095
+readlink long: 4095
+stat long: ENAMETOOLONG
+symlink 4096: ENAMETOOLONG
+symlink 200: 0
+readlink mid: 200
+mid same: 1
+readlink short: 1
+readlink file: EINVAL
+readlink dir: EINVAL
+readlink zero: 0
+readlink slash: EINVAL
+readlink none: ENOENT
+link: 0
+f after link: f 0644 nlink=2 uid=0 gid=0 size=5
+link exists: EEXIST
+link dir: EPERM
+link symlink: 0
+hl: l 0777 nlink=2 uid=0 gid=0 size=1
+linkat follow: 0
+hf: f 0644 nlink=3 uid=0 gid=0 size=5
+linkat bad flag: EINVAL
+link to slash: ENOENT
+link from slash: ENOTDIR
+link none: ENOENT
+mknod fifo: 0
+ff: p 0644 nlink=1 uid=0 gid=0 size=0
+mknod chr: 0
+cn: c 0600 nlink=1 uid=0 gid=0 size=0 rdev=1:3
+mknod reg: 0
+rn: f 0600 nlink=1 uid=0 gid=0 size=0
+mknod dir: EPERM
+mknod exists: EEXIST
+mknod slash: ENOENT
+unlink dir: EISDIR
+unlink dir slash: EISDIR
+unlink file slash: ENOTDIR
+unlink none: ENOENT
+unlink none slash: ENOENT
+unlink dot: EISDIR
+unlink dotdot: EISDIR
+unlink link slash: ENOTDIR
+unlink link: 0
+unlink dirlink slash: ENOTDIR
+f kept: f 0644 nlink=3 uid=0 gid=0 size=5
+rmdir nonempty: ENOTEMPTY
+rmdir file: ENOTDIR
+rmdir dot: EINVAL
+rmdir d/sub/.: EINVAL
+rmdir d/sub/..: ENOTEMPTY
+rmdir link: ENOTDIR
+rmdir link slash: ENOTDIR
+rmdir slash: 0
+rmdir root: EBUSY
+rmdir none: ENOENT
+unlinkat dir: 0
+unlinkat flag: EINVAL
+mkdirat: 0
+fstatat: 0
+at bad fd: EBADF
+at file fd: ENOTDIR
+at abs ignores fd: 0
+d/b: d 0755 nlink=2 uid=0 gid=0
+fstatat empty: ENOENT
+fstatat AT_EMPTY_PATH: 0
+fstatat bad flag: EINVAL
+fstatat cwd empty: 0
+symlinkat: 0
+readlinkat: 1
+openat none: ENOENT
+faccessat: 0
+access f R: 0
+access f X: EACCES
+access d X: 0
+access bad mode: EINVAL
+access none: ENOENT
+access dangling: ENOENT
+chmod: 0
+chmod f: f 4751 nlink=3 uid=0 gid=0 size=5
+access f X now: 0
+chmod type bits: 0
+chmod f2: f 0640 nlink=3 uid=0 gid=0 size=5
+fchmod: 0
+fchmod f: f 0600 nlink=3 uid=0 gid=0 size=5
+chown: 0
+chown f: f 0600 nlink=3 uid=5 gid=6 size=5
+chown -1: 0
+chown f2: f 0600 nlink=3 uid=5 gid=7 size=5
+lchown: 0
+lchown lx: l 0777 nlink=1 uid=8 gid=9 size=7
+fchown: 0
+chown none: ENOENT
+utimensat: 0
+times: 1000.5 2000.7
+utime omit/now: 0
+times2: 1000 1
+utime bad nsec: EINVAL
+futimens: 0
+utime nofollow: 0
+utime dangling: ENOENT
+truncate dir: EISDIR
+truncate none: ENOENT
+truncate neg: EINVAL
+truncate: 0
+truncate f: f 0600 nlink=3 uid=0 gid=0 size=10000
+chdir file: ENOTDIR
+chdir none: ENOENT
+chdir d: 0
+cwd: /d
+getcwd small: ERANGE
+getcwd len: 3
+fchdir file: ENOTDIR
+chdir ..: 0
+fchdir: 0
+cwd2: /d
+cwd after rename: /moved
+rmdir cwd: 0
+getcwd gone: ENOENT
+open . gone: 0
+creat in gone: ENOENT
+chdir .. gone: 0
+cwd3: /moved
+rename file: 0
+rename over: 0
+r2: one
+rename none: ENOENT
+rename self: 0
+rename same inode: 0
+r2 kept: f 0644 nlink=2 uid=0 gid=0 size=3
+rename file->dir: EISDIR
+rename dir->file: ENOTDIR
+rename dir->nonempty: ENOTEMPTY
+rename dir->empty: 0
+D2: d 0755 nlink=2 uid=0 gid=0
+D1: ENOENT
+rename into self: EINVAL
+rename onto ancestor: ENOTEMPTY
+rename file slash: ENOTDIR
+rename file/ ->: ENOTDIR
+rename dir slash: 0
+D4: d 0755 nlink=2 uid=0 gid=0
+rename dot: EBUSY
+rename to dot: EBUSY
+rename dotdot: EBUSY
+rename to /: EBUSY
+rename link: 0
+lE: l 0777 nlink=1 uid=0 gid=0 size=2
+rename dir up: 0
+D3 nlink: d 0755 nlink=2 uid=0 gid=0
+rename dir over symlink: ENOTDIR
+renameat2 noreplace: EEXIST
+renameat2 exchange: 0
+e1: d 0755 nlink=2 uid=0 gid=0
+e2: f 0644 nlink=1 uid=0 gid=0 size=2
+renameat2 exchange none: ENOENT
+renameat2 both: EINVAL
+renameat2 bad: EINVAL
+rename to proc: EXDEV
+link to proc: ENOENT
+rmdir proc: EBUSY
+rename proc: EBUSY
+workdir: d 0755 nlink=7 uid=0 gid=0
+umask dir: d 0700 nlink=2 uid=0 gid=0
+umask file: f 0600 nlink=1 uid=0 gid=0 size=0
+umask ret: 63
+sticky dir: d 1755 nlink=2 uid=0 gid=0
+umask mask: 511
+END
+[exit 0]

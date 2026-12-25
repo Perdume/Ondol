@@ -1,0 +1,10 @@
+SIGHUP
+SIGUSR1
+SIGUSR2
+SIGALRM
+SIGTERM
+signal36
+signal40
+signal40
+signal40
+[exit 0]

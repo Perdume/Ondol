@@ -1,0 +1,84 @@
+6 abcd cdef ab__ef cde dflt set set alt
+c.tar.gz /a/b /a/b/c tar.gz
+14 3 -3 1 1024 255 8 0 6 10
+5 6 7 10
+in 2 a b c
+5 out
+3
+match
+high
+either
+a
+c
+4
+0
+3 two three
+two three
+<two three>
+<four>
+two three four
+two three:four
+x y z x y  z
+single $a double x y  z $a
+tab	quote" back\
+ab
+q1 q2 q3
+q1 q2
+*.none
+.hid
+q3
+q*
+{a,b}{1,2}
+1
+1
+/t/sh/shell_lang.sh: line 11: r: is read only
+2
+[]
+/t/sh/shell_lang.sh: line 11: nope: parameter not set
+2
+1
+in sub
+sub bye
+got usr1
+after
+term
+9
+ignored survives
+echo is a shell builtin
+cd is a shell builtin
+ls is /bin/ls
+sh is /bin/sh
+nosuch: not found
+f is a function
+/bin/ls
+ll='ls -l'
+a
+b val
+tests
+pattern
+sh: x: out of range
+2
+nested "quotes"
+read abcdef
+3 4
+b
+backslash
+back\slash
+1092
+2001000
+34
+exported
+only
+[]
+A=1
+1
+1024
+8192
+/tmp/box
+/tmp/box
+/t/sh/shell_lang.sh: cd: line 21: can't cd to nowhere: No such file or directory
+2
+7
+/t/sh/shell_lang.sh: line 22: divide by zero
+still here 2
+[exit 0]

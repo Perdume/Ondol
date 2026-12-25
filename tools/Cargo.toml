@@ -1,0 +1,15 @@
+[package]
+name = "ondol-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "ondol-mkimage"
+path = "src/main.rs"
+
+[dependencies]
+ondol-fs = { path = "../fs" }
+
+[lints]
+workspace = true

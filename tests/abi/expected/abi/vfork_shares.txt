@@ -1,0 +1,7 @@
+child: exit 6
+store seen 1, map seen "mapped by the child"
+munmap(map, PG) = 0
+lseek(fd, 0, SEEK_CUR) = 0
+handler untouched 1
+cwd /tmp/abi/vfork_shares
+[exit 0]

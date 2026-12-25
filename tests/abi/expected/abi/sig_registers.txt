@@ -1,0 +1,2 @@
+bad rounds 0, enough signals 1
+[exit 0]

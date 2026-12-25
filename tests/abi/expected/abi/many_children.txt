@@ -1,0 +1,3 @@
+50 children, sum 1225
+three hundred in a row 2100
+[exit 0]

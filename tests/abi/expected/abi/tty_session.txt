@@ -1,0 +1,12 @@
+setsid() > 0 = 1
+open("/dev/tty", O_RDWR) = -1 ENXIO
+tcgetpgrp(in) = -1 ENOTTY
+tcsetpgrp(in, getpgrp()) = -1 ENOTTY
+ioctl(in, TIOCSCTTY, 0) = -1 EPERM
+child: exit 0
+tcsetpgrp(fd, 1 << 20) = -1 ESRCH
+tcsetpgrp(fd, -1) = -1 EINVAL
+ioctl(fd, TIOCSPGRP, 8) = -1 EFAULT
+tcgetpgrp(f) = -1 ENOTTY
+1
+[exit 0]

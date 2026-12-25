@@ -1,0 +1,22 @@
+open("f", O_RDWR | O_CREAT | O_APPEND | O_NONBLOCK, 0644) = 3
+GETFL 106002
+fcntl(fd, F_SETFL, O_RDONLY | O_CREAT | O_TRUNC) = 0
+GETFL 100002
+fcntl(fd, F_DUPFD, 10) = 10
+fcntl(fd, F_DUPFD, 10) = 11
+fcntl(fd, F_DUPFD_CLOEXEC, 10) = 12
+fcntl(12, F_GETFD) = 1
+fcntl(fd, F_DUPFD, -1) = -1 EINVAL
+fcntl(fd, F_DUPFD, 1 << 20) = -1 EINVAL
+fcntl(fd, F_SETFD, FD_CLOEXEC) = 0
+fcntl(fd, F_GETFD) = 1
+fcntl(fd, F_SETFD, 0) = 0
+fcntl(fd, F_GETFD) = 0
+fcntl(fd, 9999, 0) = -1 EINVAL
+fcntl(99, F_GETFL) = -1 EBADF
+pipe2(p, O_NONBLOCK | O_CLOEXEC) = 0
+pipe 4000 4001 1
+pipe2(p, O_TRUNC) = -1 EINVAL
+syscall(SYS_pipe, 8) = -1 EFAULT
+dir 300000
+[exit 0]

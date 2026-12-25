@@ -1,0 +1,14 @@
+open("in", O_RDONLY) = 3
+open("out", O_RDWR | O_CREAT, 0644) = 4
+sendfile(out, in, &off, 20000) = 20000
+off 20100
+lseek(in, 0, SEEK_CUR) = 0
+sendfile(out, in, 0, 1 << 24) = 50000
+sendfile(out, in, 0, 1 << 24) = 0
+lseek(in, 0, SEEK_CUR) = 50000
+size 70000
+first part same 1
+second part same 1
+sendfile(99, in, 0, 1) = -1 EBADF
+sendfile(in, in, 0, 1) = -1 EBADF
+[exit 0]

@@ -1,0 +1,22 @@
+utimensat(AT_FDCWD, "f", t, 0) = 0
+atime 1000000001.123456789 mtime 987654321.999999999
+utimensat(AT_FDCWD, "f", omit, 0) = 0
+atime 1000000001 mtime 77.000000000
+utimensat(AT_FDCWD, "f", both, 0) = 0
+utimensat(AT_FDCWD, "none", both, 0) = 0
+utimensat(AT_FDCWD, "f", now, 0) = 0
+atime is recent 1, mtime 77
+utimensat(AT_FDCWD, "f", bad, 0) = -1 EINVAL
+utimensat(AT_FDCWD, "none", 0, 0) = -1 ENOENT
+utimensat(AT_FDCWD, "l", t, AT_SYMLINK_NOFOLLOW) = 0
+link mtime 987654321
+file mtime 77
+futimens(fd, t) = 0
+mtime 987654321.999999999
+utimensat(AT_FDCWD, "f", old, 0) = 0
+mtime -100000.000000500
+syscall(SYS_utime, "f", (long[]){11, 22}) = 0
+atime 11 mtime 22
+syscall(SYS_utimes, "f", tv) = 0
+atime 33.000005000 mtime 44.000006000
+[exit 0]

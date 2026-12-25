@@ -1,0 +1,20 @@
+open("none", O_RDONLY) = -1 ENOENT
+open("a", O_WRONLY | O_CREAT | O_EXCL, 0666) = 3
+open("a", O_WRONLY | O_CREAT | O_EXCL, 0666) = -1 EEXIST
+write(3, "hello", 5) = 5
+close(3) = 0
+open("a", O_RDONLY | O_DIRECTORY) = -1 ENOTDIR
+open("a/", O_RDONLY) = -1 ENOTDIR
+open("a/b", O_RDONLY) = -1 ENOTDIR
+open("", O_RDONLY) = -1 ENOENT
+open((char *)8, O_RDONLY) = -1 EFAULT
+open(".", O_WRONLY) = -1 EISDIR
+open(".", O_RDWR) = -1 EISDIR
+open(".", O_RDONLY | O_CREAT, 0666) = -1 EISDIR
+open("new/", O_WRONLY | O_CREAT, 0666) = -1 EISDIR
+open("no/dir/x", O_WRONLY | O_CREAT, 0666) = -1 ENOENT
+open("a", O_RDONLY | O_TRUNC) = 3
+a [0] ""
+open("//tmp///abi/./open_basic/../open_basic/a", O_RDONLY) = 4
+open("../../../../../../../tmp/abi/open_basic/a", O_RDONLY) = 5
+[exit 0]

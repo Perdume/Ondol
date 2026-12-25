@@ -1,0 +1,18 @@
+empty read end: 0
+empty write end: 1 OUT
+read end with data: 1 IN
+full write end: 0
+writer gone, data left: 1 IN HUP
+writer gone, empty: 1 HUP
+writer gone, asking nothing: 1 HUP
+reader gone: 1 OUT ERR
+bad fd: 1 NVAL
+negative fd: 0
+regular file: 1 IN OUT
+directory: 1 IN OUT
+/dev/null: 1 IN OUT
+poll(0, 0, 60) = 0
+slept 1
+poll((struct pollfd *)8, 1, 0) = -1 EFAULT
+poll((struct pollfd *)8, 0, 0) = 0
+[exit 0]

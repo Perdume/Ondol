@@ -1,0 +1,15 @@
+flock(a, LOCK_EX) = 0
+flock(b, LOCK_EX | LOCK_NB) = -1 EAGAIN
+flock(b, LOCK_SH | LOCK_NB) = -1 EAGAIN
+flock(a, LOCK_SH) = 0
+flock(b, LOCK_SH | LOCK_NB) = 0
+flock(a, LOCK_EX | LOCK_NB) = -1 EAGAIN
+flock(b, LOCK_UN) = 0
+flock(a, LOCK_EX | LOCK_NB) = 0
+close(a) = 0
+flock(b, LOCK_EX | LOCK_NB) = -1 EAGAIN
+close(c) = 0
+flock(b, LOCK_EX | LOCK_NB) = 0
+flock(99, LOCK_EX) = -1 EBADF
+flock(b, 0) = -1 EINVAL
+[exit 0]

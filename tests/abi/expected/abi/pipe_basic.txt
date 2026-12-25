@@ -1,0 +1,22 @@
+pipe(p) = 0
+ends 3 4
+write(p[1], "abcdef", 6) = 6
+read(p[0], b, 4) = 4
+b [4] "abcd"
+ioctl(p[0], FIONREAD, &n) = 0
+left 2
+read(p[1], b, 1) = -1 EBADF
+write(p[0], b, 1) = -1 EBADF
+write(p[1], "gh", 2) = 2
+read(p[0], b, 16) = 4
+b [4] "efgh"
+write(p[1], "z", 1) = 1
+close(p[1]) = 0
+read(p[0], b, 16) = 1
+read(p[0], b, 16) = 0
+fifo 1 size 0
+pipe(p) = 0
+write(p[1], b, 0) = 0
+read(p[0], b, 1) = -1 EAGAIN
+read(p[0], b, 0) = 0
+[exit 0]

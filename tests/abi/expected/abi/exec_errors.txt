@@ -1,0 +1,19 @@
+none: ENOENT
+not executable: EACCES
+text: ENOEXEC
+empty: ENOEXEC
+directory: EACCES
+through a file: ENOTDIR
+empty path: ENOENT
+loop: ELOOP
+copy: 0
+cut header: ENOEXEC
+other machine: ENOEXEC
+object file: ENOEXEC
+missing interpreter: ENOENT
+no interpreter: ENOEXEC
+blank interpreter: ENOEXEC
+interprets itself: ELOOP
+execve(SELF, (char **)8, 0) = -1 EFAULT
+execve((char *)8, 0, 0) = -1 EFAULT
+[exit 0]

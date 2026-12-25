@@ -1,0 +1,15 @@
+page aligned or not, nonzero 1
+grow 1
+pages: wwwww.
+shrink 1
+pages: ww....
+grow 1
+kept 7, fresh 0
+too low is refused 1
+too high is refused 1
+odd end 1
+touch(top + 5 * PG + 200, w) = ok
+guard 1
+grow 1
+pages: xwwwwwww.
+[exit 0]

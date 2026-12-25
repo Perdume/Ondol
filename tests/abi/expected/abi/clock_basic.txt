@@ -1,0 +1,17 @@
+clock 0: 0 0, sane 1, fine 1
+clock 1: 0 0, sane 1, fine 1
+clock 2: 0 0, sane 1, fine 1
+clock 3: 0 0, sane 1, fine 1
+clock 4: 0 0, sane 1, fine 1
+clock 5: 0 0, sane 1, fine 1
+clock 6: 0 0, sane 1, fine 1
+clock 7: 0 0, sane 1, fine 1
+syscall(SYS_clock_gettime, 99, &a) = -1 EINVAL
+syscall(SYS_clock_gettime, CLOCK_REALTIME, 8) = -1 EFAULT
+after 2024 1
+gettimeofday(&tv, 0) = 0
+labs(tv.tv_sec - a.tv_sec) < 2: yes
+labs(syscall(SYS_time, 0) - a.tv_sec) < 2: yes
+never goes back 1
+times advances 1
+[exit 0]

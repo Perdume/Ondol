@@ -1,0 +1,8 @@
+lock(fd, F_SETLK, F_WRLCK, 0, 10) = 0
+lock(fd, F_SETLK, F_WRLCK, 5, 1) = -1 EAGAIN
+lock(fd, F_SETLK, F_RDLCK, 5, 1) = -1 EAGAIN
+lock(fd, F_SETLK, F_WRLCK, 10, 5) = 0
+a lock taken by a dead child is gone:
+  write probe [10,+5): r 0 none
+  write probe [0,+10): r 0 none
+[exit 0]

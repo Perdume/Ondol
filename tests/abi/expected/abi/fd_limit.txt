@@ -1,0 +1,17 @@
+setrlimit(RLIMIT_NOFILE, &rl) = 0
+fd 3
+fd 4
+fd 5
+fd 6
+fd 7
+EMFILE
+pipe(p) = -1 EMFILE
+untouched -7 -7
+dup(0) = -1 EMFILE
+dup2(0, 8) = -1 EBADF
+dup2(0, 7) = 7
+fcntl(0, F_DUPFD, 0) = -1 EMFILE
+fcntl(0, F_DUPFD, 8) = -1 EINVAL
+pipe(p) = -1 EMFILE
+open("/dev/null", O_RDONLY) = 7
+[exit 0]

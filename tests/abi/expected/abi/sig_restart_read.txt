@@ -1,0 +1,5 @@
+read(p[0], b, 8) = 4
+b [4] "late"
+handler ran 1
+write(p[1], big, sizeof big) = 65536
+[exit 0]

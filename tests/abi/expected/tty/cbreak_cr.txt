@@ -1,0 +1,3 @@
+ready
+read [3] "a\nb"
+[exit 0]

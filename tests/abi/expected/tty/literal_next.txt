@@ -1,0 +1,4 @@
+ready
+a^^Cb^^?c
+read [6] "a\x03b\x7fc\n"
+[exit 0]

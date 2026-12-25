@@ -1,0 +1,16 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+pwrite(fd, "low", 3, 0) = 3
+pwrite(fd, "2G", 2, 0x7fffffffL) = 2
+pwrite(fd, "4G", 2, (4L << 30) + 5000) = 2
+size 4294972298, sparse 1
+pread(fd, b, 2, 0x7fffffffL) = 2
+b [2] "2G"
+pread(fd, b, 4, (4L << 30) + 4998) = 4
+b [4] "\x00\x004G"
+pread(fd, b, 4, 1L << 30) = 4
+b [4] "\x00\x00\x00\x00"
+ftruncate(fd, 0x7fffffffL + 1) = 0
+size 2147483648
+pread(fd, b, 8, 0x7fffffffL) = 1
+lseek(fd, 0, SEEK_END) = 2147483648
+[exit 0]

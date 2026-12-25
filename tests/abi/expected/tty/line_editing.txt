@@ -1,0 +1,8 @@
+ready
+abc d
+read [4] "abd\n"
+one two   three
+read [10] "one three\n"
+wipe me       fresh
+read [6] "fresh\n"
+[exit 0]

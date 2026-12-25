@@ -1,0 +1,6 @@
+hits 1 last SIGUSR1
+hits 2, back to default 1
+hits 2
+was default 1
+handler 1 flags 50000000 mask 1 1 0
+[exit 0]

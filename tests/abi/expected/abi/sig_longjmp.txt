@@ -1,0 +1,5 @@
+jumped SIGUSR1
+jumped SIGUSR1
+jumped SIGUSR1
+mask restored 1
+[exit 0]

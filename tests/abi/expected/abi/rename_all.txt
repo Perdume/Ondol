@@ -1,0 +1,40 @@
+rename("a", "c") = 0
+stat("a", &st) = -1 ENOENT
+c [1] "A"
+rename("b", "c") = 0
+c [1] "B"
+rename("none", "x") = -1 ENOENT
+rename("c", "no/x") = -1 ENOENT
+rename("c", "c") = 0
+rename("c", "c2") = 0
+both names remain: 0 0
+rename("c", "d") = -1 EISDIR
+rename("d", "c") = -1 ENOTDIR
+rename("d", "e") = 0
+stat("d", &st) = -1 ENOENT
+rename("d", "e") = -1 ENOTEMPTY
+rename("e", "e/sub") = -1 EINVAL
+rename("e", "e") = 0
+rename("e", "e/sub/deeper") = -1 EINVAL
+rename("e/sub", "e") = -1 ENOTEMPTY
+rename("e/y", "moved") = 0
+moved [1] "y"
+rename("e/sub", "sub") = 0
+.. follows the move: 1
+rename("sub/", "sub2/") = 0
+rename("moved/", "m2") = -1 ENOTDIR
+rename("moved", "m2/") = -1 ENOTDIR
+rename(".", "z") = -1 EBUSY
+rename("sub2", ".") = -1 EBUSY
+rename("sub2/..", "z") = -1 EBUSY
+rename("/", "z") = -1 EBUSY
+rename("l", "l2") = 0
+the link moved, not the file: 1
+rename("sub2", "l2") = -1 ENOTDIR
+rename("l2", "sub2") = -1 EISDIR
+rename("fresh", "moved") = 0
+read(fd, b, 8) = 1
+old [1] "y"
+nlink 0
+moved [5] "fresh"
+[exit 0]

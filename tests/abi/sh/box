@@ -1,0 +1,12 @@
+# Runs one script in an empty folder of its own and cleans up behind it.
+s=$1
+d=/tmp/box
+rm -rf $d
+mkdir -p $d && cd $d || exit 99
+umask 022
+# Standard error joins standard output, so messages are compared too.
+/bin/busybox sh "$s" </dev/null 2>&1
+rc=$?
+cd /
+rm -rf $d
+exit $rc

@@ -1,0 +1,3 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+size 65999 sum 7c4c7ed2
+[exit 0]

@@ -1,0 +1,12 @@
+syscall(SYS_gettid) == getpid(): yes
+syscall(SYS_set_tid_address, &x) == getpid(): yes
+syscall(SYS_arch_prctl, 0x1003, &fs) = 0
+fs base set 1
+syscall(SYS_arch_prctl, 0x1002, 0x8000000000000000) = -1 EPERM
+syscall(SYS_arch_prctl, 0x9999, 0) = -1 EINVAL
+syscall(SYS_arch_prctl, 0x1001, 0x12345000) = 0
+syscall(SYS_arch_prctl, 0x1004, &gs) = 0
+gs 12345000
+child gs 12345000, tls 7
+gs after a switch 12345000
+[exit 0]

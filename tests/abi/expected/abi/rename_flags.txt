@@ -1,0 +1,13 @@
+syscall(SYS_renameat2, AT_FDCWD, "a", AT_FDCWD, "b", 1) = -1 EEXIST
+syscall(SYS_renameat2, AT_FDCWD, "a", AT_FDCWD, "c", 1) = 0
+c [1] "A"
+syscall(SYS_renameat2, AT_FDCWD, "c", AT_FDCWD, "b", 2) = 0
+c [1] "B"
+b [1] "A"
+syscall(SYS_renameat2, AT_FDCWD, "c", AT_FDCWD, "d", 2) = 0
+c/in [2] "in"
+d [1] "B"
+syscall(SYS_renameat2, AT_FDCWD, "c", AT_FDCWD, "none", 2) = -1 ENOENT
+syscall(SYS_renameat2, AT_FDCWD, "c", AT_FDCWD, "x", 3) = -1 EINVAL
+syscall(SYS_renameat2, AT_FDCWD, "c", AT_FDCWD, "x", 64) = -1 EINVAL
+[exit 0]

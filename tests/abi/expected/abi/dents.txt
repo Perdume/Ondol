@@ -1,0 +1,17 @@
+end 0, 305 names, many calls 1, aligned 1, inode numbers match 1
+. 4
+.. 4
+dir 4
+fifo 1
+file-000 8
+file-001 8
+file-299 8
+link 10
+syscall(SYS_getdents64, fd, b, 256) = 0
+lseek(fd, 0, SEEK_SET) = 0
+syscall(SYS_getdents64, fd, b, 10) = -1 EINVAL
+syscall(SYS_getdents64, fd, b, 24) = 24
+syscall(SYS_getdents64, 1, b, 256) > 0 = 0
+syscall(SYS_getdents64, f, b, 256) = -1 ENOTDIR
+syscall(SYS_getdents64, fd, 8, 256) = -1 EFAULT
+[exit 0]

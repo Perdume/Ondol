@@ -1,0 +1,8 @@
+open("f", O_RDWR | O_CREAT, 0644) = 3
+write(fd, b, sizeof b) = 40960
+fsync(fd) = 0
+st.st_blocks * 512 >= 40960 && st.st_blocks * 512 < 65536: yes
+ftruncate(fd, 4096) = 0
+fsync(fd) = 0
+st.st_blocks * 512 >= 4096 && st.st_blocks * 512 < 40960: yes
+[exit 0]

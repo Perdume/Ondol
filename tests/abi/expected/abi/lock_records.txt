@@ -1,0 +1,33 @@
+lock(fd, F_SETLK, F_WRLCK, 10, 10) = 0
+  read probe [0,+10): r 0 none
+  read probe [5,+10): r 0 write at [10,+10) owner right
+  write probe [19,+1): r 0 write at [10,+10) owner right
+  write probe [20,+0): r 0 none
+  write probe [0,+0): r 0 write at [10,+10) owner right
+lock(fd, F_SETLK, F_RDLCK, 13, 4) = 0
+  read probe [0,+0): r 0 write at [10,+3) owner right
+  read probe [13,+4): r 0 none
+  write probe [13,+4): r 0 read at [13,+4) owner right
+  write probe [17,+3): r 0 write at [17,+3) owner right
+lock(fd, F_SETLK, F_UNLCK, 12, 2) = 0
+  write probe [12,+2): r 0 none
+  write probe [14,+10): r 0 read at [14,+3) owner right
+lock(fd, F_SETLK, F_WRLCK, 0, 0) = 0
+  read probe [1099511627776,+1): r 0 write at [0,+0) owner right
+lock(fd, F_GETLK, F_WRLCK, 0, 0) = 0
+lock(fd, F_SETLK, F_UNLCK, 0, 0) = 0
+  write probe [0,+0): r 0 none
+lock(fd, F_SETLK, F_WRLCK, -1, 5) = -1 EINVAL
+lock(fd, F_SETLK, F_WRLCK, 10, -5) = 0
+  write probe [0,+0): r 0 write at [5,+5) owner right
+lock(fd, F_SETLK, 77, 0, 0) = -1 EINVAL
+lock(ro, F_SETLK, F_WRLCK, 0, 1) = -1 EBADF
+lock(wo, F_SETLK, F_RDLCK, 0, 1) = -1 EBADF
+lock(99, F_SETLK, F_RDLCK, 0, 1) = -1 EBADF
+lock(fd, F_SETLK, F_UNLCK, 0, 0) = 0
+lock(fd, F_SETLK, F_RDLCK, 0x40000000, 1) = 0
+lock(fd, F_SETLK, F_RDLCK, 0x40000002, 510) = 0
+lock(fd, F_SETLK, F_UNLCK, 0x40000000, 1) = 0
+  write probe [1073741824,+1): r 0 none
+  write probe [1073741826,+510): r 0 read at [1073741826,+510) owner right
+[exit 0]

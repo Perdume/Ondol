@@ -1,0 +1,7 @@
+one page: wBB
+grown: www
+shrunk: wBB
+grown again: www
+cut bytes are zero 0 0
+size 12288
+[exit 0]

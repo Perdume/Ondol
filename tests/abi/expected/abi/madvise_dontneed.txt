@@ -1,0 +1,12 @@
+madvise(p + PG, PG, MADV_DONTNEED) = 0
+1 0 3
+madvise(p + 1, PG, MADV_DONTNEED) = -1 EINVAL
+madvise(p, 0, MADV_DONTNEED) = 0
+madvise(p, PG, MADV_NORMAL) = 0
+madvise(p, PG, MADV_WILLNEED) = 0
+madvise(p, PG, 12345) = -1 EINVAL
+madvise(p, 3 * PG, MADV_DONTNEED) = -1 ENOMEM
+0 0
+madvise(q, PG, MADV_DONTNEED) = 0
+private file map is fresh [4] "disk"
+[exit 0]

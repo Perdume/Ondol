@@ -1,0 +1,2 @@
+ring 3 or dead 1
+[exit 0]

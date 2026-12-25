@@ -1,0 +1,17 @@
+open("f", O_RDWR | O_CREAT | O_APPEND, 0644) = 3
+write(fd, "one", 3) = 3
+lseek(fd, 0, SEEK_SET) = 0
+write(fd, "two", 3) = 3
+lseek(fd, 0, SEEK_CUR) = 6
+f [6] "onetwo"
+lseek(fd, 1, SEEK_SET) = 1
+fcntl(fd, F_SETFL, 0) = 0
+write(fd, "X", 1) = 1
+fcntl(fd, F_SETFL, O_APPEND) = 0
+write(fd, "Y", 1) = 1
+f [7] "oXetwoY"
+open("f", O_WRONLY | O_APPEND) = 4
+write(other, "Z", 1) = 1
+write(fd, "W", 1) = 1
+f [9] "oXetwoYZW"
+[exit 0]

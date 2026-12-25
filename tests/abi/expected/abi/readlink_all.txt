@@ -1,0 +1,17 @@
+symlink("0123456789", "l") = 0
+readlink("l", b, sizeof b) = 10
+buf [14] "0123456789...."
+readlink("l", b, 4) = 4
+buf [6] "0123.."
+syscall(SYS_readlink, "l", b, 0) = -1 EINVAL
+syscall(SYS_readlink, "l", b, -1) = -1 EINVAL
+readlink("f", b, sizeof b) = -1 EINVAL
+readlink(".", b, sizeof b) = -1 EINVAL
+readlink("none", b, sizeof b) = -1 ENOENT
+lstat("l", &st) = 0
+size 10 mode 120777
+symlink(longt, "l1000") = 0
+readlink("l1000", big, sizeof big) = 1000
+same: 1
+symlink(longt, "l4096") = -1 ENAMETOOLONG
+[exit 0]
