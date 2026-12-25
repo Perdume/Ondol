@@ -29,10 +29,12 @@
 - 스핀하는 고리는 모두 `sync::relax()`(그 안에서 `tlb::service()`)를 부른다.
 - 시그널로 끊긴 호출은 `ERESTARTSYS`/`ERESTARTNOHAND`/`ERESTART_BLOCK`을, 다시 하면 안 되는 것만 `EINTR`을 낸다.
 - 틱은 코어마다 100 Hz. 마감 시각의 눈금은 10 ms.
+- 유저의 x87·SSE·AVX 레지스터는 태스크를 바꿀 때 XSAVE로 옮긴다(`arch/cpu.rs`의 `Fpu`, 832바이트, XCR0 = 7). 커널은 이 레지스터를 쓰지 않는다. AVX-512는 꺼 둔다.
 
 ## 3. 락 순서 (바깥에서 안으로)
 
 잠자는 락: 열린 파일의 `pos` → `Inode.wlock` → 유저 페이지 고정 → 이름 나무(`NAMES`) → 파일시스템 → 디스크 큐.
+이름 나무는 마운트의 나무도 지킨다(`InTree`, [docs/MOUNTS.md](docs/MOUNTS.md)). 쥔 채로 유저 메모리를 만지지 않고, 겹쳐 잡지 않는다. 떼어 낸 마운트와 `Place`는 락을 놓은 뒤에 버린다.
 스핀락(`KCell`)은 잠자는 락 안에서 잡을 수 있고 거꾸로는 안 된다.
 
 | 층 | 락 |
@@ -41,17 +43,18 @@
 | 2 | 터미널(`Terminal.t`), PTY 표 |
 | 3 | `Process.sig`, 그 안의 끝잎 `itimers` → `ALARMS` |
 | 4 | `FdTable`, `FsCtx`, 파이프, 레코드 락, futex 통, inode 표, epoll 집합, eventfd류, 유닉스 소켓, UDP 표(`NetNs.udp`) → UDP 소켓 |
-| 4t | TCP 표(`NetNs.tcp`)와 TCP 소켓(`Tcb`)은 **함께 잡지 않는다.** 듣는 소켓과 그 자식도 하나씩 차례로 |
+| 4f | tmpfs: 파일 표(`TmpFs.files`), 파일마다 속성·이름·페이지. 하나씩만 잡는다. 끝난 네임스페이스의 줄(`ENDED`)도 끝잎 |
+| 4t | TCP 표, 반열림 표, 연결(`Conn`)은 **함께 잡지 않는다.** 듣는 소켓과 그 자식도 하나씩 차례로 |
 | 5 | `Space.m` |
 | 6 | inode의 페이지 색인 |
-| 6n | 네트워크의 끝잎: 소켓 옵션, 인터페이스 표, 이웃 표, 조각 표, 타이머 표, 차선(`ARRIVED`), 카드의 고리. 서로 겹쳐 잡지 않음. 소켓을 쥔 채 `NetNs::send`까지 부를 수 있음 |
+| 6n | 네트워크의 끝잎: 소켓 옵션, 인터페이스 표, 이웃 표, 조각 표, 경로 MTU, 타이머 표, 네임스페이스의 차선, 할 일이 생긴 네임스페이스의 표, ICMP 응답의 몫, 카드의 고리. 서로 겹쳐 잡지 않음(이웃 표만 인터페이스 표와 카드의 고리를 안에서 잡음). 연결을 쥔 채 `NetNs::send`까지 부를 수 있음 |
 | 7 | `WaitQueue` |
 | 8 | 스케줄러 |
 | 9 | 힙, 커널 스택 창고 |
 | 10 | 프레임 창고 |
 | 11 | 시리얼 |
 
-- `net::run()`은 락을 하나도 쥐지 않은 채 부른다. 패킷 처리는 한 번에 한 코어(`BUSY`)만 한다.
+- `net::run(ns)`는 락을 하나도 쥐지 않은 채 부른다. 네임스페이스마다 한 번에 한 코어만 패킷을 처리하고, 다른 네임스페이스는 동시에 돈다. 전역 네트워크 락은 없다.
 - 순서를 지켜보는 커널: `ONDOL_FEATURES=lockcheck ./mkimage …`
 
 ## 4. 디스크 ([docs/BOOT.md](docs/BOOT.md), [docs/FS.md](docs/FS.md))
@@ -77,14 +80,14 @@ v4에서 `BOOT_META`/`SLOT_A`/`SLOT_B`/`DATA`로 나뉘면 여기에 표를 더�
 | 메모리 `mem.rs` | 9 mmap 10 mprotect 11 munmap 12 brk 25 mremap 26 msync 27 mincore 28 madvise 149~152 mlock류 325 mlock2 |
 | 시그널 `signal.rs` | 13 sigaction 14 sigprocmask 15 sigreturn 34 pause 62 kill 127 sigpending 128 sigtimedwait 129 sigqueueinfo 130 sigsuspend 131 sigaltstack 200 tkill 234 tgkill |
 | 시간 `time.rs` | 35 nanosleep 36~38 itimer와 alarm 96 gettimeofday 164 settimeofday 201 time 227~230 clock_* |
-| 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 302 322 execveat |
+| 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 272 unshare 302 322 execveat |
 | 기타 `misc.rs` | 22 pipe 63 uname 99 sysinfo 103 syslog 135 personality 169 reboot 170 171 이름 293 pipe2 309 getcpu 318 getrandom |
 | 사건 `events.rs` | 213 291 epoll_create 232 281 441 epoll_wait 233 epoll_ctl 282 289 signalfd 283 286 287 timerfd 284 290 eventfd 424 434 pidfd |
-| 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 161 162 165 166 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |
+| 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 155 pivot_root 161 162 165 mount 166 umount2 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |
 | 소켓 `net.rs` | 41 socket 42 connect 43 accept 44 sendto 45 recvfrom 46 sendmsg 47 recvmsg 48 shutdown 49 bind 50 listen 51 getsockname 52 getpeername 53 socketpair 54 setsockopt 55 getsockopt 288 accept4 299 recvmmsg 307 sendmmsg |
 
 ## 6. 코드 규칙
 
-- 외부 크레이트 0개, 컴파일 경고 0개, `todo!()` 없음, 거짓 성공 없음. `unsafe`마다 `// SAFETY:`.
+- 커널의 외부 크레이트는 `vendor/`에 넣어 둔 smoltcp와 그것이 쓰는 것뿐([vendor/README.md](vendor/README.md)). 컴파일 경고 0개, `todo!()` 없음, 거짓 성공 없음. `unsafe`마다 `// SAFETY:`.
 - 코드 주석은 영어, 문서와 커밋 메시지는 한국어, `README.md`는 영어.
 - 잠긴 파일(`LOCKFILE*.sha256`)은 한 바이트도 안 바꾼다. 새로 받은 저장소에서는 `chmod 444`를 다시 건다.

@@ -596,6 +596,11 @@ impl Process {
         self.read_span(|s| s.env)
     }
 
+    /// Like `cmdline`, for the auxiliary vector, which is not text.
+    pub fn auxv(&self) -> Vec<u8> {
+        self.read_span(|s| s.auxv)
+    }
+
     fn read_span(&self, which: fn(ArgSpan) -> (u64, u64)) -> Vec<u8> {
         let mut out = Vec::new();
         let Some(space) = self.space() else { return out };

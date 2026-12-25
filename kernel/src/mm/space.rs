@@ -143,11 +143,12 @@ pub enum MapKind {
     File,
 }
 
-/// Where the program's arguments and its environment lie: first byte and the one behind the last.
+/// Where the program's arguments, its environment and the auxiliary vector lie: first byte and the one behind the last.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct ArgSpan {
     pub args: (u64, u64),
     pub env: (u64, u64),
+    pub auxv: (u64, u64),
 }
 
 /// See `Space::key`.

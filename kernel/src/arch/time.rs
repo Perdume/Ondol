@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::cpu::rdtsc;
 use super::io::{inb, outb};
+use crate::sched;
 use crate::sync::Padded;
 
 const PIT_HZ: u64 = 1_193_182;
@@ -97,15 +98,39 @@ pub fn tsc_khz() -> u64 {
     (1_000_000u64 << 32) / NS_PER_TICK.load(Ordering::Relaxed)
 }
 
+/// The battery-backed clock counts whole seconds, so at first ours is up to one behind. This waits for the
+/// next one to begin and puts that right, unless a program has set the time meanwhile.
+pub fn find_second() {
+    const LOOK_NS: u64 = 5_000_000;
+    let (first, epoch) = (cmos(0), EPOCH.load(Ordering::Relaxed));
+    let mut before = now_ns();
+    // A clock that stands still is not worth waiting for.
+    let end = before + 2_000_000_000;
+    while before < end {
+        sched::rest_until(before + LOOK_NS);
+        let now = now_ns();
+        if cmos(0) != first {
+            // It began between the two looks.
+            let new = (read_rtc() * 1_000_000_000).saturating_sub(before + (now - before) / 2);
+            if new > epoch && EPOCH.compare_exchange(epoch, new, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                crate::alarm::clock_was_set();
+            }
+            return;
+        }
+        before = now;
+    }
+}
+
+fn cmos(reg: u8) -> u8 {
+    // SAFETY: the RTC belongs to this module. While other processors run, only one task uses it.
+    unsafe {
+        outb(0x70, reg);
+        inb(0x71)
+    }
+}
+
 /// Seconds since 1970 from the battery-backed clock, which QEMU keeps in UTC.
 fn read_rtc() -> u64 {
-    fn cmos(reg: u8) -> u8 {
-        // SAFETY: the RTC belongs to this module.
-        unsafe {
-            outb(0x70, reg);
-            inb(0x71)
-        }
-    }
     let read = || {
         while cmos(0x0a) & 0x80 != 0 {
             core::hint::spin_loop();

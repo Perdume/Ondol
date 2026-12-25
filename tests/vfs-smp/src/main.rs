@@ -14,6 +14,8 @@ macro_rules! kprintln {
     ($($arg:tt)*) => { eprintln!($($arg)*) };
 }
 
+#[path = "../../../kernel/src/alarm.rs"]
+mod alarm;
 #[path = "../../../kernel/src/errno.rs"]
 mod errno;
 #[path = "../../../kernel/src/sync.rs"]
@@ -21,16 +23,19 @@ mod sync;
 mod syscall {
     // `src/syscall` is a link to the kernel's.
     pub mod file;
+    pub use crate::world::misc;
 }
 #[path = "../../../kernel/src/vfs/mod.rs"]
 mod vfs;
 mod world;
-use world::{arch, drivers, panic, pipe, proc, sched, tty};
+use world::{arch, drivers, net, panic, pipe, proc, sched, tty};
 
 #[path = "."]
 mod mm {
     #[path = "../../../kernel/src/mm/frame.rs"]
     pub mod frame;
+    #[path = "../../../kernel/src/mm/pieces.rs"]
+    pub mod pieces;
     #[path = "space.rs"]
     pub mod space;
     #[path = "../../../kernel/src/mm/user.rs"]
@@ -52,6 +57,9 @@ mod mm {
         (DIRECT_MAP + pa) as *mut u8
     }
     pub mod reserve {
+        pub fn make_room(_: usize) -> crate::errno::Res<()> {
+            Ok(())
+        }
         pub fn is_left(n: usize) -> bool {
             super::frame::free_pages() > n + 64
         }

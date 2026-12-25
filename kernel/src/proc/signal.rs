@@ -16,7 +16,7 @@ use crate::arch::TrapFrame;
 use crate::arch::cpu::Fpu;
 use crate::arch::desc::USER_CS;
 use crate::errno::{Errno, Res};
-use crate::mm::space::Access;
+use crate::mm::space::{Access, Space};
 use crate::sched::{self, Task};
 use crate::sync::KCell;
 use crate::vfs::events::signal_waits;
@@ -879,7 +879,12 @@ const MC_FPSTATE: usize = MC + 23 * 8;
 const UC_MASK: usize = UC + 296;
 const INFO: usize = 312;
 const FRAME: usize = INFO + SIGINFO_SIZE;
-const FPU_SIZE: u64 = 512;
+/// As Linux does it: the registers as XSAVE has written them, 48 bytes in them that tell so, and four behind.
+const FPU_NOTE: usize = 464;
+const FPU_MAGIC: (u32, u32) = (0x4650_5853, 0x4650_5845);
+/// Flags at `UC`: there is that note, and the frame says which stack segment there was.
+const UC_FP_XSTATE: u64 = 1;
+const UC_SEGMENTS: u64 = 2 | 4;
 /// Bytes below the stack pointer that leaf functions may use.
 const RED_ZONE: u64 = 128;
 
@@ -890,6 +895,11 @@ fn context(tf: &mut TrapFrame) -> [&mut u64; 18] {
         &mut tf.rdi, &mut tf.rsi, &mut tf.rbp, &mut tf.rbx, &mut tf.rdx, &mut tf.rax, &mut tf.rcx, &mut tf.rsp,
         &mut tf.rip, &mut tf.rflags,
     ]
+}
+
+/// Stack that a handler needs at least, for programs that ask.
+pub(super) fn least_stack() -> u64 {
+    (FRAME + if Fpu::is_extended() { Fpu::SIZE + 4 } else { Fpu::OLD } + 64 + 16) as u64
 }
 
 fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInfo) -> Res<()> {
@@ -911,7 +921,8 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     } else {
         tf.rsp.wrapping_sub(RED_ZONE)
     };
-    let fp = top.checked_sub(FPU_SIZE).ok_or(Errno::EFAULT)? & !15;
+    let fpu = fpu_frame();
+    let fp = top.checked_sub(fpu.len() as u64).ok_or(Errno::EFAULT)? & !63;
     let at = (fp.checked_sub(FRAME as u64).ok_or(Errno::EFAULT)? & !15).wrapping_sub(8);
     if on_alt && !alt.contains(at) {
         return Err(Errno::EFAULT); // overflowed the alternate stack
@@ -920,6 +931,7 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     let mut f = [0u8; FRAME];
     let mut put = |off: usize, v: u64| f[off..off + 8].copy_from_slice(&v.to_le_bytes());
     put(0, act.restorer);
+    put(UC, UC_SEGMENTS | if Fpu::is_extended() { UC_FP_XSTATE } else { 0 });
     put(UC_STACK, alt.sp);
     put(UC_STACK + 8, if !alt.enabled() { 2 } else { on_alt as u64 });
     put(UC_STACK + 16, alt.size);
@@ -935,7 +947,7 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     put(MC_FPSTATE, fp);
     put(UC_MASK, old_mask);
     f[INFO..].copy_from_slice(&info.to_bytes());
-    space.copy_out(fp, &sched::fpu().0)?;
+    space.copy_out(fp, &fpu)?;
     space.copy_out(at, &f)?;
 
     let mut mask = th.blocked() | act.mask;
@@ -954,6 +966,43 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     Ok(())
 }
 
+/// The program's registers for numbers as they go on the stack of a handler.
+fn fpu_frame() -> Vec<u8> {
+    let fpu = sched::fpu();
+    if !Fpu::is_extended() {
+        return fpu.0[..Fpu::OLD].to_vec();
+    }
+    let mut out = Vec::with_capacity(Fpu::SIZE + 4);
+    out.extend_from_slice(&fpu.0);
+    out.extend_from_slice(&FPU_MAGIC.1.to_le_bytes());
+    let note = [FPU_MAGIC.0, out.len() as u32, Fpu::PARTS, 0, Fpu::SIZE as u32];
+    for (to, word) in out[FPU_NOTE..].chunks_exact_mut(4).zip(note) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
+    // Whoever reads them there does not look at the header.
+    out[Fpu::OLD] |= 3;
+    out
+}
+
+/// Takes them back from where the frame says they are.
+fn fpu_from(space: &Space, at: u64) -> Res<Fpu> {
+    let mut fpu = Fpu::new();
+    if at == 0 {
+        return Ok(fpu);
+    }
+    space.copy_in(at, &mut fpu.0[..Fpu::OLD])?;
+    let word = |i: usize| u32::from_le_bytes(fpu.0[FPU_NOTE + i..FPU_NOTE + i + 4].try_into().unwrap());
+    let mut end = [0; 4];
+    let whole = Fpu::is_extended()
+        && (word(0), word(4), word(16)) == (FPU_MAGIC.0, Fpu::SIZE as u32 + 4, Fpu::SIZE as u32)
+        && space.copy_in(at + Fpu::SIZE as u64, &mut end).is_ok()
+        && u32::from_le_bytes(end) == FPU_MAGIC.1;
+    let valid = if whole { Fpu::SIZE } else { Fpu::OLD };
+    space.copy_in(at + Fpu::OLD as u64, &mut fpu.0[Fpu::OLD..valid])?;
+    fpu.sanitize(valid);
+    Ok(fpu)
+}
+
 /// `rt_sigreturn`: everything back to how the frame describes it.
 pub fn sigreturn(tf: &mut TrapFrame) {
     let t = sched::current();
@@ -969,12 +1018,7 @@ fn restore(t: &Arc<Task>, tf: &mut TrapFrame) -> Res<()> {
     // The handler's `ret` has taken the return address off the stack.
     space.copy_in(tf.rsp.wrapping_sub(8), &mut f)?;
     let get = |off: usize| u64::from_le_bytes(f[off..off + 8].try_into().unwrap());
-    let fp = get(MC_FPSTATE);
-    let mut fpu = Fpu::new();
-    if fp != 0 {
-        space.copy_in(fp, &mut fpu.0)?;
-        fpu.sanitize();
-    }
+    let fpu = fpu_from(&space, get(MC_FPSTATE))?;
     // Wild values are no danger: the way out forces selectors and flags to safe ones, and a rip
     // or rsp that the CPU rejects comes back as a fault of this program.
     for (i, r) in context(tf).into_iter().enumerate() {

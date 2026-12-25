@@ -2,7 +2,7 @@
 
 An x86_64 operating system written from scratch. It runs Linux programs compiled by other people (`busybox` from Alpine, `sqlite3` built from the sqlite.org source, `tcc` built from its official source) **without changing a single byte of them**, and its files and databases survive a reboot or a power cut in the middle of a write.
 
-- The kernel and file system are written in Rust (`no_std`, only `core` and `alloc`, no external crates). The boot loader is NASM assembly.
+- The kernel and file system are written in Rust (`no_std`). The only external code in them is the TCP state machine of [smoltcp](vendor/README.md), unmodified and vendored. The boot loader is NASM assembly.
 - It runs on several CPUs at once. There is no big kernel lock, and unmapping memory returns only after the other cores' TLBs have been flushed by IPI.
 - Inside the guest, `tcc` compiles its own source, and the result is byte-for-byte identical to the one built on the host.
 - It uses no source code from other kernels and no OS framework.

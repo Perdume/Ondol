@@ -12,5 +12,5 @@
 | bitflags, byteorder, cfg-if | | MIT 또는 Apache-2.0 (byteorder는 Unlicense 또는 MIT) | smoltcp가 씀 |
 | defmt | | 0BSD | **진짜가 아닌 빈 크레이트.** 켜지 않는 선택 의존성인데도 `cargo`가 이름을 찾기 때문에 자리만 채운다 |
 
-켠 기능: `alloc medium-ip proto-ipv4 proto-ipv6 socket-tcp socket-tcp-reno assembler-max-segment-count-32`.
+켠 기능: `alloc medium-ip proto-ipv4 socket-tcp socket-tcp-reno assembler-max-segment-count-32`.
 CUBIC은 `f64::powi`가 필요해 `no_std` 커널에서는 컴파일되지 않는다.

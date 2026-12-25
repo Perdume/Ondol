@@ -15,6 +15,14 @@ pub mod arch {
     pub fn fill_random(to: &mut [u8]) {
         to.fill(4);
     }
+    pub fn rand_u64() -> u64 {
+        4
+    }
+    pub mod time {
+        pub fn tsc_khz() -> u64 {
+            1_000_000
+        }
+    }
     pub mod percpu {
         use std::cell::Cell;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -113,6 +121,9 @@ pub mod sched {
         pub fn poke(&self) {
             self.s.lock().unwrap().signal = true;
         }
+        pub fn tid(&self) -> u32 {
+            self.tid
+        }
         pub fn is_kernel(&self) -> bool {
             self.process.is_none()
         }
@@ -196,12 +207,31 @@ pub mod sched {
 pub mod proc {
     use crate::mm::space::Space;
     use crate::sync::KCell;
-    use crate::vfs::{FdTable, FsCtx, Inode};
+    use crate::vfs::{FdTable, FsCtx, Place};
     use std::sync::Arc;
 
     pub mod signal {
+        pub const SIGILL: u32 = 4;
+        pub const SIGBUS: u32 = 7;
+        pub const SIGFPE: u32 = 8;
+        pub const SIGSEGV: u32 = 11;
         pub const SIGPIPE: u32 = 13;
+        pub const SIGCHLD: u32 = 17;
+        pub const SIGINFO_SIZE: usize = 128;
+        pub struct SigInfo;
+        impl SigInfo {
+            pub fn to_bytes(&self) -> [u8; SIGINFO_SIZE] {
+                [0; SIGINFO_SIZE]
+            }
+        }
+        pub fn fetch(_: u64) -> Option<SigInfo> {
+            None
+        }
+        pub fn pending_set() -> u64 {
+            0
+        }
     }
+    pub const PID_MAX: u32 = 32768;
 
     #[derive(Clone)]
     pub struct Cred {
@@ -243,13 +273,14 @@ pub mod proc {
         pub files: KCell<Arc<FdTable>>,
         pub fs: KCell<Arc<KCell<FsCtx>>>,
         pub space: Arc<Space>,
+        pub oom_adj: std::sync::atomic::AtomicI32,
     }
     static ALL: KCell<Vec<Arc<Process>>> = KCell::new(Vec::new());
 
     #[rustfmt::skip]
     impl Process {
         pub fn new(pid: u32, files: Arc<FdTable>, ctx: FsCtx) -> Arc<Process> {
-            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new() });
+            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new(), oom_adj: Default::default() });
             ALL.with(|a| a.push(p.clone()));
             p
         }
@@ -269,13 +300,16 @@ pub mod proc {
         pub fn rlimit(&self, which: u32) -> (u64, u64) {
             if which == 7 { (1024, 1024) } else { (u64::MAX, u64::MAX) }
         }
-        pub fn exe(&self) -> Option<Arc<Inode>> { None }
+        pub fn auxv(&self) -> Vec<u8> { Vec::new() }
+        pub fn exe(&self) -> Option<Arc<Place>> { None }
         pub fn cmdline(&self) -> Vec<u8> { Vec::new() }
         pub fn environ(&self) -> Vec<u8> { Vec::new() }
         pub fn comm(&self) -> Vec<u8> { b"test".to_vec() }
         pub fn threads(&self) -> Vec<u32> { vec![self.pid] }
         pub fn cpu_of(&self, _: u32) -> usize { 0 }
         pub fn space(&self) -> Option<Arc<Space>> { Some(self.space.clone()) }
+        pub fn is_zombie(&self) -> bool { false }
+        pub fn set_comm(&self, _: &[u8]) {}
         pub fn state_char(&self) -> char { 'R' }
         pub fn sig_masks(&self) -> SigMasks { SigMasks::default() }
         pub fn times(&self) -> Times { Times::default() }
@@ -316,8 +350,21 @@ pub mod tty {
     pub fn open(_: u32, _: u32, _: u32) -> Res<Arc<dyn File>> {
         Err(Errno::ENXIO)
     }
+    pub mod pty {
+        pub const MAJOR: u32 = 136;
+        pub fn owner(_: u32) -> Option<(u32, u32)> {
+            None
+        }
+        pub fn number(_: u32) -> Option<()> {
+            None
+        }
+        pub fn list() -> Vec<u32> {
+            Vec::new()
+        }
+    }
 }
 pub mod pipe {
+    pub const MOST: usize = 1 << 20;
     use crate::errno::{Errno, Res};
     use crate::vfs::File;
     use std::sync::Arc;
@@ -325,6 +372,44 @@ pub mod pipe {
     pub struct FifoSlot;
     pub fn open_fifo(_: &FifoSlot, _: u32) -> Res<Arc<dyn File>> {
         Err(Errno::ENXIO)
+    }
+}
+
+/// No network, but /proc tells about one.
+pub mod net {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    pub enum NetFile {
+        Dev,
+    }
+    impl NetFile {
+        pub const ALL: &'static [(&'static str, NetFile)] = &[("dev", NetFile::Dev)];
+    }
+    pub fn text(_: NetFile) -> String {
+        String::new()
+    }
+    #[derive(Default)]
+    pub struct UnixSlot;
+    pub const LARGEST_BUFFER: usize = 1;
+    pub const MOST_WAITING: usize = 1;
+    pub const PORTS: (u32, u32) = (32768, 60999);
+    pub const PIECES: usize = 1;
+    pub const MOST_INCOMPLETE: usize = 1;
+    pub const PIECES_WAIT: u64 = 1;
+    pub const MOST_HALF: usize = 1;
+    pub fn most_pages() -> usize {
+        1
+    }
+}
+pub mod misc {
+    use crate::errno::Res;
+    pub fn domain() -> String {
+        String::new()
+    }
+    pub fn set_domain(_: &str) -> Res<()> {
+        Ok(())
+    }
+    pub fn set_host(_: &str) -> Res<()> {
+        Ok(())
     }
 }
 

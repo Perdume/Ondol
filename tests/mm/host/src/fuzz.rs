@@ -4,7 +4,7 @@
 use crate::fake::errno::{Errno, Res};
 use crate::fake::frame;
 use crate::fake::paging;
-use crate::fake::vfs::{File, Inode, MapKind};
+use crate::fake::vfs::{File, Inode, MapKind, Place};
 use crate::fake::{proc, sched};
 use crate::mm::space::{Access, Limits, Space};
 use crate::mm::user::Uio;
@@ -119,7 +119,7 @@ pub struct Fuzz {
     filed: [bool; N as usize],
     next_tag: u64,
     pipe: VecDeque<u8>,
-    pub files: [Arc<Inode>; 2],
+    pub files: [Arc<Place>; 2],
     pub out: String,
     /// Look at everything after every operation.
     pub audit: bool,
@@ -127,7 +127,7 @@ pub struct Fuzz {
 
 impl Fuzz {
     pub fn new(seed: u64) -> Fuzz {
-        let files = [(); 2].map(|()| Inode::new(MapKind::File));
+        let files = [(); 2].map(|()| Place::new(MapKind::File));
         for (i, f) in files.iter().enumerate() {
             for k in 0..8 {
                 f.write_at(k * P as u64, &[b'a' + k as u8 + 8 * i as u8; P as usize]).unwrap();

@@ -495,6 +495,30 @@ pub mod vfs {
         No,
     }
 
+    pub const NOEXEC: u32 = 8;
+    pub struct Mount;
+    impl Mount {
+        pub fn has(&self, _: u32) -> bool {
+            false
+        }
+    }
+    /// A file as it was found somewhere.
+    pub struct Place {
+        pub inode: Arc<Inode>,
+        pub mount: Mount,
+    }
+    impl std::ops::Deref for Place {
+        type Target = Arc<Inode>;
+        fn deref(&self) -> &Arc<Inode> {
+            &self.inode
+        }
+    }
+    impl Place {
+        pub fn new(kind: MapKind) -> Arc<Place> {
+            Arc::new(Place { inode: Inode::new(kind), mount: Mount })
+        }
+    }
+
     /// A file that is nothing but its page cache, with the promises of FS.md section 4.
     pub struct Inode {
         /// Never used again, unlike an address.
@@ -649,15 +673,18 @@ pub mod vfs {
         }
     }
     pub struct File {
-        inode: Option<Arc<Inode>>,
+        place: Option<Arc<Place>>,
         status: Status,
     }
     impl File {
-        pub fn new(inode: Option<Arc<Inode>>, flags: u32) -> Arc<File> {
-            Arc::new(File { inode, status: Status(flags) })
+        pub fn new(place: Option<Arc<Place>>, flags: u32) -> Arc<File> {
+            Arc::new(File { place, status: Status(flags) })
+        }
+        pub fn place(&self) -> Option<&Arc<Place>> {
+            self.place.as_ref()
         }
         pub fn inode(&self) -> Option<&Arc<Inode>> {
-            self.inode.as_ref()
+            self.place().map(|p| &p.inode)
         }
         pub fn status(&self) -> &Status {
             &self.status

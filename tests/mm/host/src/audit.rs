@@ -51,14 +51,14 @@ impl Inner {
                 let page = obj.page((off + pos) / PAGE, || None).unwrap().expect("mapped but not in the object");
                 assert_eq!(page.pa(), f.pa());
             }
-            (Back::File { inode, off, shared: true, .. }, s) => {
+            (Back::File { file, off, shared: true, .. }, s) => {
                 assert!(s & SHARED != 0 && s & COW == 0);
-                assert_eq!(cached(inode, *off), Some(f.pa()), "shared page at {va:#x} is not the file's");
+                assert_eq!(cached(file, *off), Some(f.pa()), "shared page at {va:#x} is not the file's");
             }
             (_, OWN) => assert_eq!(f.refs(), 1, "private page at {va:#x} has other holders"),
-            (Back::File { inode, off, valid, .. }, COW) if pos < *valid => {
+            (Back::File { file, off, valid, .. }, COW) if pos < *valid => {
                 // The file's own page, a hole, or something a fork left behind.
-                assert!((off + pos) < inode.size().next_multiple_of(PAGE), "page {va:#x} is past the end");
+                assert!((off + pos) < file.size().next_multiple_of(PAGE), "page {va:#x} is past the end");
             }
             (_, COW) => {}
             (_, s) => panic!("state {s:#x} at {va:#x}"),

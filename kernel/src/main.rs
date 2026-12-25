@@ -65,6 +65,7 @@ fn bring_up() -> ! {
         net::init();
         arch::uart::enable_input();
         proc::start_init();
+        arch::time::find_second();
         sched::exit_current()
     }
 }

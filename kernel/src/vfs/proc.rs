@@ -61,6 +61,7 @@ const TOP: &[(&str, Top)] = &[
 /// Files of one process.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Pf {
+    Auxv,
     Cgroup,
     Cmdline,
     Comm,
@@ -76,6 +77,7 @@ pub enum Pf {
     Status,
 }
 const PID: &[(&str, Pf)] = &[
+    ("auxv", Pf::Auxv),
     ("cgroup", Pf::Cgroup),
     ("cmdline", Pf::Cmdline),
     ("comm", Pf::Comm),
@@ -206,7 +208,7 @@ impl PNode {
             PNode::File(_, Pf::OomScoreAdj | Pf::Comm) => S_IFREG | 0o644,
             PNode::Root | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) | PNode::NetDir(_) => S_IFDIR | 0o555,
             PNode::Fds(_) => S_IFDIR | 0o500,
-            PNode::File(_, Pf::Environ) | PNode::TaskFile(_, _, Pf::Environ) => S_IFREG | 0o400,
+            PNode::File(_, Pf::Auxv | Pf::Environ) | PNode::TaskFile(_, _, Pf::Auxv | Pf::Environ) => S_IFREG | 0o400,
             PNode::Top(_) | PNode::File(..) | PNode::TaskFile(..) | PNode::NetFile(..) => S_IFREG | 0o444,
             PNode::Me | PNode::MyThread | PNode::Net | PNode::Link(..) => S_IFLNK | 0o777,
             PNode::Fd(pid, fd) => {
@@ -436,6 +438,10 @@ impl PNode {
                 allowed(p)?;
                 return Ok(find(p)?.environ());
             }
+            PNode::File(p, Pf::Auxv) | PNode::TaskFile(p, _, Pf::Auxv) => {
+                allowed(p)?;
+                return Ok(find(p)?.auxv());
+            }
             PNode::NetFile(p, f) => {
                 find(p)?;
                 net::text(f)
@@ -532,6 +538,30 @@ fn meminfo() -> String {
     s
 }
 
+/// What the processor can do, by the names that Linux has for it. Each bit has its place in a list.
+fn cpu_flags() -> String {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    const EDX: &str = "fpu vme de pse tsc msr pae mce cx8 apic - sep mtrr pge mca cmov pat pse36 pn clflush - dts acpi mmx \
+        fxsr sse sse2 ss ht tm ia64 pbe";
+    const ECX: &str = "pni pclmulqdq dtes64 monitor ds_cpl vmx smx est tm2 ssse3 cid sdbg fma cx16 xtpr pdcm - pcid dca \
+        sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave - avx f16c rdrand hypervisor";
+    const EXT_EDX: &str = "- - - - - - - - - - - syscall - - - - - - - - nx - mmxext - - fxsr_opt pdpe1gb rdtscp - lm 3dnowext 3dnow";
+    const EXT_ECX: &str = "lahf_lm cmp_legacy svm extapic cr8_legacy abm sse4a misalignsse 3dnowprefetch";
+    const L7: &str = "fsgsbase tsc_adjust - bmi1 hle avx2 - smep bmi2 erms invpcid rtm - - mpx - - - rdseed adx smap - - \
+        clflushopt clwb - - - - sha_ni";
+    let (one, ext) = (__cpuid(1), __cpuid(0x8000_0001));
+    let seven = if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+    let mut s = String::new();
+    for (bits, names) in [(one.edx, EDX), (ext.edx, EXT_EDX), (one.ecx, ECX), (ext.ecx, EXT_ECX), (seven, L7)] {
+        for (i, name) in names.split_ascii_whitespace().enumerate() {
+            if bits & 1 << i != 0 && name != "-" {
+                let _ = write!(s, " {name}");
+            }
+        }
+    }
+    s
+}
+
 fn cpuinfo() -> String {
     use core::arch::x86_64::__cpuid;
     let bytes = |regs: &[u32]| -> String {
@@ -555,11 +585,14 @@ fn cpuinfo() -> String {
     let model = id.eax >> 4 & 15 | if base == 6 || base == 15 { id.eax >> 12 & 0xf0 } else { 0 };
     let vendor = bytes(&[v.ebx, v.edx, v.ecx]);
     let (stepping, count) = (id.eax & 15, percpu::cpu_count());
+    let flags = cpu_flags();
+    let khz = crate::arch::time::tsc_khz();
     let mut s = String::new();
     for i in 0..count {
         let _ = write!(s, "processor\t: {i}\nvendor_id\t: {vendor}\ncpu family\t: {family}\nmodel\t\t: {model}\n");
-        let _ = write!(s, "model name\t: {brand}\nstepping\t: {stepping}\n");
-        let _ = write!(s, "physical id\t: 0\nsiblings\t: {count}\ncore id\t\t: {i}\ncpu cores\t: {count}\n\n");
+        let _ = write!(s, "model name\t: {brand}\nstepping\t: {stepping}\ncpu MHz\t\t: {}.{:03}\n", khz / 1000, khz % 1000);
+        let _ = write!(s, "physical id\t: 0\nsiblings\t: {count}\ncore id\t\t: {i}\ncpu cores\t: {count}\n");
+        let _ = write!(s, "fpu\t\t: yes\nflags\t\t:{flags}\nclflush size\t: 64\n\n");
     }
     s
 }
@@ -664,7 +697,7 @@ fn of_process(p: &Process, tid: u32, f: Pf) -> Res<String> {
     let mem = p.space().map(|sp| sp.stats()).unwrap_or_default();
     match f {
         // Not text: `PNode::text` hands them out as they are.
-        Pf::Cmdline | Pf::Environ => {}
+        Pf::Auxv | Pf::Cmdline | Pf::Environ => {}
         Pf::Comm => s = format!("{comm}\n"),
         Pf::Cgroup => s = "0::/\n".into(),
         Pf::Mountinfo => s = mounted(p, mount::mountinfo),

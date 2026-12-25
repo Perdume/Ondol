@@ -276,6 +276,7 @@ fn load_elf(ctx: &FsCtx, file: Exe, head: &[u8], path: &[u8], args: &Strings, en
         (25, random_at),                     // AT_RANDOM
         (26, 0),                             // AT_HWCAP2
         (31, name_at),                       // AT_EXECFN
+        (51, super::signal::least_stack()),  // AT_MINSIGSTKSZ
         (0, 0),                              // AT_NULL
     ];
     let words = 1 + args.count + 1 + env.count + 1 + auxv.len() * 2;
@@ -294,7 +295,7 @@ fn load_elf(ctx: &FsCtx, file: Exe, head: &[u8], path: &[u8], args: &Strings, en
     }
     space.copy_out(sp, &out)?;
 
-    space.set_args(ArgSpan { args: (args_at, env_at), env: (env_at, name_at) });
+    space.set_args(ArgSpan { args: (args_at, env_at), env: (env_at, name_at), auxv: (sp + (words - auxv.len() * 2) as u64 * 8, sp + words as u64 * 8) });
     Ok(Image { space, entry: start, stack: sp, exe: program.file })
 }
 

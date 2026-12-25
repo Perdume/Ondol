@@ -16,6 +16,10 @@ const ARGS: u64 = 0x10_0000;
 const ARG_PAGES: u64 = 16;
 const MAPS: u64 = 0x1000_0000;
 
+/// Where the tests have their files: on the disk, or in a tmpfs.
+static IN_MEMORY: AtomicBool = AtomicBool::new(false);
+const MEMORY: &str = "/memory";
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -50,6 +54,9 @@ impl Cpu {
     }
     fn path(&self, k: u64, name: &str) -> u64 {
         let at = self.args + k * 256;
+        let ours = name.starts_with('/') && !name.starts_with("/proc");
+        let dir = if IN_MEMORY.load(Relaxed) && ours { MEMORY } else { "" };
+        let name = [dir, name].concat();
         self.p.space.copy_out(at, &[name.as_bytes(), b"\0"].concat()).unwrap_or_else(|e| panic!("{e:?}"));
         at
     }
@@ -67,6 +74,12 @@ impl Cpu {
     }
     fn link(&self, from: &str, to: &str) -> Res {
         self.call(86, [self.path(0, from), self.path(1, to), 0, 0, 0, 0])
+    }
+    fn mount(&self, what: &str, at: &str, kind: &str, flags: u64) -> Res {
+        self.call(165, [self.path(0, what), self.path(1, at), self.path(2, kind), flags, 0, 0])
+    }
+    fn umount(&self, at: &str, flags: u64) -> Res {
+        self.call(166, [self.path(0, at), flags, 0, 0, 0, 0])
     }
     fn truncate(&self, fd: i32, len: u64) {
         self.call(77, [fd as u64, len, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("ftruncate: {e:?}"));
@@ -98,7 +111,7 @@ impl Cpu {
 
 fn new_process() -> Arc<Process> {
     static PID: AtomicU32 = AtomicU32::new(100);
-    let ctx = FsCtx::initial().unwrap_or_else(|e| panic!("{e:?}"));
+    let ctx = FsCtx::initial();
     Process::new(PID.fetch_add(1, Relaxed), FdTable::new(), ctx)
 }
 
@@ -175,7 +188,7 @@ impl ondol_fs::Event for Count {
 }
 
 pub fn run(time: Duration, what: &str, seed: u64) {
-    let all: [(&str, fn(usize, Duration, u64)); 8] = [
+    let all: [(&str, fn(usize, Duration, u64)); 9] = [
         ("coherent", coherent),
         ("names", names),
         ("identity", identity),
@@ -184,12 +197,28 @@ pub fn run(time: Duration, what: &str, seed: u64) {
         ("descriptors", descriptors),
         ("append", append),
         ("programs", programs),
+        ("mounts", mounts),
     ];
     let mut before = None;
-    for (name, f) in all.iter().filter(|(n, _)| n.contains(what)) {
-        for n in [2, 3, 4] {
+    let chosen = all.iter().filter(|(n, _)| n.contains(what));
+    for ((name, f), n, in_memory) in chosen.flat_map(|t| [2, 3, 4].map(|n| [(t, n, false), (t, n, true)])).flatten() {
+        {
             let began = Instant::now();
+            if in_memory {
+                alone(|c| {
+                    c.call(83, [c.path(0, MEMORY), 0o755, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("{e:?}"));
+                    c.mount("some", MEMORY, "tmpfs", 0).unwrap_or_else(|e| panic!("{e:?}"));
+                });
+                IN_MEMORY.store(true, SeqCst);
+            }
             f(n, time, seed + n as u64);
+            IN_MEMORY.store(false, SeqCst);
+            if in_memory {
+                alone(|c| {
+                    c.umount(MEMORY, 0).unwrap_or_else(|e| panic!("somebody still uses the tmpfs: {e:?}"));
+                    c.call(84, [c.path(0, MEMORY), 0, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("{e:?}"));
+                });
+            }
             if let Err(e) = vfs::sync_all() {
                 panic!("sync: {e:?}");
             }
@@ -198,7 +227,8 @@ pub fn run(time: Duration, what: &str, seed: u64) {
             let free = frame::free_pages();
             let least = *before.get_or_insert(free);
             assert!(free + 40 >= least, "{least} free frames before, {free} now");
-            println!("ok   {name} on {n} CPUs in {:.1} s", began.elapsed().as_secs_f64());
+            let place = if in_memory { ", in a tmpfs," } else { "" };
+            println!("ok   {name} on {n} CPUs{place} in {:.1} s", began.elapsed().as_secs_f64());
         }
     }
     vfs::shutdown();
@@ -209,7 +239,7 @@ pub fn run(time: Duration, what: &str, seed: u64) {
         names.push(String::from_utf8_lossy(n).into_owned());
         true
     });
-    assert!(names.iter().all(|n| [".", "..", "proc"].contains(&&**n)), "left on the disk: {names:?}");
+    assert!(names.iter().all(|n| [".", "..", "dev", "proc", "sys"].contains(&&**n)), "left on the disk: {names:?}");
     println!("ok   the disk mounts again, {report:?}");
 }
 
@@ -554,7 +584,7 @@ fn exits(n: usize, time: Duration, seed: u64) {
             // Sometimes there is a second one, as after clone with CLONE_FILES.
             let twin = (c.rng.below(3) == 0).then(|| {
                 table.enter();
-                let ctx = FsCtx::initial().unwrap_or_else(|e| panic!("{e:?}"));
+                let ctx = FsCtx::initial();
                 Process::new(child.pid + 1_000_000_000, table.clone(), ctx)
             });
             drop(table);
@@ -685,7 +715,8 @@ fn programs(n: usize, time: Duration, seed: u64) {
         let ctx = c.p.fs.with(|f| f.clone()).with(|f| f.clone());
         while c.go() {
             if c.rng.below(2) == 0 {
-                match vfs::open_program(&ctx, b"/program") {
+                let name: &[u8] = if IN_MEMORY.load(Relaxed) { b"/memory/program" } else { b"/program" };
+                match vfs::open_program(&ctx, name) {
                     Ok(exe) => {
                         running.fetch_add(1, SeqCst);
                         assert!(writing.load(SeqCst) == 0, "runs what somebody writes to");
@@ -713,5 +744,136 @@ fn programs(n: usize, time: Duration, seed: u64) {
     });
     alone(|c| {
         c.unlink("/program").unwrap_or_else(|e| panic!("{e:?}"));
+    });
+}
+
+/// Mounts come and go under everybody's feet, in several namespaces, and in the end nothing is left of them.
+fn mounts(n: usize, time: Duration, seed: u64) {
+    const DIRS: u64 = 4;
+    const DETACH: u64 = 2;
+    let (mounted, wrote) = (AtomicU64::new(0), AtomicU64::new(0));
+    // Whoever has one of the directories for a root makes the others in there.
+    fn clear(c: &Cpu, n: usize, dir: &str) {
+        for who in 0..n {
+            let _ = c.unlink(&format!("{dir}/file{who}"));
+            let _ = c.unlink(&format!("{dir}/moved{who}"));
+        }
+        let gone = c.call(84, [c.path(0, dir), 0, 0, 0, 0, 0]);
+        if gone == Err(Errno::ENOTEMPTY) {
+            (0..DIRS).for_each(|k| clear(c, n, &format!("{dir}/m{k}")));
+            let gone = c.call(84, [c.path(0, dir), 0, 0, 0, 0, 0]);
+            assert!(gone.is_ok(), "{gone:?} for {dir}");
+        }
+    }
+    let lines = |c: &Cpu| {
+        let fd = c.open("/proc/self/mountinfo", O_RDONLY)?;
+        let at = c.args + 4 * PAGE;
+        let mut len = 0;
+        while let len_now @ 1.. = c.call(0, [fd as u64, at, 8 * PAGE, 0, 0, 0])? {
+            let mut raw = vec![0; len_now];
+            c.p.space.copy_in(at, &mut raw)?;
+            len += raw.iter().filter(|&&b| b == b'\n').count();
+        }
+        c.close(fd);
+        Ok::<_, Errno>(len)
+    };
+    let at_first = Mutex::new(0);
+    alone(|c| {
+        for k in 0..DIRS {
+            c.call(83, [c.path(0, &format!("/m{k}")), 0o755, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        *at_first.lock().unwrap() = lines(c).unwrap_or_else(|e| panic!("{e:?}"));
+    });
+    on_cpus(n, false, time, seed, |c| {
+        let fs = c.p.fs.with(|f| f.clone());
+        let own = |fs: &crate::sync::KCell<FsCtx>, ctx: FsCtx| {
+            let old = fs.replace(ctx);
+            drop(old);
+            vfs::tick();
+        };
+        if c.id > 1 {
+            own(&fs, fs.with(|f| f.clone()).with_own_mounts());
+        }
+        let mut held = Vec::new();
+        while c.go() {
+            let (a, b) = (c.rng.below(DIRS), c.rng.below(DIRS));
+            let (da, db) = (format!("/m{a}"), format!("/m{b}"));
+            let file = format!("{da}/file{}", c.id);
+            let ro = c.rng.below(2);
+            let r = match c.rng.below(20) {
+                0 | 1 => c.mount("t", &da, "tmpfs", 0).inspect(|_| _ = mounted.fetch_add(1, Relaxed)),
+                2 => c.mount(&da, &db, "", 4096),
+                3 => c.mount(&da, &db, "", 4096 | 16384),
+                4 => c.mount("", &da, "", 4096 | 32 | ro),
+                5 => c.mount(&da, &db, "", 8192),
+                6 => c.umount(&da, 0),
+                7 | 8 => c.umount(&da, DETACH),
+                9 => c.call(80, [c.path(0, &da), 0, 0, 0, 0, 0]),
+                10 => c.call(80, [c.path(0, "/"), 0, 0, 0, 0, 0]),
+                11 => c.call(84, [c.path(0, &da), 0, 0, 0, 0, 0]),
+                12 => c.call(83, [c.path(0, &da), 0o755, 0, 0, 0, 0]),
+                13 => c.rename(&file, &format!("{db}/moved{}", c.id)),
+                14 => {
+                    let at = c.args + 4 * PAGE;
+                    c.call(89, [c.path(0, "/proc/self/cwd"), at, PAGE, 0, 0, 0]).and(c.call(79, [at, PAGE, 0, 0, 0, 0]))
+                }
+                15 => lines(c),
+                16 if c.id > 1 || c.rng.below(4) == 0 => {
+                    own(&fs, fs.with(|f| f.clone()).with_own_mounts());
+                    let dot = c.path(0, ".");
+                    let r = match c.rng.below(3) {
+                        0 => c.call(80, [c.path(0, &da), 0, 0, 0, 0, 0]).and_then(|_| c.call(155, [dot, dot, 0, 0, 0, 0])).and_then(|_| c.umount(".", DETACH)),
+                        _ => Ok(0),
+                    };
+                    if c.rng.below(3) == 0 {
+                        own(&fs, FsCtx::initial());
+                    }
+                    r
+                }
+                17 if held.len() < 8 => c.open(&file, O_RDWR | O_CREAT).map(|fd| {
+                    held.push(fd);
+                    0
+                }),
+                18 if !held.is_empty() => {
+                    let k = c.rng.below(held.len() as u64) as usize;
+                    c.close(held.swap_remove(k));
+                    Ok(0)
+                }
+                _ => match c.open(&file, O_RDWR | O_CREAT | O_TRUNC) {
+                    Ok(fd) => {
+                        // Whatever happens to the names, the open file is there.
+                        for k in 0..3 {
+                            c.pwrite(fd, k * PAGE, k + 1);
+                        }
+                        for k in 0..3 {
+                            assert!(c.pread(fd, k * PAGE) == Some(k + 1));
+                        }
+                        c.close(fd);
+                        wrote.fetch_add(1, Relaxed);
+                        if c.rng.below(2) == 0 { c.unlink(&file) } else { Ok(0) }
+                    }
+                    Err(e) => Err(e),
+                },
+            };
+            use Errno as E;
+            let expected = [E::ENOENT, E::EROFS, E::EBUSY, E::EINVAL, E::ELOOP, E::EEXIST, E::EXDEV, E::ENOTEMPTY, E::ENOSPC, E::ENOTDIR];
+            assert!(r.is_ok() || expected.contains(&r.unwrap_err()), "{r:?}");
+        }
+        for fd in held {
+            c.close(fd);
+        }
+        own(&fs, FsCtx::initial());
+    });
+    assert!(mounted.load(Relaxed) > 10 && wrote.load(Relaxed) > 10);
+    alone(|c| {
+        for k in 0..DIRS {
+            let dir = format!("/m{k}");
+            while c.umount(&dir, DETACH).is_ok() {}
+        }
+        for k in 0..DIRS {
+            clear(c, n, &format!("/m{k}"));
+        }
+        let left = lines(c).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(left == *at_first.lock().unwrap(), "{left} mounts are left");
     });
 }

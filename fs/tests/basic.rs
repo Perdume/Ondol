@@ -94,6 +94,7 @@ fn large_writes_cross_from_one_part_of_the_tree_to_the_next() {
     Rng(5).fill(&mut data);
     for (i, edge) in [12, 1036, 1036 + 1024, far, far + 1024, far + (1 << 20), far + (5 << 20)].into_iter().enumerate() {
         let name = [b'a' + i as u8];
+        let empty = fs.statfs().free_blocks;
         let f = fs.create(ROOT, &name, 0, 0, 0, 0).unwrap();
         let before = fs.statfs().free_blocks;
         let off = edge * 4096 - 12 * 4096;
@@ -107,7 +108,7 @@ fn large_writes_cross_from_one_part_of_the_tree_to_the_next() {
         assert_eq!(a.blocks / 8, before - fs.statfs().free_blocks, "around block {edge}");
         checked(&fs, &disk);
         fs.unlink(ROOT, &name).unwrap();
-        assert_eq!(fs.statfs().free_blocks, before);
+        assert_eq!(fs.statfs().free_blocks, empty);
     }
 }
 
@@ -179,6 +180,52 @@ fn space_and_inodes_come_back() {
 }
 
 #[test]
+fn a_directory_gets_shorter() {
+    let (disk, fs) = fresh(4096);
+    let blocks = |d| fs.attr(d).unwrap().size / 4096;
+    let name = |i: u32| format!("name{i}").into_bytes();
+    let d = fs.mkdir(ROOT, b"d", 0o755, 0, 0).unwrap();
+    let e = fs.mkdir(ROOT, b"e", 0o755, 0, 0).unwrap();
+    // More than fit without pointer blocks.
+    const MANY: u32 = 400;
+    let before = fs.statfs();
+    for i in 0..MANY {
+        fs.create(d, &name(i), 0o644, 0, 0, 0).unwrap();
+    }
+    let most = blocks(d);
+    let per = (MANY as u64).div_ceil(most) as u32;
+    assert!(most > 14);
+    // Holes in the middle stay, those at the end go, and then the ones before them.
+    for i in per..2 * per {
+        fs.unlink(d, &name(i)).unwrap();
+    }
+    assert_eq!(blocks(d), most);
+    for i in 3 * per..MANY {
+        match i % 3 {
+            0 => fs.unlink(d, &name(i)).unwrap(),
+            1 => fs.rename(d, &name(i), e, &name(i), 0).unwrap(),
+            _ => fs.rename(d, &name(i), d, b"one", 0).unwrap(),
+        }
+    }
+    assert_eq!(blocks(d), 3);
+    checked(&fs, &disk);
+    fs.unlink(d, b"one").unwrap();
+    for i in (0..per).chain(2 * per..3 * per) {
+        fs.unlink(d, &name(i)).unwrap();
+        let last = if i + 1 < 3 * per { 3 } else { 0 };
+        assert_eq!(blocks(d), last);
+    }
+    for i in (3 * per..MANY).filter(|i| i % 3 == 1).rev() {
+        fs.unlink(e, &name(i)).unwrap();
+    }
+    fs.sync().unwrap();
+    assert_eq!((blocks(e), fs.statfs()), (0, before));
+    fs.create(d, b"again", 0o644, 0, 0, 0).unwrap();
+    assert_eq!(blocks(d), 1);
+    checked(&fs, &disk);
+}
+
+#[test]
 fn a_full_disk_says_so_and_stays_sound() {
     let (disk, fs) = fresh(1024);
     let f = fs.create(ROOT, b"f", 0, 0, 0, 0).unwrap();
@@ -236,7 +283,7 @@ fn a_deleted_file_lives_until_the_last_close() {
     checked(&fs2, &disk2);
     fs.close(f).unwrap();
     checked(&fs, &disk);
-    assert_eq!(fs.statfs().free_blocks, free - 1, "only the directory block is left");
+    assert_eq!(fs.statfs().free_blocks, free);
 }
 
 #[test]

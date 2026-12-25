@@ -1,5 +1,5 @@
 use crate::fake::errno::Errno;
-use crate::fake::vfs::{Inode, MapKind};
+use crate::fake::vfs::{MapKind, Place};
 use crate::fake::{self, frame, machine, sched};
 use crate::fuzz::{Fuzz, load, space, store, used};
 use crate::mm::space::{Backing, Limits, MapFlags, MapKind as SpaceKind, PAGE, Prot, Space};
@@ -73,15 +73,15 @@ fn done(s: Arc<Space>) {
 fn anon(s: &Space, pages: u64, prot: Prot) -> i64 {
     s.map(0, pages * PAGE, prot, PLAIN, Backing::Anon).unwrap() as i64
 }
-fn file(pages: u64) -> Arc<Inode> {
-    let f = Inode::new(MapKind::File);
+fn file(pages: u64) -> Arc<Place> {
+    let f = Place::new(MapKind::File);
     for i in 0..pages {
         f.write_at(i * PAGE, &[i as u8 + 1; PAGE as usize]).unwrap();
     }
     f
 }
-fn back(f: &Arc<Inode>, off: u64, valid: u64) -> Backing {
-    Backing::File { inode: f.clone(), off, valid }
+fn back(f: &Arc<Place>, off: u64, valid: u64) -> Backing {
+    Backing::File { file: f.clone(), off, valid }
 }
 const SEGV: i64 = -11001;
 const DENIED: i64 = -11002;
