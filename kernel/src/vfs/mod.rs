@@ -8,6 +8,8 @@
 pub mod abi;
 mod dev;
 mod disk;
+pub mod epoll;
+pub mod events;
 mod fdtable;
 mod file;
 mod index;

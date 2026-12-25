@@ -171,7 +171,7 @@ struct State {
     /// A `poll` was told that there is no data, or no room. It has to hear when there is.
     told_empty: bool,
     told_full: bool,
-    /// Grows whenever there is new data, new room or an end that closes.
+    /// See `File::news`: every write, and every time that there is room again.
     news: u64,
 }
 
@@ -251,15 +251,18 @@ impl Pipe {
 
     /// Takes what is there, up to the size of `to`.
     fn take(&self, to: &mut Pieces) -> usize {
-        let (n, roomy, wake_poll) = self.state.with(|s| {
+        let roomy = |s: &State| s.ring.room() >= PIPE_BUF;
+        let (n, is_roomy, wake_poll) = self.state.with(|s| {
+            let was_roomy = roomy(s);
             let n = s.ring.take(to);
-            s.news += (n > 0) as u64;
-            let roomy = s.ring.room() >= PIPE_BUF;
-            (n, roomy, roomy && core::mem::take(&mut s.told_full))
+            if !was_roomy && roomy(s) {
+                s.news += NEWS_OUT;
+            }
+            (n, roomy(s), roomy(s) && core::mem::take(&mut s.told_full))
         });
         // Writers sleep until there is room for any small write, not for a byte at a time. There
         // is at the latest when the pipe is empty.
-        if roomy {
+        if is_roomy {
             self.for_room.wake_all();
         }
         if wake_poll {
@@ -284,7 +287,7 @@ impl Pipe {
             }
             let was_empty = s.ring.len() == 0;
             s.ring.put(from, n);
-            s.news += 1;
+            s.news += NEWS_IN;
             (Put::Done(n), was_empty, core::mem::take(&mut s.told_empty))
         });
         // Nobody sleeps for data while there is some.
@@ -311,7 +314,7 @@ impl Pipe {
             let fits = s.ring.copy_to(&mut ring);
             if fits {
                 core::mem::swap(&mut s.ring, &mut ring);
-                s.news += 1;
+                s.news += NEWS_OUT;
             }
             fits
         });
@@ -500,7 +503,7 @@ impl Drop for End {
         p.state.with(|s| {
             s.readers -= self.status.readable() as u32;
             s.writers -= self.status.writable() as u32;
-            s.news += 1;
+            s.news += NEWS_IN | NEWS_OUT;
         });
         // Whoever waits for the other side has to notice that it may never come.
         p.for_data.wake_all();

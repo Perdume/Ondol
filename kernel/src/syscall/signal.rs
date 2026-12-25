@@ -10,7 +10,7 @@ use crate::sched;
 const SET_SIZE: u64 = 8;
 
 /// A signal number; 0, which only asks whether the target exists, is up to the caller.
-fn signo(v: u64) -> Res<u32> {
+pub fn signo(v: u64) -> Res<u32> {
     if v as u32 > 64 { Err(Errno::EINVAL) } else { Ok(v as u32) }
 }
 
@@ -183,10 +183,7 @@ pub fn sigqueueinfo(pid: u64, sig: u64, info: u64) -> Res<u64> {
     let mut i = SigInfo::from_bytes(&fetch::<SIGINFO_SIZE>(info)?);
     i.signo = sig;
     let p = proc::find(pid as u32).ok_or(Errno::ESRCH)?;
-    // Codes from 0 up, and tkill's, are the kernel's word; nobody may forge them for others.
-    if (i.code >= 0 || i.code == -6) && p.pid != current().pid {
-        return Err(Errno::EPERM);
-    }
+    signal::may_forge(&i, &p)?;
     if !signal::may_signal(&p, sig) {
         return Err(Errno::EPERM);
     }

@@ -517,7 +517,7 @@ fn with_limit(va: u64, per_second: u64, wait: impl FnOnce(Option<u64>) -> Res) -
 }
 
 /// Installs the signal mask that ppoll and pselect use while they wait.
-fn wait_mask(va: u64, size: u64) -> Res<()> {
+pub fn wait_mask(va: u64, size: u64) -> Res<()> {
     if va != 0 {
         if size != 8 {
             return Err(Errno::EINVAL);

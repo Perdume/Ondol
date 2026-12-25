@@ -160,6 +160,7 @@ fn end_process(p: &Arc<Process>) {
     if let Some(up) = up {
         up.child_news.wake_all();
     }
+    sched::POLL.wake_all(); // for pidfds
 }
 
 /// Tells the parent, or makes the zombie vanish if the parent does not want to know. Whom to wake

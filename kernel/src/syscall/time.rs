@@ -16,6 +16,8 @@ const CLOCK_MONOTONIC_RAW: i32 = 4;
 const CLOCK_REALTIME_COARSE: i32 = 5;
 const CLOCK_MONOTONIC_COARSE: i32 = 6;
 const CLOCK_BOOTTIME: i32 = 7;
+const CLOCK_REALTIME_ALARM: i32 = 8;
+const CLOCK_BOOTTIME_ALARM: i32 = 9;
 const CLOCK_TAI: i32 = 11;
 
 /// A pair of seconds and a fraction that counts `per_sec` to the second, in nanoseconds. Times
@@ -53,8 +55,8 @@ pub fn timeval_bytes(ns: u64) -> [u8; 16] {
 
 fn read_clock(id: i32) -> Res<u64> {
     Ok(match id {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_TAI => realtime_ns(),
-        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME => now_ns(),
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_REALTIME_ALARM | CLOCK_TAI => realtime_ns(),
+        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME | CLOCK_BOOTTIME_ALARM => now_ns(),
         CLOCK_PROCESS_CPUTIME => {
             let t = current().times();
             t.user + t.system
@@ -114,6 +116,7 @@ fn set_clock(ns: u64) -> Res<()> {
         return Err(Errno::EPERM);
     }
     set_realtime(ns);
+    crate::alarm::clock_was_set();
     Ok(())
 }
 

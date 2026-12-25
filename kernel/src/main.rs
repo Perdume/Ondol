@@ -6,6 +6,7 @@ extern crate alloc;
 
 #[macro_use]
 mod arch;
+mod alarm;
 mod drivers;
 mod errno;
 mod klog;

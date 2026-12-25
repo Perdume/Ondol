@@ -19,6 +19,7 @@ use crate::errno::{Errno, Res};
 use crate::mm::space::Access;
 use crate::sched::{self, Task};
 use crate::sync::KCell;
+use crate::vfs::events::signal_waits;
 
 pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
@@ -517,8 +518,9 @@ impl SigState {
             Some(t) => t.th().pending.push(info)?,
             None => p.pending.push(info)?,
         }
-        if let Some(t) = threads.iter().find(|t| t.th().takes(b)) {
-            sched::interrupt(t);
+        match threads.iter().find(|t| t.th().takes(b)) {
+            Some(t) => sched::interrupt(t),
+            None => signal_waits(),
         }
         Ok(continued)
     }
@@ -652,6 +654,19 @@ pub fn wait_for(set: u64, deadline: Option<u64>) -> Res<SigInfo> {
             _ => {}
         }
     }
+}
+
+/// Codes from 0 up, and tkill's, are the kernel's word; nobody may forge them for others.
+pub fn may_forge(i: &SigInfo, to: &Process) -> Res<()> {
+    if (i.code >= 0 || i.code == -6) && to.pid != super::current().pid { Err(Errno::EPERM) } else { Ok(()) }
+}
+
+/// Takes a signal of `set` that waits for the calling thread, for signalfd.
+pub fn fetch(set: u64) -> Option<SigInfo> {
+    let t = sched::current();
+    let (p, th) = (t.proc(), t.th());
+    let set = set & !UNBLOCKABLE;
+    p.sig.with(|_| th.pending.take(set).or_else(|| p.pending.take(set)))
 }
 
 pub fn altstack() -> AltStack {

@@ -14,6 +14,7 @@ use crate::{pipe, tty};
 use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::any::Any;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Access mode and status flags of an open file, shared by every descriptor that refers to it.
@@ -101,8 +102,9 @@ pub trait File: Send + Sync {
     fn poll(&self) -> u32 {
         POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM
     }
-    /// Grows with everything that could make `poll` say more than before. Edge-triggered epoll
-    /// tells of a file again when this has changed.
+    /// Counts events: in the lower half those that may have brought something to read, in the
+    /// upper half those that may have made room to write. Edge-triggered epoll tells of a file
+    /// again when this has changed.
     fn news(&self) -> u64 {
         0
     }
@@ -112,6 +114,10 @@ pub trait File: Send + Sync {
     /// The size of a pipe, after changing it to at least `new` bytes.
     fn pipe_size(&self, new: Option<usize>) -> Res {
         Err(Errno::EBADF)
+    }
+    /// The object itself, for calls that are only for one kind of file. See `epoll::special`.
+    fn special(&self) -> Option<&dyn Any> {
+        None
     }
     fn inode(&self) -> Option<&Arc<Inode>> {
         None
@@ -367,6 +373,9 @@ impl File for NodeFile {
     }
     fn pipe_size(&self, new: Option<usize>) -> Res {
         self.inner.pipe_size(new)
+    }
+    fn special(&self) -> Option<&dyn Any> {
+        self.inner.special()
     }
     fn inode(&self) -> Option<&Arc<Inode>> {
         Some(&self.inode)

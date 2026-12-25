@@ -348,7 +348,7 @@ impl Terminal {
     }
 
     fn tell_poll(&self) {
-        self.news.fetch_add(1, Relaxed);
+        self.news.fetch_add(NEWS_IN | NEWS_OUT, Relaxed);
         POLL.wake_all();
     }
 

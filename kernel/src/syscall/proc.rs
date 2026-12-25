@@ -11,6 +11,8 @@ use crate::mm::space::USER_END;
 use crate::proc::signal::{SIGCHLD, SigInfo};
 use crate::proc::{self, Process, RLIM_COUNT, RLIMIT_NOFILE, Selector, Times, Waited, current, futex};
 use crate::sched::{self, Task};
+use crate::vfs::epoll::special;
+use crate::vfs::events::PidFd;
 
 const NS_PER_CLOCK: u64 = 10_000_000;
 
@@ -95,6 +97,16 @@ pub fn waitid(a: &[u64; 6]) -> Res<u64> {
         (1, 1..) => Selector::Pid(id as u32),
         (2, 0) => Selector::Group(current().pgid()),
         (2, 1..) => Selector::Group(id as u32),
+        (3, _) => {
+            let file = current().files.with(|f| f.clone()).get(id as i32)?;
+            let fd = special::<PidFd>(&*file).ok_or(Errno::EBADF)?;
+            if file.status().nonblock() && options & proc::WNOHANG == 0 {
+                // Says EAGAIN where a caller that does not want to wait would be told nothing.
+                let w = proc::wait(Selector::Pid(fd.process.pid), options | proc::WNOHANG | proc::WNOWAIT)?;
+                w.ok_or(Errno::EAGAIN)?;
+            }
+            Selector::Pid(fd.process.pid)
+        }
         _ => return Err(Errno::EINVAL),
     };
     let w = proc::wait(who, options)?;
