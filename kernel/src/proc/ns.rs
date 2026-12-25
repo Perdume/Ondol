@@ -123,6 +123,13 @@ impl PidNs {
         core::iter::successors(Some(self), |n| n.up.as_deref())
     }
 
+    /// The numbers of whom the kernel calls `id`, from the namespace `top`, which is around this one, to this one.
+    pub fn numbers_below(&self, top: &PidNs, id: u32) -> Vec<u32> {
+        let mut all: Vec<u32> = self.chain().take_while(|n| n.level >= top.level).map(|n| n.number_of(id)).collect();
+        all.reverse();
+        all
+    }
+
     /// The first process of this one, and those of the ones around it.
     pub(super) fn init_ids(&self) -> impl Iterator<Item = u32> {
         self.chain().filter_map(|n| n.who(1))

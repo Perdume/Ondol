@@ -344,8 +344,10 @@ impl MountNs {
 
     /// Was this mount never in here, so that nobody in here may find anything by it? On Linux a directory that was
     /// opened before stays a way out of a container.
+    ///
+    /// The first namespace is around all others: its programs reach into a container by /proc/PID/root.
     pub(super) fn is_foreign(&self, g: &Names, m: &Mount) -> bool {
-        *m.home.get(g) != self.id
+        *m.home.get(g) != self.id && !core::ptr::eq(self, &*first())
     }
 
     /// Was this mount found in here, and is it still?

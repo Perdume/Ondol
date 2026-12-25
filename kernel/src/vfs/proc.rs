@@ -900,6 +900,13 @@ fn of_process(p: &Process, view: u32, tid: u32, f: Pf) -> Res<String> {
                 let _ = write!(s, "{g} ");
             }
             s.push('\n');
+            for (name, id) in [("NStgid", p.pid), ("NSpid", tid), ("NSpgid", p.pgid()), ("NSsid", p.sid())] {
+                let _ = write!(s, "{name}:");
+                for n in proc::ns::of_view(view).map_or(Vec::new(), |top| p.id.ns.numbers_below(&top, id)) {
+                    let _ = write!(s, "\t{n}");
+                }
+                s.push('\n');
+            }
             if p.space().is_some() && state != 'Z' {
                 let rows = [("VmSize", mem.size), ("VmLck", mem.locked), ("VmRSS", mem.rss), ("VmData", mem.data), ("VmStk", mem.stack), ("VmExe", mem.text), ("VmSwap", mem.swapped)];
                 for (name, pages) in rows {
