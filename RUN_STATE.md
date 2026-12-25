@@ -6,8 +6,11 @@
 
 ## 지금
 
-- 마일스톤: **1 (v3), 구현 중.** 새 기준의 검증기는 잠갔다(Phase 1C). 이 단계의 끝이 `v3-pass`.
-- 구현은 다 있다. 다음 차례: `verify_os_v3.py` 게이트별 → 전체 → 저장소의 다른 시험 → v1, v2 회귀 → `v3-pass`.
+- **멈춤 (2026-12-25, 사용자가 잠시 멈추고 커밋하라고 함).** 사용자가 다시 시작하라고 할 때까지 이어가지 않는다. 커널은 경고 없이 빌드되고 부팅된다. 잠금 파일 v1, v2, v3의 해시는 모두 맞다.
+- 마일스톤: **1 (v3), 구현은 다 있고 확인하는 중.** 새 기준의 검증기는 잠갔다(Phase 1C). 이 단계의 끝이 `v3-pass`.
+- 확인한 것: G10 PASS(521초, 03204c7에서 RTC 초 맞추기만 빠진 커널), G11 PASS(275초)와 G12 PASS(164초)는 03204c7. `verify_os.py` PASS, `verify_os_v2.py` PASS(G6 배율 2.39)도 03204c7. 게이트를 따로 돌린 것이라 v3의 판정은 아니다.
+- 커널 자체 시험(`tests/kernel/run.py`): 25개 가운데 24개 통과. 남은 하나는 아래 "풀리지 않은 문제".
+- 다시 시작할 때의 차례: `crash:write-rodata` → 저장소의 다른 시험(`tests/abi`, `tests/disk`, `tests/smp`, `tests/crash` 등) → `verify_os_v3.py` 전체 한 번 → `v3-pass`.
 - v3가 통과해 표식을 찍기 전에는 v4, v5의 검증기도 구현도 한 줄 쓰지 않는다.
 
 ## 표식
@@ -41,8 +44,10 @@
 - [x] 마운트 네임스페이스, 바인드, 읽기 전용, tmpfs, `pivot_root` ([docs/MOUNTS.md](docs/MOUNTS.md))
 - [x] AVX 레지스터 (XSAVE). 파이썬의 BLAKE2가 AVX2를 운영체제에 묻지 않고 씀
 - [x] `ondol-store`, `mkimage --system`
-- [ ] `verify_os_v3.py` G10, G11, G12
-- [ ] 회귀: `verify_os.py`, `verify_os_v2.py`, 저장소의 다른 시험(`tests/`, `tools`, `fs`)
+- [x] `verify_os_v3.py`의 G10, G11, G12를 하나씩
+- [ ] `verify_os_v3.py` 전체를 한 번에
+- [x] 회귀: `verify_os.py`, `verify_os_v2.py`
+- [ ] 저장소의 다른 시험. 통과한 것: `fs`, `tests/vfs-smp`, `tests/vfs-host`, `tests/mm/host`, `tests/v3/{mounts,avx}.sh`, `tests/kernel`의 24개. 안 돌린 것: `tests/{abi,disk,smp,crash,stress,sync,tcc}`
 
 ## v4, v5에서 잊지 말 것 (Revision 3.1에서 새로 온 것)
 
@@ -55,7 +60,7 @@
 ## 풀리지 않은 문제와 가설
 
 - 자기 자신을 담은 소켓을 SCM_RIGHTS로 보내면 아무도 못 닫는 고리가 남는다. 리눅스는 쓰레기 수거로 푼다. 지금은 한계로 둔다.
-- 257313f 뒤로(네트워크 코드, virtio_blk 정리) v1, v2 검증기를 아직 안 돌렸다.
+- `tests/kernel/run.py`의 `crash:write-rodata`가 떨어진다. 시험은 주소가 `0xffffffff802…`이기를 바라는데 `0xffffffff803808e0`에서 났다. 쓰기는 바라던 대로 막혔다(err 0x3). 커널이 커져 읽기 전용 데이터의 자리가 밀린 것으로 보이지만 아직 확인하지 않았다.
 
 ## 개발할 때 쓰는 명령
 
