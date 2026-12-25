@@ -1,10 +1,11 @@
-//! /proc. Nodes are plain values, so nothing here can leak; a node of a process that has gone answers ENOENT.
+//! /proc, /sys and /dev/pts. Nodes are plain values, so nothing here can leak; a node of a process that has gone answers ENOENT.
 //!
 //! Numbers this kernel does not keep are printed as 0, never made up.
 
 use super::abi::*;
 use super::disk::{Traffic, traffic};
-use super::path::{Target, proc_mounted_at};
+use super::path::{Target, mount_table};
+use super::tree::{self, What};
 use super::{Stat, disk, names};
 use crate::arch::{self, percpu};
 use crate::errno::{Errno, Res};
@@ -12,11 +13,13 @@ use crate::mm::space::{MapInfo, MapKind};
 use crate::mm::{frame, reserve};
 use crate::proc::{self, Process};
 use crate::sched::{self, Counters};
+use crate::tty::pty;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::Ordering::Relaxed;
 
 /// Files that describe the whole system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,30 +56,33 @@ const TOP: &[(&str, Top)] = &[
     ("vmstat", Top::Vmstat),
 ];
 
-/// Files in /proc/sys/kernel.
-const KERNEL: &[&str] = &["hostname", "osrelease", "ostype", "pid_max", "version"];
-
 /// Files of one process.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Pf {
+    Cgroup,
     Cmdline,
     Comm,
     Environ,
     Limits,
     Maps,
+    Mountinfo,
     Mounts,
+    OomScoreAdj,
     Smaps,
     Stat,
     Statm,
     Status,
 }
 const PID: &[(&str, Pf)] = &[
+    ("cgroup", Pf::Cgroup),
     ("cmdline", Pf::Cmdline),
     ("comm", Pf::Comm),
     ("environ", Pf::Environ),
     ("limits", Pf::Limits),
     ("maps", Pf::Maps),
+    ("mountinfo", Pf::Mountinfo),
     ("mounts", Pf::Mounts),
+    ("oom_score_adj", Pf::OomScoreAdj),
     ("smaps", Pf::Smaps),
     ("stat", Pf::Stat),
     ("statm", Pf::Statm),
@@ -98,10 +104,13 @@ pub enum PNode {
     Top(Top),
     /// /proc/self
     Me,
-    /// /proc/sys and /proc/sys/kernel
-    Sys,
-    Kernel,
-    KernelFile(usize),
+    /// /proc/thread-self
+    MyThread,
+    /// /sys and /proc/sys and everything in them
+    Tree(tree::Entry),
+    /// /dev/pts and a terminal in it
+    Pts,
+    Pty(u32),
     Pid(u32),
     File(u32, Pf),
     Link(u32, Pl),
@@ -136,14 +145,64 @@ fn name_of<T: PartialEq>(table: &[(&'static str, T)], what: &T) -> &'static str 
     table.iter().find(|e| e.1 == *what).map_or("", |e| e.0)
 }
 
+/// The file systems that are made of these nodes: the name for `mount`, what it is called in the list of
+/// mounts, the device number, the number that `statfs` tells and the root.
+pub struct Kind {
+    pub name: &'static str,
+    pub dev: u32,
+    pub magic: u64,
+    pub root: fn() -> PNode,
+}
+
+static KINDS: [Kind; 3] = [
+    Kind { name: "proc", dev: DEV_PROC, magic: 0x9fa0, root: || PNode::Root },
+    Kind { name: "sysfs", dev: DEV_SYS, magic: 0x6265_6572, root: || PNode::Tree(tree::entry("sys").unwrap_or(0)) },
+    Kind { name: "devpts", dev: DEV_PTS, magic: 0x1cd1, root: || PNode::Pts },
+];
+
+/// The file system with this name.
+pub fn kind(name: &[u8]) -> Option<&'static Kind> {
+    KINDS.iter().find(|k| k.name.as_bytes() == name)
+}
+
 impl PNode {
+    /// The file system it belongs to.
+    pub fn fs(self) -> &'static Kind {
+        match self {
+            PNode::Pts | PNode::Pty(_) => &KINDS[2],
+            PNode::Tree(e) if tree::is_in_sys(e) => &KINDS[1],
+            _ => &KINDS[0],
+        }
+    }
+
+    /// Is it the root of its file system?
+    pub fn is_root(self) -> bool {
+        self == (self.fs().root)()
+    }
+
+    /// The device number of a device.
+    pub fn rdev(self) -> u32 {
+        match self {
+            PNode::Pty(n) => makedev(pty::MAJOR, n),
+            _ => 0,
+        }
+    }
+
     pub fn mode(self) -> u32 {
         match self {
-            PNode::Root | PNode::Sys | PNode::Kernel | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) => S_IFDIR | 0o555,
+            PNode::Tree(e) => match tree::what(e) {
+                What::Dir => S_IFDIR | 0o555,
+                What::Value(_) => S_IFREG | 0o444,
+                What::Knob(..) => S_IFREG | 0o644,
+            },
+            PNode::Pts => S_IFDIR | 0o755,
+            PNode::Pty(_) => S_IFCHR | 0o620,
+            PNode::File(_, Pf::OomScoreAdj | Pf::Comm) => S_IFREG | 0o644,
+            PNode::Root | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) => S_IFDIR | 0o555,
             PNode::Fds(_) => S_IFDIR | 0o500,
             PNode::File(_, Pf::Environ) | PNode::TaskFile(_, _, Pf::Environ) => S_IFREG | 0o400,
-            PNode::Top(_) | PNode::KernelFile(_) | PNode::File(..) | PNode::TaskFile(..) => S_IFREG | 0o444,
-            PNode::Me | PNode::Link(..) => S_IFLNK | 0o777,
+            PNode::Top(_) | PNode::File(..) | PNode::TaskFile(..) => S_IFREG | 0o444,
+            PNode::Me | PNode::MyThread | PNode::Link(..) => S_IFLNK | 0o777,
             PNode::Fd(pid, fd) => {
                 let (r, w) = open_file(pid, fd).map_or((false, false), |f| (f.status().readable(), f.status().writable()));
                 S_IFLNK | 0o100 | if r { 0o400 } else { 0 } | if w { 0o200 } else { 0 }
@@ -164,10 +223,11 @@ impl PNode {
         match self {
             PNode::Root => 1,
             PNode::Me => 2,
-            PNode::Sys => 3,
-            PNode::Kernel => 4,
+            PNode::MyThread => 3,
+            PNode::Pts => 4,
+            PNode::Pty(n) => 0x1000 + n as u64,
+            PNode::Tree(e) => 0x200 + e as u64,
             PNode::Top(t) => 0x100 + t as u64,
-            PNode::KernelFile(i) => 0x200 + i as u64,
             PNode::Pid(p) => of(p, 1),
             PNode::Fds(p) => of(p, 2),
             PNode::Tasks(p) => of(p, 3),
@@ -189,32 +249,36 @@ impl PNode {
                 let c = p.cred();
                 (c.euid, c.egid)
             }
+            None if let PNode::Pty(n) = self => pty::owner(n).ok_or(Errno::ENOENT)?,
             None => (0, 0),
         };
         let mode = self.mode();
         let nlink = match self {
             PNode::Root => 3 + proc::pid_list().len() as u32,
             PNode::Pid(_) => 4,
-            PNode::Sys | PNode::Tasks(_) => 3,
+            PNode::Tasks(_) => 3,
+            PNode::Tree(e) if mode & S_IFMT == S_IFDIR => 2 + tree::list(e).filter(|&e| matches!(tree::what(e), What::Dir)).count() as u32,
             _ if mode & S_IFMT == S_IFDIR => 2,
             _ => 1,
         };
         let now = arch::realtime_ns() as i64;
-        Ok(Stat { dev: DEV_PROC, ino: self.ino(), mode, nlink, uid, gid, atime: now, mtime: now, ctime: now, ..Default::default() })
+        let (dev, rdev) = (self.fs().dev, self.rdev());
+        Ok(Stat { dev, rdev, ino: self.ino(), mode, nlink, uid, gid, atime: now, mtime: now, ctime: now, ..Default::default() })
     }
 
     pub fn lookup(self, name: &[u8]) -> Option<PNode> {
         match self {
             PNode::Root => match name {
                 b"self" => Some(PNode::Me),
-                b"sys" => Some(PNode::Sys),
+                b"thread-self" => Some(PNode::MyThread),
+                b"sys" => tree::entry("proc/sys").map(PNode::Tree),
                 _ => match number(name) {
                     Some(pid) => proc::find(pid).map(|_| PNode::Pid(pid)),
                     None => pick(TOP, name).map(PNode::Top),
                 },
             },
-            PNode::Sys => (name == b"kernel").then_some(PNode::Kernel),
-            PNode::Kernel => KERNEL.iter().position(|k| k.as_bytes() == name).map(PNode::KernelFile),
+            PNode::Tree(e) => tree::list(e).find(|&e| tree::name(e).as_bytes() == name).map(PNode::Tree),
+            PNode::Pts => number(name).filter(|&n| pty::number(n).is_some()).map(PNode::Pty),
             PNode::Pid(pid) => {
                 proc::find(pid)?;
                 match name {
@@ -238,25 +302,24 @@ impl PNode {
 
     pub fn parent(self) -> PNode {
         match self {
-            PNode::Kernel => PNode::Sys,
-            PNode::KernelFile(_) => PNode::Kernel,
+            PNode::Tree(e) => tree::parent(e).map_or(PNode::Root, PNode::Tree),
+            PNode::Pts | PNode::Pty(_) => PNode::Pts,
             PNode::File(p, _) | PNode::Link(p, _) | PNode::Fds(p) | PNode::Tasks(p) => PNode::Pid(p),
             PNode::Fd(p, _) => PNode::Fds(p),
             PNode::Task(p, _) => PNode::Tasks(p),
             PNode::TaskFile(p, t, _) => PNode::Task(p, t),
-            PNode::Root | PNode::Top(_) | PNode::Me | PNode::Sys | PNode::Pid(_) => PNode::Root,
+            PNode::Root | PNode::Top(_) | PNode::Me | PNode::MyThread | PNode::Pid(_) => PNode::Root,
         }
     }
 
     pub fn name(self) -> Vec<u8> {
         let s: String = match self {
-            PNode::Root => String::new(),
+            PNode::Root | PNode::Pts => String::new(),
             PNode::Top(t) => name_of(TOP, &t).into(),
             PNode::Me => "self".into(),
-            PNode::Sys => "sys".into(),
-            PNode::Kernel => "kernel".into(),
-            PNode::KernelFile(i) => KERNEL[i].into(),
-            PNode::Pid(n) | PNode::Task(_, n) => n.to_string(),
+            PNode::MyThread => "thread-self".into(),
+            PNode::Tree(e) => tree::name(e).into(),
+            PNode::Pid(n) | PNode::Task(_, n) | PNode::Pty(n) => n.to_string(),
             PNode::File(_, f) | PNode::TaskFile(_, _, f) => name_of(PID, &f).into(),
             PNode::Link(_, l) => name_of(LINKS, &l).into(),
             PNode::Fds(_) => "fd".into(),
@@ -273,10 +336,10 @@ impl PNode {
         match self {
             PNode::Root => {
                 nodes.extend(TOP.iter().map(|t| PNode::Top(t.1)));
-                nodes.extend([PNode::Me, PNode::Sys]);
+                nodes.extend([PNode::Me, PNode::MyThread]);
+                nodes.extend(tree::entry("proc/sys").map(PNode::Tree));
             }
-            PNode::Sys => nodes.push(PNode::Kernel),
-            PNode::Kernel => nodes.extend((0..KERNEL.len()).map(PNode::KernelFile)),
+            PNode::Tree(e) if matches!(tree::what(e), What::Dir) => nodes.extend(tree::list(e).map(PNode::Tree)),
             PNode::Pid(p) => {
                 find(p)?;
                 nodes.extend(PID.iter().map(|f| PNode::File(p, f.1)));
@@ -284,7 +347,7 @@ impl PNode {
                 nodes.extend([PNode::Fds(p), PNode::Tasks(p)]);
             }
             PNode::Task(p, t) => nodes.extend(PID.iter().map(|f| PNode::TaskFile(p, t, f.1))),
-            PNode::Fds(_) | PNode::Tasks(_) => {}
+            PNode::Fds(_) | PNode::Tasks(_) | PNode::Pts => {}
             _ => return Err(Errno::ENOTDIR),
         }
         let mut out: Vec<Entry> = [(b".".to_vec(), self, 1), (b"..".to_vec(), self.parent(), 2)].into();
@@ -301,6 +364,7 @@ impl PNode {
                 tids.sort_unstable();
                 tids.into_iter().map(|t| (t as u64, PNode::Task(p, t))).collect()
             }
+            PNode::Pts => pty::list().into_iter().map(|n| (n as u64, PNode::Pty(n))).collect(),
             PNode::Fds(p) => {
                 allowed(p)?;
                 let files = find(p)?.files.with(|f| f.clone());
@@ -328,6 +392,7 @@ impl PNode {
     pub fn readlink(self) -> Res<Vec<u8>> {
         match self {
             PNode::Me => Ok(proc::current().pid.to_string().into_bytes()),
+            PNode::MyThread => Ok(format!("{}/task/{}", proc::current().pid, sched::current().tid()).into_bytes()),
             PNode::Link(pid, which) => Ok(linked(pid, which)?.path_bytes()),
             PNode::Fd(pid, fd) => {
                 allowed(pid)?;
@@ -341,7 +406,7 @@ impl PNode {
     pub fn text(self) -> Res<Vec<u8>> {
         let s = match self {
             PNode::Top(t) => top(t),
-            PNode::KernelFile(i) => kernel(i),
+            PNode::Tree(e) => tree::read(e)?,
             PNode::File(p, Pf::Cmdline) | PNode::TaskFile(p, _, Pf::Cmdline) => return Ok(find(p)?.cmdline()),
             PNode::File(p, Pf::Environ) | PNode::TaskFile(p, _, Pf::Environ) => {
                 allowed(p)?;
@@ -352,6 +417,31 @@ impl PNode {
             _ => return Err(Errno::EISDIR),
         };
         Ok(s.into_bytes())
+    }
+
+    /// Writes to a file that takes something.
+    pub fn write(self, text: &str) -> Res<()> {
+        match self {
+            PNode::Tree(e) => tree::write(e, text),
+            PNode::File(p, Pf::Comm) => {
+                let p = find(p)?;
+                p.set_comm(text.trim_end_matches('\n').as_bytes());
+                Ok(())
+            }
+            PNode::File(p, Pf::OomScoreAdj) => {
+                let p = find(p)?;
+                let new = text.trim().parse().map_err(|_| Errno::EINVAL)?;
+                if !(-1000..=1000).contains(&new) {
+                    return Err(Errno::EINVAL);
+                }
+                if new < p.oom_adj.load(Relaxed) && proc::current().cred().euid != 0 {
+                    return Err(Errno::EACCES);
+                }
+                p.oom_adj.store(new, Relaxed);
+                Ok(())
+            }
+            _ => Err(Errno::EIO),
+        }
     }
 }
 
@@ -385,13 +475,28 @@ fn ticks(ns: u64) -> u64 {
     ns / 10_000_000
 }
 
-fn mounts() -> String {
-    let mut s = String::from("/dev/vda1 / ondolfs rw,dirsync,noatime 0 0\n");
-    if let Some(at) = proc_mounted_at() {
+/// Every mount: its device number, where it is, its type, what is mounted, and the options.
+fn mounted() -> Vec<(u32, String, &'static str, &'static str, &'static str)> {
+    let mut v = Vec::from([(DEV_ROOT, "/".to_string(), "ondolfs", "/dev/vda1", "rw,dirsync,noatime")]);
+    for (_, top) in mount_table() {
         let root = super::Node::Disk(ondol_fs::ROOT);
-        if let Ok(p) = super::path::dir_path(&names(), super::Node::Disk(at), root) {
-            let _ = writeln!(s, "proc {} proc rw 0 0", String::from_utf8_lossy(&p));
+        if let Ok(p) = super::path::dir_path(&names(), super::Node::Proc(top), root) {
+            let kind = top.fs();
+            v.push((kind.dev, String::from_utf8_lossy(&p).into_owned(), kind.name, kind.name, "rw"));
         }
+    }
+    v
+}
+
+fn mounts() -> String {
+    mounted().into_iter().map(|(_, at, kind, what, how)| format!("{what} {at} {kind} {how} 0 0\n")).collect()
+}
+
+fn mountinfo() -> String {
+    let mut s = String::new();
+    for (i, (dev, at, kind, what, how)) in mounted().into_iter().enumerate() {
+        let (id, up) = (i + 1, if i == 0 { 0 } else { 1 });
+        let _ = writeln!(s, "{id} {up} {}:{} / {at} rw - {kind} {what} {how}", major(dev), minor(dev));
     }
     s
 }
@@ -455,7 +560,7 @@ fn top(t: Top) -> String {
     match t {
         Top::Cmdline => "\n".into(),
         Top::Cpuinfo => cpuinfo(),
-        Top::Devices => "Character devices:\n  1 mem\n  4 ttyS\n  5 tty\n\nBlock devices:\n254 virtblk\n".into(),
+        Top::Devices => "Character devices:\n  1 mem\n  4 ttyS\n  5 tty\n136 pts\n\nBlock devices:\n254 virtblk\n".into(),
         Top::Diskstats => {
             let (r, w) = traffic();
             // Requests, merged requests, sectors and milliseconds, for reads and then for writes.
@@ -463,7 +568,7 @@ fn top(t: Top) -> String {
             let busy = (r.ns + w.ns) / 1_000_000;
             format!(" 254       1 vda1 {} {} 0 {busy} {busy}\n", part(r), part(w))
         }
-        Top::Filesystems => "nodev\tproc\n\tondolfs\n".into(),
+        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\n\tondolfs\n".into(),
         Top::Loadavg => {
             let l = sched::load();
             let part = |x: u64| format!("{}.{:02}", x >> 16, ((x & 0xffff) * 100) >> 16);
@@ -504,19 +609,6 @@ fn top(t: Top) -> String {
             format!("nr_free_pages {free}\npgpgin {}\npgpgout {}\npswpin 0\npswpout 0\n", r.blocks * 4, w.blocks * 4)
         }
     }
-}
-
-fn kernel(i: usize) -> String {
-    let u = proc::uname();
-    let mut s: String = match KERNEL[i] {
-        "hostname" => u.nodename,
-        "osrelease" => u.release,
-        "ostype" => u.sysname,
-        "pid_max" => "32768".into(),
-        _ => u.version,
-    };
-    s.push('\n');
-    s
 }
 
 fn state_name(c: char) -> &'static str {
@@ -566,7 +658,10 @@ fn of_process(p: &Process, tid: u32, f: Pf) -> Res<String> {
         // Not text: `PNode::text` hands them out as they are.
         Pf::Cmdline | Pf::Environ => {}
         Pf::Comm => s = format!("{comm}\n"),
+        Pf::Cgroup => s = "0::/\n".into(),
+        Pf::Mountinfo => s = mountinfo(),
         Pf::Mounts => s = mounts(),
+        Pf::OomScoreAdj => s = format!("{}\n", p.oom_adj.load(Relaxed)),
         Pf::Statm => s = format!("{} {} {} {} 0 {} 0\n", mem.size, mem.rss, mem.shared, mem.text, mem.data + mem.stack),
         Pf::Limits => {
             let _ = writeln!(s, "{:<26}{:<21}{:<21}Units", "Limit", "Soft Limit", "Hard Limit");

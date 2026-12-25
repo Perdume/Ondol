@@ -6,7 +6,7 @@
 
 use super::abi::*;
 use super::inode::{inode_of, stat_node};
-use super::proc::PNode;
+use super::proc::{self as pseudo, PNode};
 use super::{Exe, File, FsCtx, Ino, Inode, Names, Node, Stat, change, names};
 use crate::errno::{Errno, Res};
 use crate::proc::{self, Cred};
@@ -19,37 +19,51 @@ pub(crate) const PATH_MAX: usize = 4096;
 const NAME_MAX: usize = 255;
 const LINKS_MAX: u32 = 40;
 
-/// The disk directory that /proc covers. There is at most one procfs mount.
-static PROC_AT: KCell<Option<Ino>> = KCell::new(None);
+/// Disk directories that something else covers, and the root of that. Each of these file systems is
+/// in one place at most.
+static MOUNTS: KCell<Vec<(Ino, PNode)>> = KCell::new(Vec::new());
 
-pub(crate) fn proc_mounted_at() -> Option<Ino> {
-    PROC_AT.with(|p| *p)
+pub(super) fn mount_table() -> Vec<(Ino, PNode)> {
+    MOUNTS.with(|m| m.clone())
 }
 
-/// Covers a directory with procfs. The tree must be locked for changing it.
-pub(crate) fn mount_proc(at: Node) -> Res<()> {
+fn mounted_on(ino: Ino) -> Option<PNode> {
+    MOUNTS.with(|m| m.iter().find(|e| e.0 == ino).map(|e| e.1))
+}
+
+/// The directory that this file system covers.
+fn covered_by(top: PNode) -> Res<Ino> {
+    MOUNTS.with(|m| m.iter().find(|e| e.1 == top).map(|e| e.0)).ok_or(Errno::ENOENT)
+}
+
+/// Covers a directory with a file system. The tree must be locked for changing it.
+pub(crate) fn mount(at: Node, top: PNode) -> Res<()> {
     let Node::Disk(ino) = at else { return Err(Errno::EBUSY) };
-    PROC_AT.with(|p| match p {
-        Some(_) => Err(Errno::EBUSY),
-        None => {
-            *p = Some(ino);
-            Ok(())
+    MOUNTS.with(|m| {
+        if m.iter().any(|e| e.0 == ino || e.1 == top) {
+            return Err(Errno::EBUSY);
         }
+        m.push((ino, top));
+        Ok(())
     })
 }
 
-pub(crate) fn unmount_proc() {
-    PROC_AT.with(|p| *p = None);
+pub(crate) fn unmount(top: PNode) {
+    MOUNTS.with(|m| m.retain(|e| e.1 != top));
 }
 
-pub(super) fn mount_proc_at_boot() -> Res<()> {
+/// Mounts what programs cannot do without. Older disks may lack the directories.
+pub(super) fn mount_at_boot() -> Res<()> {
     change(|g| {
-        let ino = match g.lookup(ondol_fs::ROOT, b"proc") {
-            Ok((ino, _)) => ino,
-            Err(ondol_fs::Errno::ENOENT) => g.mkdir(ondol_fs::ROOT, b"proc", 0o555, 0, 0)?,
-            Err(e) => return Err(e.into()),
+        let dir = |up, name: &[u8]| match g.lookup(up, name) {
+            Ok((ino, _)) => Ok(ino),
+            Err(ondol_fs::Errno::ENOENT) => Ok(g.mkdir(up, name, 0o555, 0, 0)?),
+            Err(e) => Err(Errno::from(e)),
         };
-        mount_proc(Node::Disk(ino))
+        let root = |name| pseudo::kind(name).map(|k| (k.root)()).ok_or(Errno::ENODEV);
+        mount(Node::Disk(dir(ondol_fs::ROOT, b"proc")?), root(b"proc")?)?;
+        mount(Node::Disk(dir(ondol_fs::ROOT, b"sys")?), root(b"sysfs")?)?;
+        mount(Node::Disk(dir(dir(ondol_fs::ROOT, b"dev")?, b"pts")?), root(b"devpts")?)
     })
 }
 
@@ -165,8 +179,8 @@ fn child(fs: &Names, dir: Node, name: &[u8]) -> Res<(Node, u32)> {
     match dir {
         Node::Disk(d) => {
             let (ino, dt) = fs.lookup(d, name)?;
-            if proc_mounted_at() == Some(ino) {
-                return Ok((Node::Proc(PNode::Root), S_IFDIR));
+            if let Some(top) = mounted_on(ino) {
+                return Ok((Node::Proc(top), S_IFDIR));
             }
             Ok((Node::Disk(ino), mode_of_dt(dt)))
         }
@@ -181,7 +195,7 @@ fn parent(fs: &Names, dir: Node, root: Node) -> Res<Node> {
     Ok(match dir {
         d if d == root => d,
         Node::Disk(d) => Node::Disk(fs.lookup(d, b"..")?.0),
-        Node::Proc(PNode::Root) => Node::Disk(fs.lookup(proc_mounted_at().ok_or(Errno::ENOENT)?, b"..")?.0),
+        Node::Proc(p) if p.is_root() => Node::Disk(fs.lookup(covered_by(p)?, b"..")?.0),
         Node::Proc(p) => Node::Proc(p.parent()),
     })
 }
@@ -320,8 +334,8 @@ pub(crate) fn dir_path(fs: &Names, node: Node, root: Node) -> Res<Vec<u8>> {
     while cur != root {
         let (up, name) = match cur {
             Node::Disk(ondol_fs::ROOT) => break,
-            Node::Proc(PNode::Root) => {
-                let at = proc_mounted_at().ok_or(Errno::ENOENT)?;
+            Node::Proc(p) if p.is_root() => {
+                let at = covered_by(p)?;
                 let up = fs.lookup(at, b"..")?.0;
                 (Node::Disk(up), name_in(fs, up, at)?)
             }

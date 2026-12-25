@@ -6,6 +6,7 @@ use super::path::may;
 use super::proc::PNode;
 use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, dev, names};
 use crate::errno::{Errno, Res};
+use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
 use crate::proc::Cred;
 use crate::sync::{KCell, SleepMutex};
@@ -100,8 +101,17 @@ pub trait File: Send + Sync {
     fn poll(&self) -> u32 {
         POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM
     }
+    /// Grows with everything that could make `poll` say more than before. Edge-triggered epoll
+    /// tells of a file again when this has changed.
+    fn news(&self) -> u64 {
+        0
+    }
     fn ioctl(&self, cmd: u32, arg: u64) -> Res {
         Err(Errno::ENOTTY)
+    }
+    /// The size of a pipe, after changing it to at least `new` bytes.
+    fn pipe_size(&self, new: Option<usize>) -> Res {
+        Err(Errno::EBADF)
     }
     fn inode(&self) -> Option<&Arc<Inode>> {
         None
@@ -349,8 +359,14 @@ impl File for NodeFile {
     fn poll(&self) -> u32 {
         self.inner.poll()
     }
+    fn news(&self) -> u64 {
+        self.inner.news()
+    }
     fn ioctl(&self, cmd: u32, arg: u64) -> Res {
         self.inner.ioctl(cmd, arg)
+    }
+    fn pipe_size(&self, new: Option<usize>) -> Res {
+        self.inner.pipe_size(new)
     }
     fn inode(&self) -> Option<&Arc<Inode>> {
         Some(&self.inode)
@@ -399,8 +415,15 @@ impl File for ProcFile {
         *pos += n as u64;
         Ok(n)
     }
-    fn write(&self, _: &mut Uio) -> Res {
-        Err(Errno::EIO)
+    /// A setting is written with one call.
+    fn write(&self, u: &mut Uio) -> Res {
+        let mut b = [0; 1024];
+        let n = u.remaining().min(b.len());
+        let mut p = Pieces::pin(u, n)?;
+        let b = &mut b[..p.len()];
+        p.load(b);
+        self.node.write(core::str::from_utf8(b).map_err(|_| Errno::EINVAL)?)?;
+        Ok(b.len())
     }
     fn pread(&self, u: &mut Uio, off: u64) -> Res {
         if off != 0 && self.text.with(|t| t.is_empty()) {
@@ -409,8 +432,8 @@ impl File for ProcFile {
         }
         self.at(u, off)
     }
-    fn pwrite(&self, _: &mut Uio, _: u64) -> Res {
-        Err(Errno::EIO)
+    fn pwrite(&self, u: &mut Uio, _: u64) -> Res {
+        self.write(u)
     }
     fn seek(&self, off: i64, whence: u32) -> Res<u64> {
         if whence > SEEK_CUR {
@@ -456,7 +479,7 @@ pub(crate) fn open_node(inode: &Arc<Inode>, flags: u32) -> Res<Arc<dyn File>> {
         }
         (S_IFCHR, _) => match major(inode.rdev()) {
             1 => wrap(dev::open(minor(inode.rdev()), st)?),
-            4 | 5 => wrap(tty::open(major(inode.rdev()), minor(inode.rdev()), flags)?),
+            4 | 5 | tty::pty::MAJOR => wrap(tty::open(major(inode.rdev()), minor(inode.rdev()), flags)?),
             _ => Err(Errno::ENXIO),
         },
         (S_IFIFO, _) => wrap(pipe::open_fifo(&inode.fifo, flags)?),

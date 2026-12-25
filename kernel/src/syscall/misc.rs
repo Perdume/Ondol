@@ -40,10 +40,9 @@ pub fn uname() -> Uname {
 pub fn sys_uname(out: u64) -> Res<u64> {
     const FIELD: usize = 65;
     let u = uname();
-    let domain = NAMES.with(|n| n.domain.clone());
-    let domain = if domain.is_empty() { "(none)" } else { &domain };
+    let domain = domain();
     let mut b = [0; 6 * FIELD];
-    for (i, s) in [&u.sysname, &u.nodename, &u.release, &u.version, "x86_64", domain].into_iter().enumerate() {
+    for (i, s) in [&u.sysname, &u.nodename, &u.release, &u.version, "x86_64", &domain].into_iter().enumerate() {
         let s = &s.as_bytes()[..s.len().min(FIELD - 1)];
         b[i * FIELD..i * FIELD + s.len()].copy_from_slice(s);
     }
@@ -64,9 +63,32 @@ pub fn set_name(nr: u64, va: u64, len: u64) -> Res<u64> {
     let mut b = [0; 64];
     let b = &mut b[..len as usize];
     proc::space().copy_in(va, b)?;
-    let s = String::from_utf8_lossy(b).into_owned();
-    NAMES.with(|n| if nr == 170 { n.host = s } else { n.domain = s });
+    let s = String::from_utf8_lossy(b);
+    if nr == 170 { set_host(&s)? } else { set_domain(&s)? }
     Ok(0)
+}
+
+pub fn domain() -> String {
+    let d = NAMES.with(|n| n.domain.clone());
+    if d.is_empty() { "(none)".to_string() } else { d }
+}
+
+pub fn set_host(name: &str) -> Res<()> {
+    if name.len() > 64 {
+        return Err(Errno::EINVAL);
+    }
+    let name = name.to_string();
+    drop(NAMES.with(|n| core::mem::replace(&mut n.host, name)));
+    Ok(())
+}
+
+pub fn set_domain(name: &str) -> Res<()> {
+    if name.len() > 64 {
+        return Err(Errno::EINVAL);
+    }
+    let name = name.to_string();
+    drop(NAMES.with(|n| core::mem::replace(&mut n.domain, name)));
+    Ok(())
 }
 
 pub fn sysinfo(out: u64) -> Res<u64> {

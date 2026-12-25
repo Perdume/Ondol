@@ -117,7 +117,7 @@ pub(crate) fn inode_of(fs: &DiskFs, node: Node) -> Res<Arc<Inode>> {
         seen: KCell::new(None),
     };
     let ino = match node {
-        Node::Proc(p) => return Ok(Arc::new(new(p.mode() & S_IFMT, 0, 0))),
+        Node::Proc(p) => return Ok(Arc::new(new(p.mode() & S_IFMT, p.rdev(), 0))),
         Node::Disk(ino) => ino,
     };
     loop {
@@ -222,7 +222,7 @@ impl Inode {
     pub fn dev_ino(&self) -> (u64, u64) {
         match self.node {
             Node::Disk(ino) => (DEV_ROOT as u64, ino as u64),
-            Node::Proc(p) => (DEV_PROC as u64, p.ino()),
+            Node::Proc(p) => (p.fs().dev as u64, p.ino()),
         }
     }
 

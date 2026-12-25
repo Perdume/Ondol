@@ -125,9 +125,10 @@ impl Disk<Buf> for Partition<'_> {
     }
 }
 
-const DIRS: [(&str, u32); 13] = [
+const DIRS: [(&str, u32); 17] = [
     ("/bin", 0o755),
     ("/dev", 0o755),
+    ("/dev/shm", 0o1777),
     ("/etc", 0o755),
     ("/root", 0o755),
     ("/data", 0o755),
@@ -138,15 +139,19 @@ const DIRS: [(&str, u32); 13] = [
     ("/sbin", 0o755),
     ("/usr/sbin", 0o755),
     ("/tmp", 0o1777),
-    // Where the kernel mounts procfs.
+    ("/run", 0o755),
+    // Where the kernel mounts procfs, sysfs and devpts.
     ("/proc", 0o555),
+    ("/sys", 0o555),
+    ("/dev/pts", 0o755),
 ];
 
 /// Name, permissions, major and minor number.
-const DEVICES: [(&str, u32, u32, u32); 8] = [
+const DEVICES: [(&str, u32, u32, u32); 9] = [
     ("/dev/console", 0o600, 5, 1),
     ("/dev/ttyS0", 0o600, 4, 64),
     ("/dev/tty", 0o666, 5, 0),
+    ("/dev/ptmx", 0o666, 5, 2),
     ("/dev/null", 0o666, 1, 3),
     ("/dev/zero", 0o666, 1, 5),
     ("/dev/full", 0o666, 1, 7),
@@ -294,11 +299,15 @@ mod tests {
             }
             assert_eq!(walk(fs, "/tmp").mode, 0o041777);
             assert_eq!(walk(fs, "/var/tmp").mode, 0o041777);
+            assert_eq!(walk(fs, "/dev/shm").mode, 0o041777);
             assert_eq!(walk(fs, "/proc").mode, 0o040555);
+            assert_eq!(walk(fs, "/sys").mode, 0o040555);
+            assert_eq!(walk(fs, "/dev/pts").mode, 0o040755);
             for (name, mode, major, minor) in [
                 ("console", 0o600, 5, 1),
                 ("ttyS0", 0o600, 4, 64),
                 ("tty", 0o666, 5, 0),
+                ("ptmx", 0o666, 5, 2),
                 ("null", 0o666, 1, 3),
                 ("zero", 0o666, 1, 5),
                 ("full", 0o666, 1, 7),

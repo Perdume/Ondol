@@ -479,7 +479,7 @@ pub fn writable_file(path: u64) -> Res<Arc<Inode>> {
     at(names, AT_FDCWD, &path_arg(path, 0)?, 0, check, |_| Err(Errno::EINVAL))
 }
 
-/// Mounting knows one file system besides the root: procfs, in one place at a time.
+/// Besides the root there are procfs, sysfs and devpts, each in one place at a time.
 pub fn mount(target: u64, kind: u64, flags: u64) -> Res {
     const RDONLY: u64 = 1;
     const REMOUNT: u64 = 32;
@@ -488,16 +488,17 @@ pub fn mount(target: u64, kind: u64, flags: u64) -> Res {
     root_only()?;
     let cover = |g: &Names, _: &Cred, node: Node| {
         if flags & REMOUNT != 0 {
-            let mounted = node == Node::Disk(ondol_fs::ROOT) || node == Node::Proc(vfs::PNode::Root);
+            let mounted = match node {
+                Node::Disk(ino) => ino == ondol_fs::ROOT,
+                Node::Proc(p) => p.is_root(),
+            };
             return if mounted && flags & RDONLY == 0 { Ok(0) } else { Err(Errno::EINVAL) };
         }
         let s = stat_node(g, node)?;
         if s.mode & S_IFMT != S_IFDIR {
             return Err(Errno::ENOTDIR);
         }
-        if kind != b"proc" {
-            return Err(Errno::ENODEV);
-        }
+        let top = vfs::pseudo_fs(&kind).ok_or(Errno::ENODEV)?.root;
         if s.nlink == 0 {
             // Its number will be that of another file one day.
             return Err(Errno::ENOENT);
@@ -506,7 +507,7 @@ pub fn mount(target: u64, kind: u64, flags: u64) -> Res {
             // Every path begins there without looking for a mount, so nobody could take it off again.
             return Err(Errno::EBUSY);
         }
-        vfs::mount_proc(node).map(|_| 0)
+        vfs::mount(node, top()).map(|_| 0)
     };
     at(edit, AT_FDCWD, &target, 0, cover, |_| Err(Errno::ENOTDIR))
 }
@@ -518,8 +519,8 @@ pub fn umount(target: u64, flags: u32) -> Res {
     let target = path_arg(target, 0)?;
     root_only()?;
     let uncover = |_: &Names, _: &Cred, node: Node| match node {
-        Node::Proc(vfs::PNode::Root) => {
-            vfs::unmount_proc();
+        Node::Proc(p) if p.is_root() => {
+            vfs::unmount(p);
             Ok(0)
         }
         Node::Disk(ondol_fs::ROOT) => Err(Errno::EBUSY),

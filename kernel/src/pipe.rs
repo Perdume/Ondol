@@ -1,4 +1,4 @@
-//! Pipes and named FIFOs: a ring of 64 KiB between those who write and those who read.
+//! Pipes and named FIFOs: a ring of 64 KiB, or what a program asks for, between those who write and those who read.
 //!
 //! One lock per pipe covers the bytes and the number of open ends, so "empty, and nobody is left
 //! to write" is one look and not two: between two, a writer on another CPU could still write and
@@ -8,6 +8,7 @@
 use alloc::format;
 use alloc::sync::{Arc, Weak};
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::errno::{Errno, Res};
@@ -22,8 +23,10 @@ use crate::vfs::{File, Locks, Stat, Status};
 
 /// Writes up to this size go in as one piece.
 const PIPE_BUF: usize = 4096;
+/// The size of a new pipe.
 const PAGES: usize = 16;
-const CAPACITY: usize = PAGES * PAGE;
+/// The largest size, in bytes, that a program can ask for.
+pub const MOST: usize = 1 << 20;
 
 /// Pages in all pipes together. Beyond a quarter of the memory, a pipe takes only one page more.
 static PAGES_IN_USE: AtomicUsize = AtomicUsize::new(0);
@@ -57,40 +60,71 @@ impl Drop for Page {
 /// The bytes on their way. Frames are there only while they hold something, except for one that
 /// is kept so that a stream of small messages does not allocate all the time.
 struct Ring {
-    frames: [Option<Page>; PAGES],
+    frames: Vec<Option<Page>>,
     /// Total bytes ever read and written; their difference is what is in the pipe.
     read: usize,
     written: usize,
 }
 
 impl Ring {
+    /// Makes an empty ring of this many pages.
+    fn new(pages: usize) -> Res<Ring> {
+        let mut frames = Vec::new();
+        frames.try_reserve_exact(pages).map_err(|_| Errno::ENOMEM)?;
+        frames.resize_with(pages, || None);
+        Ok(Ring { frames, read: 0, written: 0 })
+    }
+
+    fn capacity(&self) -> usize {
+        self.frames.len() * PAGE
+    }
+
+    /// Copies what is in it to another, empty ring, which must have the size and the memory for that.
+    fn copy_to(&self, to: &mut Ring) -> bool {
+        let len = self.len();
+        if len > to.capacity() || len > 0 && !to.prepare(len) {
+            return false;
+        }
+        while to.written < len {
+            let (from, at) = (self.read + to.written, to.written);
+            let n = (len - at).min(PAGE - from % PAGE).min(PAGE - at % PAGE);
+            let old = self.frames[from / PAGE % self.frames.len()].as_ref().expect("pipe data without a frame");
+            let new = to.frames[at / PAGE].as_ref().expect("pipe frame not prepared");
+            // SAFETY: the frame belongs to `to` alone, which is borrowed mutably.
+            unsafe { new.0.bytes_mut()[at % PAGE..at % PAGE + n].copy_from_slice(&old.0.bytes()[from % PAGE..from % PAGE + n]) };
+            to.written += n;
+        }
+        true
+    }
+
     fn len(&self) -> usize {
         self.written - self.read
     }
 
     fn room(&self) -> usize {
-        if is_crowded() { PIPE_BUF.saturating_sub(self.len()) } else { CAPACITY - self.len() }
+        if is_crowded() { PIPE_BUF.saturating_sub(self.len()) } else { self.capacity() - self.len() }
     }
 
     /// Takes as many bytes as there are, up to the size of `to`.
     fn take(&mut self, to: &mut Pieces) -> usize {
+        let (pages, capacity) = (self.frames.len(), self.capacity());
         let total = self.len().min(to.len());
         let mut done = 0;
         while done < total {
-            let (i, off) = (self.read / PAGE % PAGES, self.read % PAGE);
+            let (i, off) = (self.read / PAGE % pages, self.read % PAGE);
             let n = (total - done).min(PAGE - off);
             let page = self.frames[i].as_ref().expect("pipe data without a frame");
             to.store(&page.0.bytes()[off..off + n]);
             done += n;
             self.read += n;
             // In a full ring the newest bytes may already lie at the start of the same frame.
-            if self.read.is_multiple_of(PAGE) && self.written <= self.read - PAGE + CAPACITY {
+            if self.read.is_multiple_of(PAGE) && self.written <= self.read - PAGE + capacity {
                 self.frames[i] = None;
             }
         }
         if self.len() == 0 {
             // Start over at the beginning of the frame at hand.
-            let i = self.read / PAGE % PAGES;
+            let i = self.read / PAGE % pages;
             let kept = self.frames[i].take();
             (self.read, self.written) = (0, 0);
             self.frames[0] = kept;
@@ -102,7 +136,8 @@ impl Ring {
     fn prepare(&mut self, n: usize) -> bool {
         let (first, last) = (self.written / PAGE, (self.written + n - 1) / PAGE);
         (first..=last).all(|i| {
-            let slot = &mut self.frames[i % PAGES];
+            let i = i % self.frames.len();
+            let slot = &mut self.frames[i];
             if slot.is_none() {
                 *slot = Page::new();
             }
@@ -114,7 +149,7 @@ impl Ring {
     fn put(&mut self, from: &mut Pieces, n: usize) {
         let mut done = 0;
         while done < n {
-            let (i, off) = (self.written / PAGE % PAGES, self.written % PAGE);
+            let (i, off) = (self.written / PAGE % self.frames.len(), self.written % PAGE);
             let k = (n - done).min(PAGE - off);
             let page = self.frames[i].as_ref().expect("pipe frame not prepared");
             // SAFETY: the frame belongs to this ring alone, which is borrowed mutably.
@@ -136,6 +171,8 @@ struct State {
     /// A `poll` was told that there is no data, or no room. It has to hear when there is.
     told_empty: bool,
     told_full: bool,
+    /// Grows whenever there is new data, new room or an end that closes.
+    news: u64,
 }
 
 impl State {
@@ -169,24 +206,25 @@ enum Put {
 }
 
 impl Pipe {
-    fn new() -> Arc<Pipe> {
+    fn new() -> Res<Arc<Pipe>> {
         static NEXT_INO: AtomicU64 = AtomicU64::new(1);
-        Arc::new(Pipe {
+        Ok(Arc::new(Pipe {
             state: KCell::new(State {
-                ring: Ring { frames: [const { None }; PAGES], read: 0, written: 0 },
+                ring: Ring::new(PAGES)?,
                 readers: 0,
                 writers: 0,
                 readers_seen: 0,
                 writers_seen: 0,
                 told_empty: false,
                 told_full: false,
+                news: 0,
             }),
             for_data: WaitQueue::new(),
             for_room: WaitQueue::new(),
             for_peer: WaitQueue::new(),
             ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             locks: Locks::new(),
-        })
+        }))
     }
 
     /// Opens one end, or both with O_RDWR.
@@ -215,6 +253,7 @@ impl Pipe {
     fn take(&self, to: &mut Pieces) -> usize {
         let (n, roomy, wake_poll) = self.state.with(|s| {
             let n = s.ring.take(to);
+            s.news += (n > 0) as u64;
             let roomy = s.ring.room() >= PIPE_BUF;
             (n, roomy, roomy && core::mem::take(&mut s.told_full))
         });
@@ -245,6 +284,7 @@ impl Pipe {
             }
             let was_empty = s.ring.len() == 0;
             s.ring.put(from, n);
+            s.news += 1;
             (Put::Done(n), was_empty, core::mem::take(&mut s.told_empty))
         });
         // Nobody sleeps for data while there is some.
@@ -255,6 +295,29 @@ impl Pipe {
             POLL.wake_all();
         }
         put
+    }
+
+    /// Changes the size, to at least `size` bytes. Returns the new one.
+    fn resize(&self, size: usize) -> Res {
+        let pages = size.div_ceil(PAGE).max(1).next_power_of_two();
+        if pages * PAGE > MOST && proc::current().cred().euid != 0 {
+            return Err(Errno::EPERM);
+        }
+        if pages * PAGE > 1 << 30 {
+            return Err(Errno::EINVAL);
+        }
+        let mut ring = Ring::new(pages)?;
+        let moved = self.state.with(|s| {
+            let fits = s.ring.copy_to(&mut ring);
+            if fits {
+                core::mem::swap(&mut s.ring, &mut ring);
+                s.news += 1;
+            }
+            fits
+        });
+        self.for_room.wake_all();
+        POLL.wake_all();
+        if moved { Ok(pages * PAGE) } else { Err(Errno::EBUSY) }
     }
 
     /// Finds frames after an attempt to write has found none. If programs have taken all memory,
@@ -401,6 +464,17 @@ impl File for End {
         })
     }
 
+    fn news(&self) -> u64 {
+        self.pipe.state.with(|s| s.news)
+    }
+
+    fn pipe_size(&self, new: Option<usize>) -> Res {
+        match new {
+            Some(size) => self.pipe.resize(size),
+            None => Ok(self.pipe.state.with(|s| s.ring.capacity())),
+        }
+    }
+
     fn ioctl(&self, cmd: u32, arg: u64) -> Res {
         if cmd != FIONREAD {
             return Err(Errno::ENOTTY);
@@ -426,6 +500,7 @@ impl Drop for End {
         p.state.with(|s| {
             s.readers -= self.status.readable() as u32;
             s.writers -= self.status.writable() as u32;
+            s.news += 1;
         });
         // Whoever waits for the other side has to notice that it may never come.
         p.for_data.wake_all();
@@ -436,7 +511,7 @@ impl Drop for End {
 
 /// An unnamed pipe: the end to read from and the end to write to.
 pub fn new(flags: u32) -> Res<(Arc<dyn File>, Arc<dyn File>)> {
-    let pipe = Pipe::new();
+    let pipe = Pipe::new()?;
     let mode = flags & O_NONBLOCK;
     Ok((pipe.end(O_RDONLY | mode, false), pipe.end(O_WRONLY | mode, false)))
 }
@@ -448,7 +523,7 @@ pub struct FifoSlot(KCell<Weak<Pipe>>);
 pub fn open_fifo(slot: &FifoSlot, flags: u32) -> Res<Arc<dyn File>> {
     // Looking and putting a new one there are one step, or two programs that open the name at
     // the same time would talk past each other.
-    let fresh = Pipe::new();
+    let fresh = Pipe::new()?;
     let pipe = slot.0.with(|w| {
         w.upgrade().unwrap_or_else(|| {
             *w = Arc::downgrade(&fresh);

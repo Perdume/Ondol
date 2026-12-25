@@ -18,6 +18,7 @@ pub mod poll;
 mod proc;
 mod ranges;
 mod runs;
+mod tree;
 
 pub use fdtable::{FdTable, FsCtx};
 pub use file::{File, Status};
@@ -28,8 +29,8 @@ pub use path::open_program;
 pub(crate) use file::{Opening, access_of, find_or_create, group_for, make, open_node};
 pub(crate) use inode::{Node, inode_of, note_name, stat_node, without_set_id};
 pub(crate) use lock::{LockCmd, Locks, flock, record_lock};
-pub(crate) use path::{Base, Found, Last, PATH_MAX, Target, Want, dir_path, may, may_change_dir, mount_proc, unmount_proc, walk};
-pub(crate) use proc::PNode;
+pub(crate) use path::{Base, Found, Last, PATH_MAX, Target, Want, dir_path, may, may_change_dir, mount, unmount, walk};
+pub(crate) use proc::kind as pseudo_fs;
 pub(crate) use ranges::Owner;
 
 use crate::errno::{Errno, Res};
@@ -116,7 +117,7 @@ impl Closing {
     }
 }
 
-/// Mounts the root file system and /proc. Panics if the disk cannot be mounted: there is nothing to run without it.
+/// Mounts the root file system, /proc, /sys and /dev/pts. Panics if the disk cannot be mounted: there is nothing to run without it.
 pub fn init() {
     let limits = ondol_fs::Limits { cache_pages: frame::total_pages() / 8 };
     match DiskFs::mount(disk::Counted(crate::drivers::root_disk()), limits) {
@@ -128,8 +129,9 @@ pub fn init() {
     }
     // Half of what the file system may cache: what the indexes hold it cannot throw out.
     index::set_limit((frame::total_pages() / 16).min(4096));
-    if let Err(e) = path::mount_proc_at_boot() {
-        kprintln!("vfs: cannot mount /proc: errno {}", e.0);
+    tree::init();
+    if let Err(e) = path::mount_at_boot() {
+        kprintln!("vfs: cannot mount /proc, /sys and /dev/pts: errno {}", e.0);
     }
     sched::spawn_kernel(|| {
         loop {

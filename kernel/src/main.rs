@@ -58,6 +58,7 @@ fn bring_up() -> ! {
     selftest::run();
     #[cfg_attr(feature = "selftest", allow(unreachable_code))]
     {
+        tty::init();
         vfs::init();
         arch::uart::enable_input();
         proc::start_init();

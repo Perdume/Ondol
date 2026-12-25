@@ -9,6 +9,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+/// No process has more descriptors than this, whatever its limit says.
+pub const MOST: usize = 1 << 20;
+
 /// Root directory, working directory and umask.
 #[derive(Clone)]
 pub struct FsCtx {
@@ -68,7 +71,7 @@ impl Drop for FdTable {
 }
 
 fn limit() -> usize {
-    proc::current().rlimit(7).0.min(1 << 20) as usize // RLIMIT_NOFILE
+    proc::current().rlimit(7).0.min(MOST as u64) as usize // RLIMIT_NOFILE
 }
 
 /// Keeps the lowest free slot from `min` on.

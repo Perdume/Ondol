@@ -2,7 +2,7 @@
 
 pub mod file;
 pub mod mem;
-mod misc;
+pub mod misc;
 mod proc;
 mod signal;
 mod time;

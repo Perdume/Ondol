@@ -163,6 +163,7 @@ fn copy_process(parent: &Arc<Process>, pid: u32, flags: u64) -> Res<Process> {
     let acts = if flags & CLONE_SIGHAND != 0 { acts } else { Arc::new(KCell::new(acts.get())) };
     let p = Process::new(pid, Arc::downgrade(parent), files, fs, acts, parent.cred());
     p.no_tty.store(parent.no_tty.load(Relaxed), Relaxed);
+    p.oom_adj.store(parent.oom_adj.load(Relaxed), Relaxed);
     p.exit_signal.store((flags & 0xff) as u32, Relaxed);
     // Always first out and then in, so that the locks of two processes are not held together.
     p.rlimits.set(parent.rlimits.get());

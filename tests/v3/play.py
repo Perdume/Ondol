@@ -4,14 +4,17 @@
     python3 tests/v3/play.py [--linux] [--net] [--calm] [--timeout S] [--dir DIR] COMMAND...
 
 --linux   the reference Linux instead of Ondol    --net    with net_adversary.py on eth0 (--calm: lossless)
-A COMMAND that starts with @ runs net_peer.py on the other end of the wire instead.
+A COMMAND that starts with @ runs net_peer.py on the other end of the wire instead, and +FILE puts a
+file of this machine into /tmp of the guest.
 """
 import argparse
+import base64
 import os
 import random
 import shutil
 import sys
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, HERE)
@@ -48,6 +51,16 @@ try:
         t = time.monotonic()
         if c.startswith("@"):
             print("$", c, "\n", ver.peer(*c[1:].split()), "[%.1f s]" % (time.monotonic() - t), flush=True)
+            continue
+        if c.startswith("+"):
+            with open(c[1:], "rb") as f:
+                text = base64.b64encode(zlib.compress(f.read())).decode()
+            name = "/tmp/" + os.path.basename(c[1:])
+            ver.vm.run("rm -f %s.z" % name)
+            for i in range(0, len(text), 700):
+                ver.vm.run("echo %s >> %s.z" % (text[i:i + 700], name))
+            ver.vm.run("python3 -c 'import sys, zlib, base64; open(sys.argv[1], \"wb\").write("
+                       "zlib.decompress(base64.b64decode(open(sys.argv[1] + \".z\").read())))' " + name)
             continue
         out, status = ver.vm.run(c, args.timeout)
         print("$ %s\n%s[%d, %.1f s]" % (c, out, status, time.monotonic() - t), flush=True)

@@ -108,6 +108,8 @@ pub struct Process {
     sid: AtomicU32,
     /// Gave up the session's terminal with TIOCNOTTY.
     pub no_tty: AtomicBool,
+    /// /proc/PID/oom_score_adj
+    pub oom_adj: AtomicI32,
     /// The signal that tells the parent about the end; 0 for none.
     exit_signal: AtomicU32,
     /// Counts signals to its whole group, so that `clone` can tell whether the child missed one.
@@ -393,6 +395,7 @@ impl Process {
             pgid: AtomicU32::new(pid),
             sid: AtomicU32::new(pid),
             no_tty: AtomicBool::new(false),
+            oom_adj: AtomicI32::new(0),
             exit_signal: AtomicU32::new(signal::SIGCHLD),
             group_signals: AtomicU32::new(0),
             flags: AtomicU32::new(0),
@@ -537,12 +540,12 @@ impl Process {
 
     /// Device number of the controlling terminal, 0 without one.
     pub fn tty_nr(&self) -> i32 {
-        if crate::tty::controls(self) { crate::tty::DEV_NR } else { 0 }
+        crate::tty::of(self).map_or(0, |t| t.dev() as i32)
     }
 
     /// Foreground group of the controlling terminal, -1 without one.
     pub fn tpgid(&self) -> i32 {
-        if crate::tty::controls(self) { crate::tty::foreground() as i32 } else { -1 }
+        crate::tty::of(self).map_or(-1, |t| t.foreground() as i32)
     }
 
     pub fn times(&self) -> Times {

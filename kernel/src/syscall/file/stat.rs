@@ -274,13 +274,12 @@ fn put_statfs(va: u64, w: [u64; 7]) -> Res {
 
 fn numbers(g: &Names, _: &Cred, n: Node) -> Res<[u64; 7]> {
     const ONDOL: u64 = 0x4f4e_444c; // "ONDL"
-    const PROC: u64 = 0x9fa0;
     Ok(match n {
         Node::Disk(_) => {
             let s = g.statfs();
             [ONDOL, 4096, s.blocks, s.free_blocks, s.free_blocks, s.inodes, s.free_inodes]
         }
-        Node::Proc(_) => [PROC, 4096, 0, 0, 0, 0, 0],
+        Node::Proc(p) => [p.fs().magic, 4096, 0, 0, 0, 0, 0],
     })
 }
 

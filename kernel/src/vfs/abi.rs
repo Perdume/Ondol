@@ -86,4 +86,6 @@ pub const fn minor(dev: u32) -> u32 {
 /// The root file system is the first partition of the only virtio disk.
 pub const DEV_ROOT: u32 = makedev(254, 1);
 pub const DEV_PROC: u32 = makedev(0, 4);
+pub const DEV_SYS: u32 = makedev(0, 6);
+pub const DEV_PTS: u32 = makedev(0, 7);
 pub const DEV_ANON: u32 = makedev(0, 5);
