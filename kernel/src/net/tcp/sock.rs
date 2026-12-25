@@ -673,10 +673,11 @@ impl Socket for TcpSock {
         let linger = self.common.get().linger;
         let closed = self.with(|t| {
             t.orphan = true;
-            if linger == Some(0) || t.readable() > 0 {
-                // Something is lost, and the other side has to know (RFC 1122, 4.2.2.13).
+            if linger == Some(0) {
                 t.send_reset(now);
                 t.die(None);
+            } else if t.readable() > 0 {
+                t.break_off(now);
             } else if t.state == State::SynSent {
                 t.die(None);
             } else {

@@ -256,6 +256,8 @@ pub struct Tcb {
     pub no_more_in: bool,
     /// No descriptor is left.
     pub orphan: bool,
+    /// Something will never be read: once the other side has what was written, it gets RST.
+    broken_off: bool,
 
     // When something is to be done.
     pub probe_at: u64,
@@ -430,6 +432,7 @@ impl Tcb {
             heard: now,
             no_more_in: false,
             orphan: false,
+            broken_off: false,
             probe_at: NEVER,
             keep_at: NEVER,
             end_at: NEVER,
@@ -941,10 +944,10 @@ impl Tcb {
             p.truncate(0);
             (s.seq, s.len, s.flags) = (self.rcv_nxt, 0, ACK);
         } else if self.orphan && after(s.seq.wrapping_add(s.len as u32), self.rcv_nxt) {
-            // Nobody will ever read this (RFC 9293, 3.6.1).
-            self.send_reset(now);
-            self.die(None);
-            return Verdict::Done;
+            // Nobody will ever read this (RFC 9293, 3.6.1). What it acknowledges counts.
+            self.broken_off = true;
+            p.truncate(0);
+            (s.seq, s.len, s.flags) = (self.rcv_nxt, 0, ACK);
         }
         self.take(s, p, now);
         if self.fin_at == Some(self.rcv_nxt) && !self.eof {
@@ -1105,9 +1108,13 @@ impl Tcb {
 
     /// Looks at what smoltcp has made of it all, and notes who has to know.
     fn settle(&mut self, now: u64) {
-        let Some((state, queued)) = self.ask(|s| (s.state(), s.recv_queue())) else { return };
+        let Some((state, queued, queued_out)) = self.ask(|s| (s.state(), s.recv_queue(), s.send_queue())) else { return };
         if matches!(self.state, State::Closed | State::Listen) {
             return;
+        }
+        if self.broken_off && queued_out == 0 {
+            self.send_reset(now);
+            return self.die(None);
         }
         if self.state != State::SynSent || state != smol::State::SynSent {
             let eof = matches!(state, smol::State::CloseWait | smol::State::LastAck | smol::State::Closing | smol::State::TimeWait);
@@ -1330,6 +1337,14 @@ impl Tcb {
         self.after.write = true;
         self.after.news += NEWS_OUT;
         self.output(now);
+    }
+
+    /// The program has closed the connection without reading everything. The other side has to know that
+    /// something is lost (RFC 1122, 4.2.2.13), but first it gets what was written: RST would make it
+    /// forget that nothing is missing, and a packet that is lost now would never be sent again.
+    pub fn break_off(&mut self, now: u64) {
+        self.broken_off = true;
+        self.settle(now);
     }
 
     /// Both sides are done. `wait`: our last acknowledgement may get lost, so it may have to be sent again.

@@ -89,6 +89,7 @@ tests/preflight.sh | tee PREFLIGHT.log              필요한 것이 다 있나
 python3 verify_smoke.py                             30초 점검: 지금 게이트 조금, 누수, 회수 중 할당, G6 확장성
 python3 tests/v3/play.py [--linux] [--net] +FILE "명령"…   게스트에서 명령 돌리기 (+FILE은 /tmp에 올림)
 tests/v3/abi.sh 시험이름…                            abi.py의 시험을 호스트와 게스트에서 돌려 견줌
+tests/v3/lastwords.py                               닫기 직전에 보낸 말이 손실 속에서도 닿는지
 tests/v3/mounts.sh, tests/v3/avx.sh                 마운트와 AVX를 호스트와 게스트에서 돌려 견줌
 python3 verify_os_v3.py --gates G11                 게이트 하나만
 python3 tests/v3/sabotage.py -j 3 이름…             고장 낸 구현이 떨어지는지
