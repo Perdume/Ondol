@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boot the image of verify_os_v4.py and run commands in it, to look at one thing at a time.
 
-    python3 tests/v4/play.py [--linux] [--gate G13|G14] [--timeout S] [--dir DIR] COMMAND...
+    python3 tests/v4/play.py [--linux] [--gate G13|G14|G15] [--timeout S] [--dir DIR] COMMAND...
 
 --linux   the reference Linux instead of Ondol    --gate   with the machine of that gate
 A COMMAND that is the name of a method of the verifier, with a colon in front, runs that instead, and
@@ -33,16 +33,18 @@ args = p.parse_args()
 work = args.dir or "/tmp/ondol-play-%d" % os.getpid()
 shutil.rmtree(work, ignore_errors=True)
 os.makedirs(work)
-ver = v3.Verifier("play", os.path.join(HERE, "refs/linux/mkimage" if args.linux else "mkimage"), work, 1, os.path.join(HERE, "ondol-boot"))
+ver = v3.Verifier("play", os.path.join(HERE, "refs/linux/mkimage" if args.linux else "mkimage"), work, 1, os.path.join(HERE, "refs/linux/ondol-boot" if args.linux else "ondol-boot"))
 real, v3.log = v3.log, (lambda *a: None)
 v3.v1.log = v3.v2.log = v3.log
-ver.build()
-if ver.failed["image"]:
-    sys.exit("image: %s" % ver.failed["image"])
 ver.gate = args.gate
+if args.gate != "G15":
+    ver.build()
+    if ver.failed["image"]:
+        sys.exit("image: %s" % ver.failed["image"])
 try:
-    ver.fresh_disk()
-    ver.boot()
+    if args.gate != "G15":          # that one makes its own disks and machines
+        ver.fresh_disk()
+        ver.boot()
     for bad in ver.failed[args.gate]:
         print("setup:", bad)
     for c in args.commands:

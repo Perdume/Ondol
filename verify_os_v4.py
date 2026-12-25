@@ -74,8 +74,10 @@ FLIPS, CALLS = 1_000_000, 2000
 KASLR_BOOTS = 4
 JAIL_MAX = 24 * MIB
 JAIL_SLACK = 12 * 1024          # kB that a container may cost beyond its limit, seen from outside
-FLOODS = {  # kind: (how many are tried, must all of them be possible within the limit?)
-    "tmpfs": (300_000, False), "names": (100_000, True), "files": (20_000, True), "tables": (20_000, False),
+FLOODS = {  # kind: (how many are tried, are all of them possible within the limit?)
+    # A cache can give way.  Of the files on the disk it depends on how fast that is: what has not been
+    # written yet cannot be forgotten.  Linux gets to the end most of the time.
+    "tmpfs": (300_000, False), "names": (100_000, True), "files": (20_000, None), "tables": (20_000, False),
     "sockets": (2000, False), "pipes": (2000, False), "anon": (16384, False),
 }
 UID = 1000
@@ -288,7 +290,7 @@ class Device:
         good = [r for r in self.records if r]
         if mbr[510:] != b"\x55\xaa" or not good:
             raise Failure("%s: no BOOT_META" % path)
-        self.now = max(good)
+        self.now = max(good, key=lambda m: m.seq)
 
     @staticmethod
     def unpack(b):
@@ -903,8 +905,9 @@ class Verifier(v3.Verifier):
                 "%s of %d made" % (done[1], limit) if done else "killed" if sig == 9 else "status %d signal %d" % (status, sig), peak, most, missing,
                 time.monotonic() - started)
             self.check(0 < peak <= most == JAIL_MAX and missing <= JAIL_MAX // 1024 + JAIL_SLACK, "flood of %s: memory.max holds" % kind, detail)
-            if whole:
-                self.check(done and int(done[1]) == limit and status == 0, "flood of %s: a cache gives way, and nobody is killed for it" % kind)
+            if whole or whole is None and done and int(done[1]) == limit:
+                self.check(done and int(done[1]) == limit and status == 0, "flood of %s: a cache gives way, and nobody is killed for it" % kind,
+                           "" if done else detail)
             else:
                 self.check(events > 0 and (int(done[1]) < limit if done else sig == 9 and kills >= 1), "flood of %s: it is stopped there" % kind,
                            "%d times at the limit, %d killed" % (events, kills))
@@ -961,6 +964,7 @@ class Verifier(v3.Verifier):
         for name in ("right", "stranger"):
             self.openssl("genpkey", "-algorithm", "ed25519", "-out", name + ".key")
             self.openssl("pkey", "-in", name + ".key", "-pubout", "-out", name + ".pub")
+            self.openssl("pkey", "-in", name + ".key", "-pubout", "-outform", "DER", "-out", name + ".der")
         base = late.randrange(3, 1000)          # the security epoch of the first system
         good = self.package("first", "4.0", base)
         migrate = "sqlite3 app.db \"ALTER TABLE kept ADD COLUMN extra INT DEFAULT 7; CREATE TABLE after41(x);\"\n"
@@ -974,7 +978,7 @@ class Verifier(v3.Verifier):
             raise Failure("mkimage --device: %s" % r.stdout[-2000:].decode("latin-1"))
         d = Device(self.image)
         self.check(d.now == Meta(d.now.seq, 0, None, 0, 1, 0, base) and d.region(1).startswith(read_file(good)) and
-                   d.trust() == read_file(self.ab + "/right.raw"), "a disk as it leaves the factory", str(d.now))
+                   d.trust() == read_file(self.ab + "/right.der")[-32:], "a disk as it leaves the factory", str(d.now))
         # Whatever lies in the other slot, from the update before: every byte that is written there will show.
         with open(self.image, "r+b") as f:
             for at in range(0, d.parts[2][1], 1 << 20):
@@ -1007,13 +1011,12 @@ class Verifier(v3.Verifier):
 
     def add_rows(self, count):
         """Rows that must never be lost again."""
-        first = len(self.rows)
-        self.rows += [self.late.randrange(1 << 31) for _ in range(count)]
-        text = ", ".join("(%d,%d,hex(zeroblob(%d)))" % (i, self.rows[i], self.rows[i] % 900) for i in range(first, len(self.rows)))
-        columns = "(id,v,pad)" if first else ""
-        out = self.query("%sINSERT INTO kept%s VALUES %s;" % (
-            "" if first else "PRAGMA journal_mode=DELETE; CREATE TABLE kept(id INTEGER PRIMARY KEY, v INT, pad TEXT);", columns, text))
-        if out not in ("", "delete\n"):
+        first, a, b = len(self.rows), self.late.randrange(1000, 10**6), self.late.randrange(10**6)
+        self.rows += [(i * a + b) % 1000003 for i in range(first, first + count)]
+        out = self.query("%sINSERT INTO kept(id,v,pad) SELECT i, (i*%d+%d)%%1000003, hex(zeroblob((i*%d+%d)%%1000003%%900)) FROM "
+                         "(WITH RECURSIVE n(i) AS (SELECT %d UNION ALL SELECT i+1 FROM n WHERE i<%d) SELECT i FROM n);" % (
+                             "" if first else "CREATE TABLE kept(id INTEGER PRIMARY KEY, v INT, pad TEXT);", a, b, a, b, first, first + count - 1))
+        if out:
             raise Failure("INSERT: %s" % out)
 
     def rows_intact(self, when, migrated):
@@ -1062,7 +1065,7 @@ class Verifier(v3.Verifier):
         self.comes_up(vm, slot=0, trial=False, data_epoch=1)
         out, _ = vm.run("cat /etc/release; echo x 2> /dev/null > /etc/x || echo read-only; ls /data/epochs | cat; stat -c %i /data/epochs/1 /data/current | uniq | wc -l")
         self.same(out, "4.0\nread-only\n1\n1\n", "the first system: version, a slot nobody writes to, one epoch")
-        self.add_rows(60)
+        self.add_rows(600)
         vm.run("sync")
         before = Device(self.image)
         shas = [sha256(before.region(n)) for n in (0, 1, 2)]
@@ -1118,7 +1121,7 @@ class Verifier(v3.Verifier):
         vm.type("reboot -f")
         _, end = vm.event("end", n)
         self.check(end["reason"] == "reboot", "the guest restarts itself", end["reason"])
-        at = self.comes_up(vm, n, slot=1, trial=True, data_epoch=2, tries_remaining=2)
+        self.comes_up(vm, n, slot=1, trial=True, data_epoch=2, tries_remaining=2)
         now = self.wait_meta(lambda m: m.pending is None)
         self.check(now == Meta(first.now.seq + 2, 1, None, now.tries, 2, 0, base + 1),
                    "one record confirms it: slot, data and security epoch together", str(now))
@@ -1127,7 +1130,6 @@ class Verifier(v3.Verifier):
         self.add_rows(10)
         out, status = vm.run("ondol-update /dev/vdc")
         self.check(status == 1 and out.startswith("refused: "), "the way back to 4.0 is closed now, signature or not", out.strip()[:150])
-        vm.wait_for(rb"", 0)
         out, _ = vm.run("i=0; while [ $(ls -A /data/epochs | wc -l) != 1 ] && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done; ls -A /data/epochs | cat; cat /data/current/none 2> /dev/null")
         self.same(out, "2\n", "the old epoch is cleaned away")
         self.end(vm)
@@ -1135,7 +1137,7 @@ class Verifier(v3.Verifier):
         self.comes_up(vm, slot=1, trial=False, data_epoch=2)
         self.rows_intact("after a cold boot", 1)
         self.end(vm)
-        self.check(at > 0 and self.wait_meta(lambda m: True) == now, "nothing more is written to BOOT_META", str(now))
+        self.check(Device(self.image).now == now, "nothing more is written to BOOT_META", str(now))
 
     def bad_kernels(self, base):
         """Scenario 4: signed, and no good."""
@@ -1168,6 +1170,14 @@ class Verifier(v3.Verifier):
                 if not start["trial"]:
                     break
                 started = vm.times[i]
+                if name == "hang" and len(tries) == 1:
+                    # The launcher dies as well.  The next one knows how often it has been tried.
+                    vm.destroy()
+                    self.check(Device(self.image).now.tries == start["tries_remaining"], "the try is on the disk when the machine starts")
+                    tries.append((start["slot"], start["data_epoch"], start["tries_remaining"], reason))
+                    vm = self.launch(name + "-on", [package], limit)
+                    n = -1
+                    continue
                 n, end = vm.event("end", i, 4 * pause + T_BOOT_AB)
                 tries.append((start["slot"], start["data_epoch"], start["tries_remaining"], end["reason"]))
                 took = vm.times[n] - started
@@ -1175,11 +1185,6 @@ class Verifier(v3.Verifier):
                     now = limit if limit and (name != "hang" or len(tries) > 1) else pause
                     self.check(now - 1 <= took <= now + 10, "the watchdog bites after %d s" % now, "%.1f s" % took)
                 self.check(not alive(start["pid"]), "and the virtual machine is gone", "PID %d" % start["pid"])
-                if name == "hang" and len(tries) == 1:
-                    # The launcher dies as well.  The next one knows how often it has been tried.
-                    vm.destroy()
-                    vm = self.launch(name + "-on", [package], limit)
-                    n = -1
             self.check(tries == [(0, 3, left, reason) for left in (2, 1, 0)], "three tries, each written down before it begins", str(tries))
             back = [e for e in vm.events if e["event"] == "rollback"]
             self.check(back == [{"event": "rollback", "slot": 1, "data_epoch": 2}], "then back, without anybody's help", str(back))
@@ -1199,6 +1204,7 @@ class Verifier(v3.Verifier):
         # (when, how): so many blocks are unflushed; or at a flush, the last ones of the installation.
         plan = [("write", dict(min_blocks=late.randrange(size // 20, size // 3)), modes[0]),
                 ("write", dict(min_blocks=late.randrange(size // 3, size * 9 // 10)), modes[1]),
+                ("flush", dict(min_blocks=100), modes[0]),
                 ("flush", dict(min_blocks=1, after_flushes=1), modes[0]), ("flush", dict(min_blocks=1, after_flushes=1), modes[1])]
         for number, (when, how, mode) in enumerate(plan):
             log("  --    power cut %d: %s while the slot is written, at a %s, %s" % (number + 1, mode, when, how))
@@ -1225,7 +1231,7 @@ class Verifier(v3.Verifier):
             self.disk = None
             if report:
                 self.check(b"@@over" not in vm.buf, "the power went before the installation was over",
-                           "%d blocks lost, %d kept" % (report.get("lost_blocks", -1), report.get("kept_blocks", -1)) if "lost_blocks" in report else json.dumps(report)[:200])
+                           "%d blocks were on their way, %d sectors are lost" % (report["queued_blocks"], report["lost_sectors"]))
             d = Device(self.image)
             ready = before._replace(seq=before.seq + 1, pending=0, tries=3, pending_epoch=3)
             self.check(d.now == before or (d.now == ready and d.region(1).startswith(read_file(package))),
@@ -1248,10 +1254,10 @@ class Verifier(v3.Verifier):
             if before.active == 0:
                 break
             log("  --    power cut %d: %s while the new system confirms itself" % (len(plan) + number + 1, mode))
+            report, stop = {"error": "no answer"}, threading.Event()
             disk = self.disk = v2.Disk(self.image, os.path.join(self.workdir, "confirm%d.nbd.jsonl" % number))
             vm = self.launch("confirm%d" % number, [], disk=disk.url)
             _, start = vm.event("start", 0)
-            stop = threading.Event()
 
             def cut():
                 """At the flush that carries the record: the first after the epoch is in its place."""
@@ -1262,7 +1268,6 @@ class Verifier(v3.Verifier):
                 except RuntimeError as e:
                     report = {"error": str(e)}
                 stop.set()
-            report = None
             threading.Thread(target=cut, daemon=True).start()
             stop.wait(200)
             vm.proc.kill()
@@ -1274,7 +1279,8 @@ class Verifier(v3.Verifier):
             now = Device(self.image).now
             tried = before._replace(seq=before.seq + 1, tries=before.tries - 1)
             done = Meta(before.seq + 2, 0, None, now.tries, 3, 0, base + 3)
-            self.check(now in (before, tried, done), "either not confirmed or confirmed, nothing in between", "%s; %s" % (now, json.dumps(report)[:200]))
+            self.check(now in (before, tried, done), "either not confirmed or confirmed, nothing in between", "%s; %s" % (
+                now, report.get("error") or "%d blocks were on their way" % report["queued_blocks"]))
         vm = self.launch("last", [])
         now = Device(self.image).now
         self.comes_up(vm, slot=0, trial=now.pending is not None, data_epoch=3)
