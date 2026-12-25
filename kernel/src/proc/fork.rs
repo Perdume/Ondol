@@ -23,8 +23,9 @@ const CLONE_SETTLS: u64 = 0x8_0000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
 const CLONE_CHILD_SETTID: u64 = 0x100_0000;
-/// Mount, cgroup, UTS, IPC, user, PID and network namespaces, none of which exist here.
-const CLONE_NEW_ANY: u64 = 0x2_0000 | 0x7e00_0000;
+const CLONE_NEWNS: u64 = 0x2_0000;
+/// Cgroup, UTS, IPC, user, PID and network namespaces, none of which exist here.
+const CLONE_NEW_OTHER: u64 = 0x7e00_0000;
 
 /// About what a task takes at most: its stack, a copy of the descriptor table and small things.
 const TASK_PAGES: usize = 32;
@@ -50,7 +51,8 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, parent_tid: u64, child_tid:
     let needs = |flag, other| flags & flag != 0 && flags & other == 0;
     if needs(CLONE_THREAD, CLONE_SIGHAND)
         || needs(CLONE_SIGHAND, CLONE_VM)
-        || flags & (CLONE_NEW_ANY | CLONE_PIDFD) != 0
+        || flags & (CLONE_NEW_OTHER | CLONE_PIDFD) != 0
+        || flags & CLONE_NEWNS != 0 && flags & (CLONE_FS | CLONE_THREAD) != 0
         || exit_signal > 64
     {
         return Err(Errno::EINVAL);
@@ -58,7 +60,9 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, parent_tid: u64, child_tid:
     let thread = flags & CLONE_THREAD != 0;
     let me = sched::current();
     let parent = me.proc();
-    if flags & CLONE_SETTLS != 0 && tls >= crate::mm::space::USER_END {
+    if flags & CLONE_SETTLS != 0 && tls >= crate::mm::space::USER_END
+        || flags & CLONE_NEWNS != 0 && parent.cred().euid != 0
+    {
         return Err(Errno::EPERM);
     }
 
@@ -148,6 +152,35 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, parent_tid: u64, child_tid:
     Ok(id.0)
 }
 
+/// `unshare`: from now on the caller has for itself what it has shared so far.
+///
+/// Threads always share their directories and descriptors here, so a process with several of them cannot do
+/// this: the others would notice.
+pub fn unshare(flags: u64) -> Res<()> {
+    const KNOWN: u64 = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_NEWNS;
+    let p = super::current();
+    if flags & !KNOWN != 0 || flags != 0 && p.sig.with(|s| s.threads.len()) > 1 {
+        return Err(Errno::EINVAL);
+    }
+    if flags & (CLONE_VM | CLONE_SIGHAND) != 0 && sched::current().space().users() > 1 {
+        return Err(Errno::EINVAL);
+    }
+    if flags & CLONE_NEWNS != 0 && p.cred().euid != 0 {
+        return Err(Errno::EPERM);
+    }
+    let files = p.files.with(|f| f.clone());
+    let own = if flags & CLONE_FILES != 0 && files.is_shared() { Some(files.clone_for_fork()?) } else { None };
+    if flags & (CLONE_FS | CLONE_NEWNS) != 0 {
+        let ctx = p.fs.with(|f| f.clone()).with(|c| c.clone());
+        let ctx = if flags & CLONE_NEWNS != 0 { ctx.with_own_mounts() } else { ctx };
+        drop(p.fs.replace(Arc::new(KCell::new(ctx))));
+    }
+    if let Some(own) = own {
+        p.files.replace(own).leave();
+    }
+    Ok(())
+}
+
 fn copy_process(parent: &Arc<Process>, pid: u32, flags: u64) -> Res<Process> {
     let files = if flags & CLONE_FILES != 0 {
         parent.files.with(|f| {
@@ -158,7 +191,11 @@ fn copy_process(parent: &Arc<Process>, pid: u32, flags: u64) -> Res<Process> {
         parent.files.with(|f| f.clone()).clone_for_fork()?
     };
     let fs = parent.fs.with(|f| f.clone());
-    let fs = if flags & CLONE_FS != 0 { fs } else { Arc::new(KCell::new(fs.with(|c| c.clone()))) };
+    let fs = match flags & (CLONE_FS | CLONE_NEWNS) {
+        CLONE_FS => fs,
+        CLONE_NEWNS => Arc::new(KCell::new(fs.with(|c| c.clone()).with_own_mounts())),
+        _ => Arc::new(KCell::new(fs.with(|c| c.clone()))),
+    };
     let acts = parent.sig.with(|s| s.acts.clone());
     let acts = if flags & CLONE_SIGHAND != 0 { acts } else { Arc::new(KCell::new(acts.get())) };
     let p = Process::new(pid, Arc::downgrade(parent), files, fs, acts, parent.cred());

@@ -190,7 +190,7 @@ impl Object {
             } else {
                 // Behind `valid` the mapping reads as zeros: that is the bss.
                 let valid = if s.filesz == s.memsz { u64::MAX } else { in_page + s.filesz };
-                Backing::File { inode: Arc::clone(&self.file), off: s.offset - in_page, valid }
+                Backing::File { file: Arc::clone(&self.file), off: s.offset - in_page, valid }
             };
             space.map(bias.wrapping_add(start), s.page_end() - start, prot, MapFlags::FIXED, back)?;
         }
@@ -319,7 +319,7 @@ pub fn execveat(tf: &mut TrapFrame, dirfd: i32, path: u64, argv: u64, envp: u64,
         p.files.with(|f| f.clone()).get(dirfd)?;
     } else if dirfd != AT_FDCWD && !path.starts_with(b"/") {
         let dir = p.files.with(|f| f.clone()).get(dirfd)?;
-        ctx.cwd = dir.inode().filter(|i| i.is_dir()).ok_or(Errno::ENOTDIR)?.clone();
+        ctx.cwd = dir.place().filter(|p| p.is_dir()).ok_or(Errno::ENOTDIR)?.clone();
     }
     run_user(tf, ctx, &path, argv, envp)
 }

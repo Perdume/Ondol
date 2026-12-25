@@ -73,7 +73,8 @@ pub fn call(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
         138 => stat::fstatfs(fd, a[1]),
         161 => names::chroot(a[0]),
         162 => vfs::sync_all().map(|_| 0),
-        165 => names::mount(a[1], a[2], a[3]),
+        155 => names::pivot_root(a[0], a[1]),
+        165 => names::mount(a[0], a[1], a[2], a[3], a[4]),
         166 => names::umount(a[0], a[1] as u32),
         187 => readahead(fd),
         // Extended attributes: this file system has none.
@@ -153,7 +154,7 @@ fn is_fifo(f: &Arc<dyn File>) -> Res<bool> {
 
 /// The inode of a regular file on the disk.
 fn regular(f: &Arc<dyn File>) -> Option<&Arc<Inode>> {
-    f.inode().filter(|i| i.is_reg() && i.disk().is_ok())
+    f.inode().filter(|i| i.has_data())
 }
 
 fn transfer(f: &Arc<dyn File>, u: &mut Uio, off: Option<u64>, read: bool) -> Res {

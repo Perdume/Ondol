@@ -2,7 +2,7 @@
 
 use crate::errno::{Errno, Res};
 use crate::mm::space::{Backing, MapFlags, PAGE, Prot, Space};
-use crate::vfs::MapKind;
+use crate::vfs::{MapKind, NOEXEC};
 use crate::{proc, sched};
 use alloc::sync::Arc;
 
@@ -97,9 +97,12 @@ pub fn mmap([addr, len, prot, flags, fd, off]: [u64; 6]) -> Res<u64> {
     if mode == O_WRONLY {
         return Err(Errno::EACCES);
     }
-    let inode = file.inode().ok_or(Errno::ENODEV)?;
-    let back = match inode.map_kind() {
-        MapKind::File => Backing::File { inode: inode.clone(), off, valid: u64::MAX },
+    let file = file.place().ok_or(Errno::ENODEV)?;
+    if prot.x() && file.mount.has(NOEXEC) {
+        return Err(Errno::EPERM);
+    }
+    let back = match file.map_kind() {
+        MapKind::File => Backing::File { file: file.clone(), off, valid: u64::MAX },
         MapKind::Zero => Backing::Anon,
         MapKind::No => return Err(Errno::ENODEV),
     };

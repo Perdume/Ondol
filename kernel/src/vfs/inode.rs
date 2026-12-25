@@ -5,14 +5,16 @@ use super::abi::*;
 use super::file::fresh_id;
 use super::index::Index;
 use super::lock::Locks;
+use super::place::Place;
 use super::proc::PNode;
-use super::{CLOSING, DiskFs, Ino, Names, disk, edit, names, path};
+use super::tmpfs::{self, Tmp};
+use super::{CLOSING, Ino, disk, edit, path};
 use crate::errno::{Errno, Res};
 use crate::mm::user::{Pinned, Uio};
 use crate::sync::{KCell, SleepMutex};
 use crate::{mm, net, pipe, proc};
+use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::ops::{Bound, Deref};
@@ -25,9 +27,11 @@ const AT_ONCE: usize = 16 * PAGE;
 
 /// Names a file without keeping it alive. Disk numbers are only stable while the tree of names is locked,
 /// if they were found in it, or while an `Arc<Inode>` for them exists.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Node {
     Disk(Ino),
+    /// A file of a tmpfs, whose number comes first.
+    Tmp(u32, Ino),
     Proc(PNode),
 }
 
@@ -75,8 +79,18 @@ pub struct Inode {
     wlock: SleepMutex<()>,
     pub(crate) fifo: pipe::FifoSlot,
     pub(crate) unix: net::UnixSlot,
-    /// Where this file was last seen: parent directory and name. Only used to print a path.
-    seen: KCell<Option<(Ino, Vec<u8>)>>,
+    /// The names that somebody has found it by and still remembers. Only used to print a path.
+    names: KCell<Vec<Weak<Name>>>,
+    tmp: Option<Box<Tmp>>,
+}
+
+/// A name in a directory. It follows the file when that is renamed.
+pub struct Name(KCell<(Node, Arc<[u8]>)>);
+
+impl Name {
+    pub(super) fn get(&self) -> (Node, Arc<[u8]>) {
+        self.0.with(|n| n.clone())
+    }
 }
 
 struct Table {
@@ -89,6 +103,9 @@ static TABLE: KCell<Table> = KCell::new(Table { inodes: BTreeMap::new(), gone: [
 
 impl Drop for Inode {
     fn drop(&mut self) {
+        if let (Node::Tmp(_, ino), Some(t)) = (self.node, &self.tmp) {
+            t.forget(ino, self);
+        }
         if let Node::Disk(ino) = self.node {
             TABLE.with(|t| {
                 // Somebody may have opened the file again already, and then that inode is in the table.
@@ -103,25 +120,14 @@ impl Drop for Inode {
 }
 
 /// The inode for `node`, whose number must be stable (see `Node`).
-pub(crate) fn inode_of(fs: &DiskFs, node: Node) -> Res<Arc<Inode>> {
-    let new = |kind, rdev, size| Inode {
-        id: fresh_id(),
-        node,
-        kind,
-        rdev,
-        size: AtomicU64::new(size),
-        index: Index::new(),
-        locks: Locks::new(),
-        writers: AtomicI32::new(0),
-        wlock: SleepMutex::new(()),
-        fifo: Default::default(),
-        unix: Default::default(),
-        seen: KCell::new(None),
-    };
+pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
+    let new = |kind, rdev, size| Inode::new(node, kind, rdev, size, None);
     let ino = match node {
         Node::Proc(p) => return Ok(Arc::new(new(p.mode() & S_IFMT, p.rdev(), 0))),
+        Node::Tmp(fs, ino) => return tmpfs::of(fs)?.get(ino),
         Node::Disk(ino) => ino,
     };
+    let fs = disk();
     loop {
         let (known, gone) = TABLE.with(|t| (t.inodes.get(&ino).and_then(Weak::upgrade), t.gone[ino as usize % 64]));
         if let Some(i) = known {
@@ -148,8 +154,13 @@ pub(crate) fn inode_of(fs: &DiskFs, node: Node) -> Res<Arc<Inode>> {
     }
 }
 
-fn known(ino: Ino) -> Option<Arc<Inode>> {
-    TABLE.with(|t| t.inodes.get(&ino).and_then(Weak::upgrade))
+/// The inode, if anybody has the file open.
+fn known(node: Node) -> Option<Arc<Inode>> {
+    match node {
+        Node::Disk(ino) => TABLE.with(|t| t.inodes.get(&ino).and_then(Weak::upgrade)),
+        Node::Tmp(fs, ino) => tmpfs::of(fs).and_then(|fs| fs.get(ino)).ok(),
+        Node::Proc(_) => None,
+    }
 }
 
 /// The open inode with the next higher number, for going through all of them.
@@ -157,15 +168,18 @@ pub(super) fn next_inode(after: Ino) -> Option<Arc<Inode>> {
     TABLE.with(|t| t.inodes.range((Bound::Excluded(after), Bound::Unbounded)).find_map(|(_, w)| w.upgrade()))
 }
 
-/// Records that `ino` is now called `name` in `dir`, if anybody has it open.
-pub(crate) fn note_name(ino: Ino, dir: Ino, name: &[u8]) {
-    if let Some(i) = known(ino) {
-        i.saw(dir, name);
+/// Records that a file has got another name in the place of an old one.
+pub(super) fn renamed(node: Node, old: (Node, &[u8]), new: (Node, &[u8])) {
+    let Some(i) = known(node) else { return };
+    for n in i.names.with(|n| n.clone()).iter().filter_map(Weak::upgrade) {
+        let new = (new.0, new.1.into());
+        // What was there goes when the lock is free again.
+        let _old = n.0.with(|n| if n.0 == old.0 && *n.1 == *old.1 { core::mem::replace(n, new) } else { new });
     }
 }
 
-fn disk_stat(fs: &DiskFs, ino: Ino) -> Res<Stat> {
-    let a = fs.attr(ino)?;
+fn disk_stat(ino: Ino) -> Res<Stat> {
+    let a = disk().attr(ino)?;
     Ok(Stat {
         dev: DEV_ROOT,
         ino: ino as u64,
@@ -188,23 +202,61 @@ pub(crate) fn without_set_id(mode: u32) -> u32 {
     mode & !0o4000 & !if group_exec { S_ISGID } else { 0 }
 }
 
-pub(crate) fn stat_node(fs: &DiskFs, node: Node) -> Res<Stat> {
+pub(crate) fn stat_node(node: Node) -> Res<Stat> {
     match node {
-        Node::Disk(ino) => disk_stat(fs, ino),
+        Node::Disk(ino) => disk_stat(ino),
+        Node::Tmp(fs, ino) => tmpfs::of(fs)?.get(ino)?.stat(),
         Node::Proc(p) => p.stat(),
     }
 }
 
 impl Inode {
-    pub(crate) fn saw(&self, dir: Ino, name: &[u8]) {
-        self.seen.with(|s| *s = Some((dir, name.to_vec())));
+    pub(super) fn new(node: Node, kind: u32, rdev: u32, size: u64, tmp: Option<Box<Tmp>>) -> Inode {
+        Inode {
+            id: fresh_id(),
+            node,
+            kind,
+            rdev,
+            size: AtomicU64::new(size),
+            index: Index::new(),
+            locks: Locks::new(),
+            writers: AtomicI32::new(0),
+            wlock: SleepMutex::new(()),
+            fifo: Default::default(),
+            unix: Default::default(),
+            names: KCell::new(Vec::new()),
+            tmp,
+        }
     }
 
-    pub(crate) fn disk(&self) -> Res<Ino> {
+    /// Remembers under which name the file was found, for as long as somebody has the result.
+    pub(super) fn called(&self, dir: Node, name: &[u8]) -> Arc<Name> {
+        let new = Arc::new(Name(KCell::new((dir, name.into()))));
+        self.names.with(|all| {
+            all.retain(|n| n.strong_count() > 0);
+            let same = |n: &Arc<Name>| n.0.with(|n| n.0 == dir && *n.1 == *name);
+            if let Some(n) = all.iter().filter_map(Weak::upgrade).find(same) {
+                return n;
+            }
+            all.push(Arc::downgrade(&new));
+            new.clone()
+        })
+    }
+
+    pub(super) fn tmp(&self) -> Option<&Tmp> {
+        self.tmp.as_deref()
+    }
+
+    fn disk(&self) -> Res<Ino> {
         match self.node {
             Node::Disk(ino) => Ok(ino),
-            Node::Proc(_) => Err(Errno::EINVAL),
+            _ => Err(Errno::EINVAL),
         }
+    }
+
+    /// Is it a regular file with contents of its own, not one that is made up when it is read?
+    pub fn has_data(&self) -> bool {
+        self.kind == S_IFREG && !matches!(self.node, Node::Proc(_))
     }
 
     pub fn kind(&self) -> u32 {
@@ -224,12 +276,16 @@ impl Inode {
     pub fn dev_ino(&self) -> (u64, u64) {
         match self.node {
             Node::Disk(ino) => (DEV_ROOT as u64, ino as u64),
+            Node::Tmp(fs, ino) => (makedev(0, fs) as u64, ino as u64),
             Node::Proc(p) => (p.fs().dev as u64, p.ino()),
         }
     }
 
     pub fn stat(&self) -> Res<Stat> {
-        stat_node(disk(), self.node)
+        match (self.node, &self.tmp) {
+            (_, Some(t)) => Ok(t.stat(self)),
+            (n, None) => stat_node(n),
+        }
     }
 
     /// The length of a regular file.
@@ -239,7 +295,7 @@ impl Inode {
 
     pub fn map_kind(&self) -> MapKind {
         match (self.kind, self.node) {
-            (S_IFREG, Node::Disk(_)) => MapKind::File,
+            (S_IFREG, Node::Disk(_) | Node::Tmp(..)) => MapKind::File,
             (S_IFCHR, _) if self.rdev == makedev(1, 5) => MapKind::Zero,
             _ => MapKind::No,
         }
@@ -247,7 +303,10 @@ impl Inode {
 
     /// Makes the file permanent, along with what programs have stored through mappings.
     pub fn fsync(&self) -> Res<()> {
-        Ok(disk().fsync(self.disk()?)?)
+        match self.node {
+            Node::Tmp(..) => Ok(()),
+            _ => Ok(disk().fsync(self.disk()?)?),
+        }
     }
 
     /// Reads into kernel memory; used by exec.
@@ -274,7 +333,9 @@ impl Inode {
 
     /// Reads without any lock but the short one of the page index, as long as the pages are cached.
     pub fn read_uio(&self, u: &mut Uio, off: u64) -> Res {
-        self.disk()?;
+        if !self.has_data() {
+            return Err(Errno::EINVAL);
+        }
         // The end is checked before the user's memory: reading there returns 0 even with a bad buffer.
         let end = self.size();
         let mut done = 0;
@@ -309,11 +370,13 @@ impl Inode {
 
     /// Writes at `off`, or at the end of the file if None. Returns the count and the position behind it.
     pub fn write_uio(&self, u: &mut Uio, off: Option<u64>, sync: bool) -> Res<(usize, u64)> {
-        let ino = self.disk()?;
+        if !self.has_data() {
+            return Err(Errno::EINVAL);
+        }
         let one_writer = self.wlock.lock();
         let start = off.unwrap_or_else(|| self.size());
         let limit = path::file_size_limit();
-        self.drop_privileges(ino)?;
+        self.drop_privileges()?;
         let mut done = 0;
         while u.remaining() > 0 {
             let at = start + done as u64;
@@ -339,7 +402,7 @@ impl Inode {
             if want == 0 {
                 break;
             }
-            let put = disk().write_pieces(ino, at, &pieces.each_ref().map(|p| p.as_ref().map_or(&[][..], Pinned::slice)));
+            let put = self.store(at, &pieces.each_ref().map(|p| p.as_ref().map_or(&[][..], Pinned::slice)));
             drop(pieces);
             match put {
                 Ok(n) => {
@@ -355,7 +418,7 @@ impl Inode {
                     if done > 0 {
                         break;
                     }
-                    return Err(e.into());
+                    return Err(e);
                 }
             }
             if proc::breathe() {
@@ -365,26 +428,37 @@ impl Inode {
         // Others may write while we wait for the disk, and share the next commit.
         drop(one_writer);
         if sync && done > 0 {
-            disk().fsync(ino)?;
+            self.fsync()?;
         }
         Ok((done, start + done as u64))
     }
 
+    fn store(&self, at: u64, pieces: &[&[u8]]) -> Res<usize> {
+        let Some(t) = &self.tmp else { return Ok(disk().write_pieces(self.disk()?, at, pieces)?) };
+        if at > self.size() {
+            t.clear_behind(self.size());
+        }
+        let n = t.write(at, pieces)?;
+        t.written();
+        Ok(n)
+    }
+
     /// Writing by anyone but root takes the set-ID bits away.
-    fn drop_privileges(&self, ino: Ino) -> Res<()> {
+    fn drop_privileges(&self) -> Res<()> {
         let is_clean = |mode| without_set_id(mode) == mode;
-        if proc::current().cred().euid == 0 || is_clean(disk().attr(ino)?.mode) {
+        if proc::current().cred().euid == 0 || is_clean(self.stat()?.mode) {
             return Ok(());
         }
         let tree = edit();
-        let mode = without_set_id(tree.attr(ino)?.mode);
-        tree.set_attr(ino, &SetAttr { mode: Some(mode), ..Default::default() })?;
-        Ok(())
+        let mode = without_set_id(self.stat()?.mode);
+        tree.set_attr(self.node, &SetAttr { mode: Some(mode), ..Default::default() })
     }
 
     /// Sets the length. Mappings of pages that are now behind the end are taken away.
     pub fn truncate(self: &Arc<Self>, len: u64) -> Res<()> {
-        let ino = self.disk()?;
+        if !self.has_data() {
+            return Err(Errno::EINVAL);
+        }
         let _one_writer = self.wlock.lock();
         let old = self.size();
         if len > old && len > path::file_size_limit() {
@@ -395,11 +469,20 @@ impl Inode {
         if len < old {
             self.size.store(len, Ordering::Release);
         }
-        let r = disk().truncate(ino, len);
-        let now = if r.is_ok() { len } else { disk().attr(ino).map_or(old, |a| a.size) };
+        let first = len.div_ceil(PAGE as u64);
+        let (r, now) = if let Some(t) = &self.tmp {
+            t.clear_behind(len.min(old));
+            t.cut(first);
+            t.written();
+            (Ok(()), len)
+        } else {
+            let ino = self.disk()?;
+            let r = disk().truncate(ino, len);
+            (r, if r.is_ok() { len } else { disk().attr(ino).map_or(old, |a| a.size) })
+        };
         self.size.store(now, Ordering::Release);
         if len < old {
-            self.index.cut(len.div_ceil(PAGE as u64));
+            self.index.cut(first);
             mm::space::truncated(self, len);
         }
         Ok(r?)
@@ -415,13 +498,23 @@ impl Inode {
 
     /// Grows the file to `len` if it is shorter, checking that the space is there.
     pub fn allocate(&self, off: u64, len: u64, keep_size: bool) -> Res<()> {
-        let ino = self.disk()?;
         let _one_writer = self.wlock.lock();
         let end = off.checked_add(len).filter(|&e| e <= i64::MAX as u64).ok_or(Errno::EFBIG)?;
         if end > path::file_size_limit() {
             proc::raise(25); // SIGXFSZ
             return Err(Errno::EFBIG);
         }
+        if let Some(t) = &self.tmp {
+            let old = self.size();
+            t.fill(off / PAGE as u64, end.div_ceil(PAGE as u64))?;
+            if !keep_size && end > old {
+                t.clear_behind(old);
+                t.written();
+                self.size.store(end, Ordering::Release);
+            }
+            return Ok(());
+        }
+        let ino = self.disk()?;
         let a = disk().attr(ino)?;
         if end.saturating_sub(a.blocks * 512) > disk().statfs().free_blocks * PAGE as u64 {
             return Err(Errno::ENOSPC);
@@ -442,48 +535,17 @@ impl Inode {
     pub(crate) fn end_write(&self) {
         self.writers.fetch_sub(1, Ordering::AcqRel);
     }
-
-    /// The path for people to read: /proc/PID/{exe,maps,fd}. A name that no longer leads here is marked.
-    pub fn path(&self) -> String {
-        let bytes = self.path_bytes();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-
-    pub(crate) fn path_bytes(&self) -> Vec<u8> {
-        let ino = match self.node {
-            Node::Disk(ino) if !self.is_dir() => Some(ino),
-            _ => None,
-        };
-        let root = Node::Disk(ondol_fs::ROOT);
-        let tree: &Names = &names();
-        let Some(ino) = ino else {
-            let gone = || self.seen.with(|s| s.as_ref().map(|(_, n)| [b"/", &n[..], b" (deleted)"].concat()));
-            return path::dir_path(tree, self.node, root).ok().or_else(gone).unwrap_or_else(|| b"(deleted)".to_vec());
-        };
-        let Some((dir, name)) = self.seen.with(|s| s.clone()) else {
-            return b"(unknown)".to_vec();
-        };
-        let mut p = path::dir_path(tree, Node::Disk(dir), root).unwrap_or_default();
-        if p.last() != Some(&b'/') {
-            p.push(b'/');
-        }
-        p.extend_from_slice(&name);
-        if !matches!(tree.lookup(dir, &name), Ok((i, _)) if i == ino) {
-            p.extend_from_slice(b" (deleted)");
-        }
-        p
-    }
 }
 
 /// The program of a process. As long as there is one of these, nobody can open the file for writing.
-pub struct Exe(Arc<Inode>);
+pub struct Exe(Arc<Place>);
 
 impl Exe {
     /// ETXTBSY while somebody can write to it.
-    pub(super) fn new(inode: Arc<Inode>) -> Res<Exe> {
+    pub(super) fn new(file: Arc<Place>) -> Res<Exe> {
         let less = |n| if n > 0 { None } else { Some(n - 1) };
-        inode.writers.try_update(Ordering::AcqRel, Ordering::Relaxed, less).map_err(|_| Errno::ETXTBSY)?;
-        Ok(Exe(inode))
+        file.writers.try_update(Ordering::AcqRel, Ordering::Relaxed, less).map_err(|_| Errno::ETXTBSY)?;
+        Ok(Exe(file))
     }
 }
 
@@ -501,8 +563,8 @@ impl Drop for Exe {
 }
 
 impl Deref for Exe {
-    type Target = Arc<Inode>;
-    fn deref(&self) -> &Arc<Inode> {
+    type Target = Arc<Place>;
+    fn deref(&self) -> &Arc<Place> {
         &self.0
     }
 }

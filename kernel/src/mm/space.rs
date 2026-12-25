@@ -17,7 +17,7 @@ use crate::mm::tlb;
 use crate::mm::vma::{Back, Map, Shm, Vma, VmaFlags};
 use crate::proc;
 use crate::sync::KCell;
-use crate::vfs::{self, Inode};
+use crate::vfs::{self, Inode, NOEXEC, Place};
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -164,7 +164,7 @@ pub struct MapInfo {
     pub prot: Prot,
     pub shared: bool,
     pub off: u64,
-    pub inode: Option<Arc<Inode>>,
+    pub file: Option<Arc<Place>>,
     pub kind: MapKind,
 }
 
@@ -471,7 +471,7 @@ impl Space {
         let back = match back {
             Backing::Anon if shared => Back::Shm { obj: Shm::new(len / PAGE), off: 0 },
             Backing::Anon => Back::Anon,
-            Backing::File { inode, off, valid } => Back::File { inode, off, valid, shared },
+            Backing::File { file, off, valid } => Back::File { file, off, valid, shared },
         };
         if flags.has(MapFlags::GROWSDOWN) && !matches!(back, Back::Anon) {
             return Err(Errno::EINVAL);
@@ -572,10 +572,10 @@ impl Space {
         let end = round_up(len).and_then(|l| va.checked_add(l)).ok_or(Errno::ENOMEM)?;
         // The mapped frames are the cache itself, so there is nothing to carry over.
         self.walk(va..end, |v, _| {
-            if let Back::File { inode, shared: true, .. } = &v.back
+            if let Back::File { file, shared: true, .. } = &v.back
                 && flags & SYNC != 0
             {
-                inode.fsync()?;
+                file.fsync()?;
             }
             Ok(())
         })
@@ -844,7 +844,7 @@ impl Space {
             let v = m.map.find(va).ok_or(Errno::EFAULT)?;
             Ok(match &v.back {
                 Back::Shm { obj, off } => Key::Shm(obj.id, off + (va - v.start)),
-                Back::File { inode, off, shared: true, .. } => Key::File(inode.id, off + (va - v.start)),
+                Back::File { file, off, shared: true, .. } => Key::File(file.id, off + (va - v.start)),
                 _ => self.private_key(va),
             })
         })
@@ -878,15 +878,15 @@ impl Space {
             let mut out = Vec::new();
             out.try_reserve_exact(m.map.len()).map_err(|_| Errno::ENOMEM)?;
             for v in m.map.iter() {
-                let (off, inode, kind) = match &v.back {
-                    Back::File { inode, off, .. } => (*off, Some(inode.clone()), MapKind::File),
+                let (off, file, kind) = match &v.back {
+                    Back::File { file, off, .. } => (*off, Some(file.clone()), MapKind::File),
                     Back::Shm { off, .. } => (*off, None, MapKind::Anon),
                     Back::Anon if v.start < m.brk && v.end > m.brk_lo => (0, None, MapKind::Heap),
                     Back::Anon if v.start < m.stack_top && v.end >= m.stack_top => (0, None, MapKind::Stack),
                     Back::Anon => (0, None, MapKind::Anon),
                 };
                 let shared = v.back.is_shared();
-                out.push(MapInfo { start: v.start, end: v.end, prot: v.prot, shared, off, inode, kind });
+                out.push(MapInfo { start: v.start, end: v.end, prot: v.prot, shared, off, file, kind });
             }
             Ok(out)
         })
@@ -1055,8 +1055,8 @@ impl Inner {
                 let old = core::mem::replace(e, Pte(0));
                 gone += 1;
                 match &v.back {
-                    Back::File { inode, off, .. } if old.0 & DIRECT != 0 => {
-                        trash.direct.push((inode.clone(), (off + (va - v.start)) / PAGE, take(old)));
+                    Back::File { file, off, .. } if old.0 & DIRECT != 0 => {
+                        trash.direct.push((file.inode.clone(), (off + (va - v.start)) / PAGE, take(old)));
                     }
                     _ => drop(take(old)),
                 }
@@ -1130,6 +1130,12 @@ impl Inner {
             return Ok(part.end);
         }
         if prot.w() && v.flags.never_write {
+            return Err(Errno::EACCES);
+        }
+        if prot.x()
+            && let Back::File { file, .. } = &v.back
+            && file.mount.has(NOEXEC)
+        {
             return Err(Errno::EACCES);
         }
         let after = Vma { prot, ..v.clone() }.is_data();
@@ -1321,7 +1327,7 @@ impl Inner {
             }
         }
         let (f, state) = match &v.back {
-            Back::File { inode, off, valid, shared } if *shared || pos < *valid => {
+            Back::File { file, off, valid, shared } if *shared || pos < *valid => {
                 let keep = (valid - pos).min(PAGE);
                 let how = match (shared, write) {
                     (true, true) => How::Direct,
@@ -1332,7 +1338,7 @@ impl Inner {
                 let window = va & !(FAULT_AROUND * PAGE - 1);
                 let whole = v.start.saturating_add(valid & !(PAGE - 1)).min(v.end);
                 let around = window.max(v.start)..(window + FAULT_AROUND * PAGE).min(whole);
-                let (inode, idx) = (inode.clone(), (off + pos) / PAGE);
+                let (inode, idx) = (file.inode.clone(), (off + pos) / PAGE);
                 // Before the page is looked up: a cut in between shows as another number.
                 let epoch = inode.epoch();
                 return self.step_file(va, prot, Want { inode, idx, how, seq: self.seq, epoch, around }, spare);
@@ -1518,8 +1524,8 @@ impl Inner {
         let mut at = 0;
         while let Some(v) = self.map.next(at) {
             at = v.end;
-            if let Back::File { inode: i, off, valid, .. } = &v.back
-                && Arc::ptr_eq(i, inode)
+            if let Back::File { file, off, valid, .. } = &v.back
+                && Arc::ptr_eq(&file.inode, inode)
             {
                 let from = v.start + (first * PAGE).saturating_sub(*off);
                 let to = v.end.min(v.start.saturating_add(*valid));
@@ -1535,9 +1541,9 @@ impl Inner {
     fn next_direct(&self, mut at: u64) -> Option<(Range<u64>, Arc<Inode>, u64)> {
         loop {
             let v = self.map.next(at)?;
-            if let Back::File { inode, off, shared: true, .. } = &v.back {
+            if let Back::File { file, off, shared: true, .. } = &v.back {
                 let lo = v.start.max(at);
-                return Some((lo..v.end.min(lo + 64 * PAGE), inode.clone(), (off + (lo - v.start)) / PAGE));
+                return Some((lo..v.end.min(lo + 64 * PAGE), file.inode.clone(), (off + (lo - v.start)) / PAGE));
             }
             at = v.end;
         }

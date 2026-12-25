@@ -15,33 +15,41 @@ mod file;
 mod index;
 mod inode;
 mod lock;
+mod mount;
+mod ops;
 mod path;
+mod place;
 pub mod poll;
 mod proc;
 mod ranges;
 mod runs;
+mod tmpfs;
 mod tree;
 
 pub use fdtable::{FdTable, FsCtx};
 pub use file::{File, Status};
 pub use inode::{Exe, Inode, MapKind, Stat};
 pub use file::open_console;
+pub use mount::MountNs;
 pub use path::open_program;
+pub use place::Place;
 
-pub(crate) use file::{Opening, access_of, find_or_create, group_for, make, open_node};
-pub(crate) use inode::{Node, inode_of, note_name, stat_node, without_set_id};
+pub(crate) use file::{Entry, Opening, access_of, find_or_create, group_for, make, open_node};
+pub(crate) use inode::{Node, stat_node, without_set_id};
 pub(crate) use lock::{LockCmd, Locks, flock, record_lock};
-pub(crate) use path::{Base, Found, Last, PATH_MAX, Target, Want, dir_path, may, may_change_dir, mount, unmount, walk};
-pub(crate) use proc::kind as pseudo_fs;
+pub(crate) use mount::{NOEXEC, RDONLY, check_uncovered, Request, mount, pivot_root, unmount};
+pub(crate) use path::{Base, Found, Last, PATH_MAX, Target, Want, may, may_add, may_change_dir, walk};
+pub(crate) use place::Spot;
 pub(crate) use ranges::Owner;
 
 use crate::errno::{Errno, Res};
 use crate::mm::frame;
 use crate::sync::{KCell, Once, ReadGuard, SleepMutex, SleepRw, WriteGuard};
 use crate::{arch, sched};
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::ops::Deref;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) type DiskFs = ondol_fs::Fs<disk::Kernel, disk::Counted>;
 pub(crate) use ondol_fs::Ino;
@@ -60,17 +68,18 @@ pub(crate) fn disk() -> &'static DiskFs {
 }
 
 /// Shows that the tree of names is locked: it stands still, and the number of a file that was found
-/// in it is not given to another one. Gives access to the disk file system.
-pub(crate) struct Names(());
-
-static NAMES: SleepRw<Names> = SleepRw::new(Names(()));
-
-impl Deref for Names {
-    type Target = DiskFs;
-    fn deref(&self) -> &DiskFs {
-        disk()
-    }
+/// in it is not given to another one. Its methods are in `ops`.
+pub(crate) struct Names {
+    /// Whoever has the lock alone has changed names on the disk.
+    changed: AtomicBool,
+    /// What is mounted on a file, in any namespace.
+    covered: BTreeMap<Node, Vec<Arc<mount::Mount>>>,
+    /// Whoever has the lock alone is taking away a file on which something is mounted.
+    uncovers: AtomicBool,
 }
+
+static NAMES: SleepRw<Names> =
+    SleepRw::new(Names { changed: AtomicBool::new(false), covered: BTreeMap::new(), uncovers: AtomicBool::new(false) });
 
 /// Locks the tree for looking at it, together with others. Must not be called again by who has it.
 pub(crate) fn names() -> ReadGuard<'static, Names> {
@@ -85,11 +94,17 @@ pub(crate) fn edit() -> WriteGuard<'static, Names> {
 /// Locks the tree and lets `f` change names in it. Returns once the change is on the disk; the tree is
 /// free for others while we wait for that. If `f` fails, it must not have changed anything.
 pub(crate) fn change<R>(f: impl FnOnce(&Names) -> Res<R>) -> Res<R> {
-    let tree = NAMES.write();
+    let mut tree = NAMES.write();
+    tree.changed.store(false, Ordering::Relaxed);
+    tree.uncovers.store(false, Ordering::Relaxed);
     let r = f(&tree)?;
-    let ticket = tree.ticket();
+    let ticket = tree.changed.load(Ordering::Relaxed).then(|| disk().ticket());
+    let rest = tree.uncovers.load(Ordering::Relaxed).then(|| mount::take_lost(&mut tree));
     drop(tree);
-    disk().settle(ticket)?;
+    drop(rest);
+    if let Some(t) = ticket {
+        disk().settle(t)?;
+    }
     Ok(r)
 }
 
@@ -102,7 +117,7 @@ struct Closing {
     live: usize,
 }
 
-/// Those in the queue and the one being closed.
+/// Those in the queue and the one being closed, and namespaces whose mounts are still there.
 static UNCLOSED: AtomicUsize = AtomicUsize::new(0);
 
 impl Closing {
@@ -132,7 +147,7 @@ pub fn init() {
     // Half of what the file system may cache: what the indexes hold it cannot throw out.
     index::set_limit((frame::total_pages() / 16).min(4096));
     tree::init();
-    if let Err(e) = path::mount_at_boot() {
+    if let Err(e) = mount::mount_at_boot() {
         kprintln!("vfs: cannot mount /proc, /sys and /dev/pts: errno {}", e.0);
     }
     sched::spawn_kernel(|| {
@@ -159,6 +174,12 @@ pub fn tick() {
             kprintln!("vfs: closing inode {ino} failed: errno {}", e.0);
         }
         UNCLOSED.fetch_sub(1, Ordering::Release);
+    }
+    // Its files may go with a mount, but none that is on the disk and has to be closed: those are only kept
+    // by the places where something is mounted.
+    if mount::end_one() {
+        drop(_one);
+        tick();
     }
 }
 

@@ -130,6 +130,7 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
         233 => events::epoll_ctl(a[0], a[1], a[2], a[3]),
         234 => signal::tgkill(a[0], a[1], a[2]),
         247 => proc::waitid(a),
+        272 => proc::unshare(a[0]),
         281 => events::epoll_pwait(a),
         282 => events::signalfd(a[0], a[1], a[2], 0),
         283 => events::timerfd_create(a[0], a[1] as u32),

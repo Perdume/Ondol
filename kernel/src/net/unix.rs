@@ -23,7 +23,7 @@ use crate::sched::POLL;
 use crate::sync::{KCell, WaitQueue};
 use crate::syscall::{find_socket, make_socket};
 use crate::vfs::abi::*;
-use crate::vfs::{File, Inode};
+use crate::vfs::{File, Place};
 
 /// What a message counts for besides its bytes, where messages stay apart.
 const OVERHEAD: usize = 704;
@@ -40,7 +40,7 @@ pub struct UnixSlot(KCell<Weak<UnixSock>>);
 enum Name {
     None,
     /// Bound to a file. The inode keeps the way from there to here.
-    File(Vec<u8>, #[allow(dead_code)] Arc<Inode>),
+    File(Vec<u8>, #[allow(dead_code)] Arc<Place>),
     /// Known by any bytes, without a file.
     Abstract(Vec<u8>),
 }
@@ -452,9 +452,9 @@ impl Socket for UnixSock {
         };
         let name = match address {
             Address::File(path) => {
-                let inode = make_socket(&path)?;
-                inode.unix.0.replace(self.me.clone());
-                Name::File(path, inode)
+                let file = make_socket(&path)?;
+                file.unix.0.replace(self.me.clone());
+                Name::File(path, file)
             }
             Address::Abstract(name) if take(&name) => Name::Abstract(name),
             Address::Abstract(_) => return Err(Errno::EADDRINUSE),

@@ -1,8 +1,9 @@
 //! Open files: what a descriptor points to.
 
 use super::abi::*;
-use super::inode::{inode_of, stat_node};
-use super::path::may;
+use super::mount::{self, NODEV};
+use super::path::{may, may_add};
+use super::place::{Place, Spot};
 use super::proc::PNode;
 use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, dev, names};
 use crate::errno::{Errno, Res};
@@ -119,8 +120,12 @@ pub trait File: Send + Sync {
     fn special(&self) -> Option<&dyn Any> {
         None
     }
-    fn inode(&self) -> Option<&Arc<Inode>> {
+    /// The file behind it, if it was opened by a name.
+    fn place(&self) -> Option<&Arc<Place>> {
         None
+    }
+    fn inode(&self) -> Option<&Arc<Inode>> {
+        self.place().map(|p| &p.inode)
     }
     /// Where locks on this object are kept.
     fn locks(&self) -> Option<&Locks> {
@@ -164,16 +169,17 @@ fn seek_to(pos: u64, size: u64, off: i64, whence: u32) -> Res<u64> {
 
 pub(crate) struct RegFile {
     st: Status,
-    inode: Arc<Inode>,
+    file: Arc<Place>,
     pos: SleepMutex<u64>,
 }
 
 impl Drop for RegFile {
     fn drop(&mut self) {
         if self.st.writable() {
-            self.inode.end_write();
+            self.file.end_write();
+            self.file.mount.end_write();
         }
-        self.inode.locks.drop_file(self.st.id);
+        self.file.locks.drop_file(self.st.id);
     }
 }
 
@@ -182,32 +188,32 @@ impl File for RegFile {
         &self.st
     }
     fn stat(&self) -> Res<Stat> {
-        self.inode.stat()
+        self.file.stat()
     }
     fn read(&self, u: &mut Uio) -> Res {
         let mut pos = self.pos.lock();
-        let n = self.inode.read_uio(u, *pos)?;
+        let n = self.file.read_uio(u, *pos)?;
         *pos += n as u64;
         Ok(n)
     }
     fn write(&self, u: &mut Uio) -> Res {
         let mut pos = self.pos.lock();
         let at = if self.st.append() { None } else { Some(*pos) };
-        let (n, end) = self.inode.write_uio(u, at, self.st.sync())?;
+        let (n, end) = self.file.write_uio(u, at, self.st.sync())?;
         *pos = end;
         Ok(n)
     }
     fn pread(&self, u: &mut Uio, off: u64) -> Res {
-        self.inode.read_uio(u, off)
+        self.file.read_uio(u, off)
     }
     fn pwrite(&self, u: &mut Uio, off: u64) -> Res {
         // Linux appends even here when the file was opened with O_APPEND.
         let at = if self.st.append() { None } else { Some(off) };
-        Ok(self.inode.write_uio(u, at, self.st.sync())?.0)
+        Ok(self.file.write_uio(u, at, self.st.sync())?.0)
     }
     fn seek(&self, off: i64, whence: u32) -> Res<u64> {
         let mut pos = self.pos.lock();
-        let size = self.inode.size();
+        let size = self.file.size();
         *pos = seek_to(*pos, size, off, whence)?;
         Ok(*pos)
     }
@@ -215,30 +221,30 @@ impl File for RegFile {
         if cmd != FIONREAD {
             return Err(Errno::ENOTTY);
         }
-        let left = self.inode.size() as i64 - *self.pos.lock() as i64;
+        let left = self.file.size() as i64 - *self.pos.lock() as i64;
         crate::sched::current().space().put(arg, &(left.clamp(i32::MIN as i64, i32::MAX as i64) as i32))?;
         Ok(0)
     }
-    fn inode(&self) -> Option<&Arc<Inode>> {
-        Some(&self.inode)
+    fn place(&self) -> Option<&Arc<Place>> {
+        Some(&self.file)
     }
     fn reopen(&self, flags: u32) -> Res<Arc<dyn File>> {
-        open_node(&self.inode, flags)
+        open_node(&self.file, flags)
     }
     fn label(&self) -> String {
-        self.inode.path()
+        self.file.path()
     }
 }
 
 pub(crate) struct DirFile {
     st: Status,
-    inode: Arc<Inode>,
+    file: Arc<Place>,
     pos: SleepMutex<u64>,
 }
 
 impl Drop for DirFile {
     fn drop(&mut self) {
-        self.inode.locks.drop_file(self.st.id);
+        self.file.locks.drop_file(self.st.id);
     }
 }
 
@@ -247,7 +253,7 @@ impl File for DirFile {
         &self.st
     }
     fn stat(&self) -> Res<Stat> {
-        self.inode.stat()
+        self.file.stat()
     }
     fn read(&self, _: &mut Uio) -> Res {
         Err(Errno::EISDIR)
@@ -263,50 +269,32 @@ impl File for DirFile {
         *pos = seek_to(*pos, 0, off, whence)?;
         Ok(*pos)
     }
-    fn inode(&self) -> Option<&Arc<Inode>> {
-        Some(&self.inode)
+    fn place(&self) -> Option<&Arc<Place>> {
+        Some(&self.file)
     }
     fn reopen(&self, flags: u32) -> Res<Arc<dyn File>> {
-        open_node(&self.inode, flags)
+        open_node(&self.file, flags)
     }
     fn label(&self) -> String {
-        self.inode.path()
+        self.file.path()
     }
     fn readdir(&self, each: &mut Entry) -> Res<()> {
         let mut pos = self.pos.lock();
-        match self.inode.node {
-            Node::Disk(ino) => {
-                let g = names();
-                if g.attr(ino)?.nlink == 0 {
-                    return Err(Errno::ENOENT);
-                }
-                let from = *pos;
-                g.readdir(ino, from, &mut |name, i, dt, next| {
-                    let fits = each(name, i as u64, dt, next);
-                    if fits {
-                        *pos = next;
-                    }
-                    fits
-                })?;
+        let from = *pos;
+        names().list(self.file.node, from, &mut |name, ino, dt, next| {
+            let fits = each(name, ino, dt, next);
+            if fits {
+                *pos = next;
             }
-            Node::Proc(p) => {
-                let from = *pos;
-                for (name, node, cookie) in p.list()?.into_iter().filter(|e| e.2 > from) {
-                    if !each(&name, node.ino(), dt_of(node.mode()), cookie) {
-                        break;
-                    }
-                    *pos = cookie;
-                }
-            }
-        }
-        Ok(())
+            fits
+        })
     }
 }
 
 /// O_PATH: stands for a place in the tree and nothing else.
 struct PathFile {
     st: Status,
-    inode: Arc<Inode>,
+    file: Arc<Place>,
 }
 
 impl File for PathFile {
@@ -314,29 +302,29 @@ impl File for PathFile {
         &self.st
     }
     fn stat(&self) -> Res<Stat> {
-        self.inode.stat()
+        self.file.stat()
     }
-    fn inode(&self) -> Option<&Arc<Inode>> {
-        Some(&self.inode)
+    fn place(&self) -> Option<&Arc<Place>> {
+        Some(&self.file)
     }
     fn reopen(&self, flags: u32) -> Res<Arc<dyn File>> {
-        open_node(&self.inode, flags)
+        open_node(&self.file, flags)
     }
     fn label(&self) -> String {
-        self.inode.path()
+        self.file.path()
     }
 }
 
 /// A device or FIFO that was opened through a name in the file system. `stat` shows the name's inode,
 /// everything else is up to the driver.
 pub(crate) struct NodeFile {
-    inode: Arc<Inode>,
+    file: Arc<Place>,
     inner: Arc<dyn File>,
 }
 
 impl Drop for NodeFile {
     fn drop(&mut self) {
-        self.inode.locks.drop_file(self.inner.status().id);
+        self.file.locks.drop_file(self.inner.status().id);
     }
 }
 
@@ -345,7 +333,7 @@ impl File for NodeFile {
         self.inner.status()
     }
     fn stat(&self) -> Res<Stat> {
-        self.inode.stat()
+        self.file.stat()
     }
     fn read(&self, u: &mut Uio) -> Res {
         self.inner.read(u)
@@ -377,21 +365,21 @@ impl File for NodeFile {
     fn special(&self) -> Option<&dyn Any> {
         self.inner.special()
     }
-    fn inode(&self) -> Option<&Arc<Inode>> {
-        Some(&self.inode)
+    fn place(&self) -> Option<&Arc<Place>> {
+        Some(&self.file)
     }
     fn reopen(&self, flags: u32) -> Res<Arc<dyn File>> {
-        open_node(&self.inode, flags)
+        open_node(&self.file, flags)
     }
     fn label(&self) -> String {
-        self.inode.path()
+        self.file.path()
     }
 }
 
 /// A generated file in /proc. The text is made anew whenever it is read from the start.
 struct ProcFile {
     st: Status,
-    inode: Arc<Inode>,
+    file: Arc<Place>,
     node: PNode,
     pos: SleepMutex<u64>,
     text: KCell<Arc<Vec<u8>>>,
@@ -416,7 +404,7 @@ impl File for ProcFile {
         &self.st
     }
     fn stat(&self) -> Res<Stat> {
-        self.inode.stat()
+        self.file.stat()
     }
     fn read(&self, u: &mut Uio) -> Res {
         let mut pos = self.pos.lock();
@@ -452,40 +440,45 @@ impl File for ProcFile {
         *pos = seek_to(*pos, 0, off, whence)?;
         Ok(*pos)
     }
-    fn inode(&self) -> Option<&Arc<Inode>> {
-        Some(&self.inode)
+    fn place(&self) -> Option<&Arc<Place>> {
+        Some(&self.file)
     }
     fn reopen(&self, flags: u32) -> Res<Arc<dyn File>> {
-        open_node(&self.inode, flags)
+        open_node(&self.file, flags)
     }
     fn label(&self) -> String {
-        self.inode.path()
+        self.file.path()
     }
 }
 
 /// Opens an existing file. Permission checks and O_TRUNC are done by the caller.
-pub(crate) fn open_node(inode: &Arc<Inode>, flags: u32) -> Res<Arc<dyn File>> {
-    let (st, node) = (Status::new(flags), inode.clone());
+pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
+    let (st, file, inode) = (Status::new(flags), at.clone(), &at.inode);
     if flags & O_PATH != 0 {
-        return Ok(Arc::new(PathFile { st, inode: node }));
+        return Ok(Arc::new(PathFile { st, file }));
     }
-    let wrap = |inner| -> Res<Arc<dyn File>> { Ok(Arc::new(NodeFile { inode: inode.clone(), inner })) };
+    let wrap = |inner| -> Res<Arc<dyn File>> { Ok(Arc::new(NodeFile { file: at.clone(), inner })) };
     match (inode.kind(), inode.node) {
-        (S_IFREG, Node::Proc(p)) => {
-            Ok(Arc::new(ProcFile { st, inode: node, node: p, pos: SleepMutex::new(0), text: KCell::new(Arc::default()) }))
+        (S_IFREG, Node::Proc(node)) => {
+            if st.writable() {
+                file.mount.may_change()?;
+            }
+            Ok(Arc::new(ProcFile { st, file, node, pos: SleepMutex::new(0), text: KCell::new(Arc::default()) }))
         }
         (S_IFREG, _) => {
             if st.writable() {
-                node.begin_write()?;
+                file.mount.begin_write()?;
+                file.begin_write().inspect_err(|_| file.mount.end_write())?;
             }
-            Ok(Arc::new(RegFile { st, inode: node, pos: SleepMutex::new(0) }))
+            Ok(Arc::new(RegFile { st, file, pos: SleepMutex::new(0) }))
         }
         (S_IFDIR, _) => {
             if flags & O_ACCMODE != O_RDONLY || flags & (O_TRUNC | O_CREAT) != 0 {
                 return Err(Errno::EISDIR);
             }
-            Ok(Arc::new(DirFile { st, inode: node, pos: SleepMutex::new(0) }))
+            Ok(Arc::new(DirFile { st, file, pos: SleepMutex::new(0) }))
         }
+        (S_IFCHR | S_IFBLK, _) if file.mount.has(NODEV) => Err(Errno::EACCES),
         (S_IFCHR, _) => match major(inode.rdev()) {
             1 => wrap(dev::open(minor(inode.rdev()), st)?),
             4 | 5 | tty::pty::MAJOR => wrap(tty::open(major(inode.rdev()), minor(inode.rdev()), flags)?),
@@ -501,15 +494,13 @@ pub(crate) fn open_node(inode: &Arc<Inode>, flags: u32) -> Res<Arc<dyn File>> {
 pub fn open_console() -> Res<Arc<dyn File>> {
     const FLAGS: u32 = O_RDWR | O_NOCTTY;
     let named = || {
-        let g = names();
-        let dir = g.lookup(ondol_fs::ROOT, b"dev")?.0;
-        let ino = g.lookup(dir, b"console")?.0;
-        let inode = inode_of(&g, Node::Disk(ino))?;
-        inode.saw(dir, b"console");
-        Ok::<_, Errno>(inode)
+        let (g, root) = (names(), mount::first().root());
+        let dir = g.find(root.node, b"dev")?.0;
+        let name = b"console";
+        Spot { mount: &root.mount, node: g.find(dir, name)?.0 }.keep(dir, &Last::Name(name.to_vec()))
     };
     match named() {
-        Ok(i) if i.kind() == S_IFCHR => open_node(&i, FLAGS),
+        Ok(p) if p.kind() == S_IFCHR => open_node(&p, FLAGS),
         _ => tty::open(5, 1, FLAGS),
     }
 }
@@ -526,14 +517,14 @@ pub(crate) fn access_of(flags: u32) -> u32 {
 
 /// What an open() found or made, before the file itself is opened without the lock on the tree.
 pub(crate) enum Opening {
-    Inode { inode: Arc<Inode>, created: bool },
+    File { file: Arc<Place>, created: bool },
     Again(Arc<dyn File>),
 }
 
 /// The part of open() that needs a consistent view of the tree: finds or creates the name and checks permission.
 /// To create it, the tree must be locked by `change`.
 pub(crate) fn find_or_create(g: &Names, cred: &Cred, found: Found, flags: u32, mode: u32) -> Res<Opening> {
-    let Found { dir, last, slash, target, .. } = found;
+    let Found { dir, last, slash, target } = found;
     if flags & O_CREAT != 0 && flags & O_PATH == 0 {
         if slash && target.is_none() {
             return Err(Errno::EISDIR);
@@ -542,20 +533,18 @@ pub(crate) fn find_or_create(g: &Names, cred: &Cred, found: Found, flags: u32, m
             return Err(Errno::EEXIST);
         }
         if target.is_none() {
-            let (Node::Disk(d), Last::Name(name)) = (dir, last) else { return Err(Errno::ENOENT) };
-            super::path::may_change_dir(g, cred, dir, None)?;
-            let ino = make(g, cred, d, &name, S_IFREG | mode, 0)?;
-            let inode = inode_of(g, Node::Disk(ino))?;
-            inode.saw(d, &name);
-            return Ok(Opening::Inode { inode, created: true });
+            let Last::Name(name) = &last else { return Err(Errno::ENOENT) };
+            may_add(cred, dir)?;
+            let node = make(g, cred, dir.node, name, S_IFREG | mode, 0)?;
+            let file = Spot { mount: dir.mount, node }.keep(dir.node, &last)?;
+            return Ok(Opening::File { file, created: true });
         }
     }
-    let (node, held) = match target.ok_or(Errno::ENOENT)? {
+    let file = match target.ok_or(Errno::ENOENT)? {
         Target::Open(f) => return Ok(Opening::Again(f)),
-        Target::Node(n) => (n, None),
-        Target::Inode(i) => (i.node, Some(i)),
+        t => t.keep(dir.node, &last)?,
     };
-    let s = stat_node(g, node)?;
+    let s = file.stat()?;
     let kind = s.mode & S_IFMT;
     if kind == S_IFLNK && flags & O_PATH == 0 {
         // Only O_NOFOLLOW leaves a link here.
@@ -572,26 +561,21 @@ pub(crate) fn find_or_create(g: &Names, cred: &Cred, found: Found, flags: u32, m
         if flags & O_NOATIME != 0 && cred.euid != 0 && cred.euid != s.uid {
             return Err(Errno::EPERM);
         }
+        if kind == S_IFREG && access_of(flags) & 2 != 0 {
+            file.mount.may_change()?;
+        }
     }
-    let inode = match held {
-        Some(i) => i,
-        None => inode_of(g, node)?,
-    };
-    if let (Node::Disk(d), Last::Name(name), Node::Disk(_)) = (dir, &last, node) {
-        inode.saw(d, name);
-    }
-    Ok(Opening::Inode { inode, created: false })
+    Ok(Opening::File { file, created: false })
 }
 
 /// Creates a file that is not a directory. A set-group-ID directory passes its group on.
-pub(crate) fn make(g: &Names, cred: &Cred, dir: super::Ino, name: &[u8], mode: u32, rdev: u32) -> Res<super::Ino> {
-    let gid = group_for(g, cred, dir)?.0;
-    Ok(g.create(dir, name, mode, rdev, cred.euid, gid)?)
+pub(crate) fn make(g: &Names, cred: &Cred, dir: Node, name: &[u8], mode: u32, rdev: u32) -> Res<Node> {
+    g.create(dir, name, mode, rdev, (cred.euid, group_for(cred, dir)?.0))
 }
 
 /// The group of a new file in `dir`, and whether the directory passes the set-group-ID bit on.
-pub(crate) fn group_for(g: &Names, cred: &Cred, dir: super::Ino) -> Res<(u32, bool)> {
-    let d = g.attr(dir)?;
+pub(crate) fn group_for(cred: &Cred, dir: Node) -> Res<(u32, bool)> {
+    let d = super::stat_node(dir)?;
     let inherit = d.mode & S_ISGID != 0;
     Ok((if inherit { d.gid } else { cred.egid }, inherit))
 }

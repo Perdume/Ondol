@@ -8,7 +8,7 @@
 
 use super::inode::{Inode, next_inode};
 use super::runs::Runs;
-use super::{Ino, disk};
+use super::{Ino, Node, disk};
 use crate::errno::{Errno, Res};
 use crate::mm::frame::Frame;
 use crate::mm::reserve;
@@ -91,7 +91,7 @@ pub(super) fn release(pages: usize) -> usize {
         HELD.fetch_sub(n, Ordering::Relaxed);
         gone += n;
         if n == 0
-            && let Ok(ino) = inode.disk()
+            && let Node::Disk(ino) = inode.node
         {
             AT.set(ino);
         }
@@ -108,18 +108,26 @@ impl Inode {
 
     /// The page, if it can be had without waiting. Takes no more than a spinlock.
     pub fn cached(&self, page: u64) -> Option<Frame> {
+        if let Some(t) = self.tmp() {
+            // While the file is being cut, its pages are still there for a moment.
+            return t.page(page).filter(|_| page < self.size().div_ceil(PAGE));
+        }
         self.index.runs.with(|r| r.get(page))
     }
 
     /// The cached page with file page `page`: None for a hole, ENXIO behind the end of the file.
     pub fn page(&self, page: u64) -> Res<Option<Frame>> {
-        let ino = self.disk()?;
         if page >= self.size().div_ceil(PAGE) {
             return Err(Errno::ENXIO);
         }
         if let Some(f) = self.cached(page) {
             return Ok(Some(f));
         }
+        let ino = match self.node {
+            Node::Disk(ino) => ino,
+            Node::Tmp(..) => return Ok(None),
+            Node::Proc(_) => return Err(Errno::EINVAL),
+        };
         let epoch = self.epoch();
         // The next ones will be asked for soon.
         let mut near = [const { None }; 16];
@@ -133,7 +141,10 @@ impl Inode {
 
     /// The page for a writable shared mapping. Undone by `unmap_shared` with the same frame.
     pub fn map_shared(&self, page: u64) -> Res<Frame> {
-        let ino = self.disk()?;
+        if let Some(t) = self.tmp() {
+            return t.own_page(page, || page < self.size().div_ceil(PAGE));
+        }
+        let Node::Disk(ino) = self.node else { return Err(Errno::EINVAL) };
         let epoch = self.epoch();
         let f = disk().map_shared(ino, page)?;
         self.index.enter(page, &[Some(f.clone())], epoch);
@@ -141,7 +152,7 @@ impl Inode {
     }
 
     pub fn unmap_shared(&self, page: u64, frame: &Frame) {
-        if let Ok(ino) = self.disk() {
+        if let Node::Disk(ino) = self.node {
             disk().unmap_shared(ino, page, frame);
         }
     }

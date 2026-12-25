@@ -4,9 +4,10 @@
 
 use super::abi::*;
 use super::disk::{Traffic, traffic};
-use super::path::{Target, mount_table};
+use super::path::Target;
+use super::place::Place;
 use super::tree::{self, What};
-use super::{Stat, disk, names};
+use super::{MountNs, Stat, disk, mount};
 use crate::arch::{self, percpu};
 use crate::errno::{Errno, Res};
 use crate::mm::space::{MapInfo, MapKind};
@@ -23,7 +24,7 @@ use core::fmt::Write;
 use core::sync::atomic::Ordering::Relaxed;
 
 /// Files that describe the whole system.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Top {
     Cmdline,
     Cpuinfo,
@@ -58,7 +59,7 @@ const TOP: &[(&str, Top)] = &[
 ];
 
 /// Files of one process.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Pf {
     Cgroup,
     Cmdline,
@@ -91,7 +92,7 @@ const PID: &[(&str, Pf)] = &[
 ];
 
 /// Links of one process that lead straight to a file, whatever its name is now.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Pl {
     Cwd,
     Exe,
@@ -99,7 +100,7 @@ pub enum Pl {
 }
 const LINKS: &[(&str, Pl)] = &[("cwd", Pl::Cwd), ("exe", Pl::Exe), ("root", Pl::Root)];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum PNode {
     Root,
     Top(Top),
@@ -402,9 +403,9 @@ impl PNode {
     }
 
     /// Where following a link of a process leads, or None if this is an ordinary link.
-    pub fn jump(self) -> Option<Res<Target>> {
+    pub fn jump(self) -> Option<Res<Target<'static>>> {
         match self {
-            PNode::Link(pid, which) => Some(linked(pid, which).map(Target::Inode)),
+            PNode::Link(pid, which) => Some(linked(pid, which).map(Target::Place)),
             PNode::Fd(pid, fd) => Some(allowed(pid).and_then(|_| open_file(pid, fd)).map(Target::Open)),
             _ => None,
         }
@@ -483,7 +484,7 @@ fn allowed(pid: u32) -> Res<()> {
     if me.euid == 0 || me.euid == them.uid && them.uid == them.euid { Ok(()) } else { Err(Errno::EACCES) }
 }
 
-fn linked(pid: u32, which: Pl) -> Res<Arc<super::Inode>> {
+fn linked(pid: u32, which: Pl) -> Res<Arc<Place>> {
     allowed(pid)?;
     let p = find(pid)?;
     if p.state_char() == 'Z' {
@@ -502,30 +503,10 @@ fn ticks(ns: u64) -> u64 {
     ns / 10_000_000
 }
 
-/// Every mount: its device number, where it is, its type, what is mounted, and the options.
-fn mounted() -> Vec<(u32, String, &'static str, &'static str, &'static str)> {
-    let mut v = Vec::from([(DEV_ROOT, "/".to_string(), "ondolfs", "/dev/vda1", "rw,dirsync,noatime")]);
-    for (_, top) in mount_table() {
-        let root = super::Node::Disk(ondol_fs::ROOT);
-        if let Ok(p) = super::path::dir_path(&names(), super::Node::Proc(top), root) {
-            let kind = top.fs();
-            v.push((kind.dev, String::from_utf8_lossy(&p).into_owned(), kind.name, kind.name, "rw"));
-        }
-    }
-    v
-}
-
-fn mounts() -> String {
-    mounted().into_iter().map(|(_, at, kind, what, how)| format!("{what} {at} {kind} {how} 0 0\n")).collect()
-}
-
-fn mountinfo() -> String {
-    let mut s = String::new();
-    for (i, (dev, at, kind, what, how)) in mounted().into_iter().enumerate() {
-        let (id, up) = (i + 1, if i == 0 { 0 } else { 1 });
-        let _ = writeln!(s, "{id} {up} {}:{} / {at} rw - {kind} {what} {how}", major(dev), minor(dev));
-    }
-    s
+/// What a process sees mounted, written down by `how`.
+fn mounted(p: &Process, how: fn(&MountNs, &Place) -> String) -> String {
+    let ctx = p.fs.with(|f| f.clone()).with(|c| c.clone());
+    how(&ctx.ns, &ctx.root)
 }
 
 fn meminfo() -> String {
@@ -595,7 +576,7 @@ fn top(t: Top) -> String {
             let busy = (r.ns + w.ns) / 1_000_000;
             format!(" 254       1 vda1 {} {} 0 {busy} {busy}\n", part(r), part(w))
         }
-        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\n\tondolfs\n".into(),
+        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\nnodev\ttmpfs\n\tondolfs\n".into(),
         Top::Loadavg => {
             let l = sched::load();
             let part = |x: u64| format!("{}.{:02}", x >> 16, ((x & 0xffff) * 100) >> 16);
@@ -604,7 +585,7 @@ fn top(t: Top) -> String {
             format!("{} {} {} {}/{} {last}\n", part(l[0]), part(l[1]), part(l[2]), sched::running().max(1), pids.len())
         }
         Top::Meminfo => meminfo(),
-        Top::Mounts => mounts(),
+        Top::Mounts => mounted(&proc::current(), mount::mounts),
         Top::Partitions => {
             let k = disk().statfs().blocks * 4;
             format!("major minor  #blocks  name\n\n 254        1 {k:>10} vda1\n")
@@ -652,7 +633,7 @@ fn state_name(c: char) -> &'static str {
 /// One line of /proc/PID/maps, with room for the rest of its entry in smaps.
 fn map_line(s: &mut String, m: &MapInfo) -> Res<()> {
     let c = |on: bool, ch: char| if on { ch } else { '-' };
-    let (dev, ino) = m.inode.as_ref().map_or((0, 0), |i| i.dev_ino());
+    let (dev, ino) = m.file.as_ref().map_or((0, 0), |f| f.dev_ino());
     let head = format!(
         "{:08x}-{:08x} {}{}{}{} {:08x} {:02x}:{:02x} {ino} ",
         m.start,
@@ -665,8 +646,8 @@ fn map_line(s: &mut String, m: &MapInfo) -> Res<()> {
         major(dev as u32),
         minor(dev as u32)
     );
-    let label = match (&m.inode, m.kind) {
-        (Some(i), _) => i.path(),
+    let label = match (&m.file, m.kind) {
+        (Some(f), _) => f.path(),
         (None, MapKind::Heap) => "[heap]".into(),
         (None, MapKind::Stack) => "[stack]".into(),
         _ => String::new(),
@@ -686,8 +667,8 @@ fn of_process(p: &Process, tid: u32, f: Pf) -> Res<String> {
         Pf::Cmdline | Pf::Environ => {}
         Pf::Comm => s = format!("{comm}\n"),
         Pf::Cgroup => s = "0::/\n".into(),
-        Pf::Mountinfo => s = mountinfo(),
-        Pf::Mounts => s = mounts(),
+        Pf::Mountinfo => s = mounted(p, mount::mountinfo),
+        Pf::Mounts => s = mounted(p, mount::mounts),
         Pf::OomScoreAdj => s = format!("{}\n", p.oom_adj.load(Relaxed)),
         Pf::Statm => s = format!("{} {} {} {} 0 {} 0\n", mem.size, mem.rss, mem.shared, mem.text, mem.data + mem.stack),
         Pf::Limits => {

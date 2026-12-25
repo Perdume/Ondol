@@ -34,13 +34,13 @@ use crate::mm::frame;
 use crate::mm::space::{ArgSpan, Limits, Space};
 use crate::sched::{self, Task};
 use crate::sync::{KCell, WaitQueue};
-use crate::vfs::{self, Exe, FdTable, FsCtx, Inode};
+use crate::vfs::{self, Exe, FdTable, FsCtx, Place};
 
 pub use exec::{execve, execveat};
 pub use exit::{
     Selector, WALL, WCLONE, WCONTINUED, WEXITED, WNOHANG, WNOTHREAD, WNOWAIT, WUNTRACED, Waited, exit_group, exit_one, wait,
 };
-pub use fork::{VFORK_FLAGS, clone};
+pub use fork::{VFORK_FLAGS, clone, unshare};
 pub use signal::{breathe, fatal_pending, raise, return_to_user, signal_pending, temp_sigmask, user_trap};
 pub use timer::{ITIMER_REAL, Itimer, deadline, tick};
 
@@ -611,7 +611,7 @@ impl Process {
     }
 
     /// The file of the running program.
-    pub fn exe(&self) -> Option<Arc<Inode>> {
+    pub fn exe(&self) -> Option<Arc<Place>> {
         self.exe.with(|e| e.as_ref().map(|e| (**e).clone()))
     }
 
@@ -714,7 +714,7 @@ const INIT: &[u8] = b"/bin/busybox";
 /// Starts PID 1. It begins as a process without a program and loads its own on its first way to
 /// user mode, so that opening files and loading work as for everybody else.
 pub fn start_init() {
-    let ctx = FsCtx::initial().expect("no root directory");
+    let ctx = FsCtx::initial();
     let root = Cred { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: Arc::from([0u32; 0]) };
     let acts = Arc::new(KCell::new([SigAction::DEFAULT; 64]));
     let p = Arc::new(Process::new(1, Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), acts, root));

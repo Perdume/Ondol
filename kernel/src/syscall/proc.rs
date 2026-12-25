@@ -30,6 +30,10 @@ pub fn clone(tf: &TrapFrame, a: &[u64; 6]) -> Res<u64> {
     proc::clone(tf, a[0], a[1], a[2], a[3], a[4]).map(u64::from)
 }
 
+pub fn unshare(flags: u64) -> Res<u64> {
+    proc::unshare(flags).map(|()| 0)
+}
+
 pub fn execve(tf: &mut TrapFrame, a: &[u64; 6]) -> Res<u64> {
     proc::execve(tf, a[0], a[1], a[2]).map(|()| 0)
 }

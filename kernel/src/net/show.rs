@@ -14,7 +14,7 @@ use super::{Ip, NetNs, current_ns, queue, tcp, unix};
 /// The ports that are given to those who do not ask for one, from the first to the last.
 pub const PORTS: (u32, u32) = (32768, 60999);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum NetFile {
     Arp,
     Dev,

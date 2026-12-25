@@ -1,7 +1,7 @@
 //! Descriptor tables and the per-process view of the tree.
 
 use super::file::fresh_id;
-use super::{File, Inode, Node, inode, names};
+use super::{File, MountNs, Place, mount};
 use crate::errno::{Errno, Res};
 use crate::proc;
 use crate::sync::KCell;
@@ -12,19 +12,27 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 /// No process has more descriptors than this, whatever its limit says.
 pub const MOST: usize = 1 << 20;
 
-/// Root directory, working directory and umask.
+/// Which mounts a process sees, its root directory, working directory and umask.
 #[derive(Clone)]
 pub struct FsCtx {
-    pub root: Arc<Inode>,
-    pub cwd: Arc<Inode>,
+    pub ns: Arc<MountNs>,
+    pub root: Arc<Place>,
+    pub cwd: Arc<Place>,
     pub umask: u32,
 }
 
 impl FsCtx {
     /// What PID 1 starts with.
-    pub fn initial() -> Res<FsCtx> {
-        let root = inode::inode_of(&names(), Node::Disk(ondol_fs::ROOT))?;
-        Ok(FsCtx { cwd: root.clone(), root, umask: 0o022 })
+    pub fn initial() -> FsCtx {
+        let ns = mount::first();
+        let root = ns.root();
+        FsCtx { ns, cwd: root.clone(), root, umask: 0o022 }
+    }
+
+    /// The same places among mounts that nobody else sees.
+    pub fn with_own_mounts(mut self) -> FsCtx {
+        let ns = self.ns.copied(&mut [&mut self.root, &mut self.cwd]);
+        FsCtx { ns, ..self }
     }
 }
 

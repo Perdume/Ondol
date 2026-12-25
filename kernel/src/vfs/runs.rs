@@ -47,6 +47,18 @@ impl<F: Clone> Runs<F> {
         new
     }
 
+    /// Forgets one page. Returns true if it was here.
+    pub fn remove(&mut self, page: u64) -> bool {
+        let slot = self.runs.get_mut(&(page / RUN)).and_then(|r| r.slots[(page % RUN) as usize].take());
+        self.held -= slot.is_some() as usize;
+        slot.is_some()
+    }
+
+    /// A number that is above that of every page here, but not by much.
+    pub fn end(&self) -> Option<u64> {
+        self.runs.last_key_value().map(|(at, _)| (at + 1) * RUN)
+    }
+
     /// Forgets all pages from `first` on. Returns how many there were.
     pub fn cut(&mut self, first: u64) -> usize {
         let mut gone = 0;

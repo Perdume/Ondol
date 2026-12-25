@@ -5,8 +5,8 @@ use crate::errno::{Errno, Res};
 use crate::proc::{self, Cred};
 use crate::vfs::abi::*;
 use crate::vfs::{
-    self, Base, File, Found, Ino, Inode, Last, Names, Node, Opening, PATH_MAX, Target, Want, access_of, change, dir_path, edit,
-    find_or_create, group_for, inode_of, make, may, may_change_dir, names, note_name, open_node, stat_node, walk,
+    self, Base, File, Found, Last, Names, Node, Opening, PATH_MAX, Place, Request, Spot, Target, Want, access_of, change, check_uncovered, find_or_create,
+    group_for, make, may, may_add, may_change_dir, names, open_node, stat_node, walk,
 };
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -22,54 +22,62 @@ pub fn path_arg(va: u64, flags: u32) -> Res<Vec<u8>> {
     if path.is_empty() && !empty_ok { Err(Errno::ENOENT) } else { Ok(path) }
 }
 
-/// Finds what a path means, or the descriptor itself for an empty path. `on_node` runs while the tree is locked
-/// with `lock`, which is `names` or `edit`; `on_file` gets the files that have no inode, like pipes.
+/// Finds what a path means, or the descriptor itself for an empty path. `on_file` runs while the tree is locked
+/// with `lock`, which is `names` or `edit`; `on_other` gets what is in no file system, like pipes.
 pub fn at<R, G: Deref<Target = Names>>(
     lock: fn() -> G,
     dirfd: i32,
     path: &[u8],
     flags: u32,
-    on_node: impl FnOnce(&Names, &Cred, Node) -> Res<R>,
-    on_file: impl FnOnce(&dyn File) -> Res<R>,
+    on_file: impl FnOnce(&Names, &Cred, Spot) -> Res<R>,
+    on_other: impl FnOnce(&dyn File) -> Res<R>,
 ) -> Res<R> {
     if path.is_empty() {
         let p = proc::current();
         if dirfd == AT_FDCWD {
             let cwd = p.fs.with(|f| f.clone()).with(|c| c.cwd.clone());
-            return on_node(&lock(), &p.cred(), cwd.node);
+            return on_file(&lock(), &p.cred(), cwd.spot());
         }
         let file = files().get(dirfd)?;
-        return match file.inode() {
-            Some(i) => on_node(&lock(), &p.cred(), i.node),
-            None => on_file(&*file),
+        return match file.place() {
+            Some(i) => on_file(&lock(), &p.cred(), i.spot()),
+            None => on_other(&*file),
         };
     }
     let base = Base::new(dirfd, path)?;
     let want = if flags & AT_SYMLINK_NOFOLLOW != 0 { Want::NoFollow } else { Want::Follow };
     let g = lock();
-    let file = match walk(&g, &base, path, want)?.target()? {
-        Target::Node(n) => return on_node(&g, &base.cred, n),
-        Target::Inode(i) => return on_node(&g, &base.cred, i.node),
+    let file = match walk(&g, &base, path, want)?.target.ok_or(Errno::ENOENT)? {
+        Target::Spot(s) => return on_file(&g, &base.cred, s),
+        Target::Place(p) => return on_file(&g, &base.cred, p.spot()),
         Target::Open(f) => f,
     };
-    match file.inode() {
-        Some(i) => on_node(&g, &base.cred, i.node),
+    match file.place() {
+        Some(p) => on_file(&g, &base.cred, p.spot()),
         None => {
             drop(g);
-            on_file(&*file)
+            on_other(&*file)
         }
     }
+}
+
+/// Finds a file and holds on to it.
+fn place_at(dirfd: i32, path: &[u8], want: Want) -> Res<Arc<Place>> {
+    let base = Base::new(dirfd, path)?;
+    let g = names();
+    let found = walk(&g, &base, path, want)?;
+    found.target.ok_or(Errno::ENOENT)?.keep(found.dir.node, &found.last)
 }
 
 /// The same for a descriptor that must not be O_PATH.
 pub fn on_fd<R, G: Deref<Target = Names>>(
     lock: fn() -> G,
     fd: i32,
-    on_node: impl FnOnce(&Names, &Cred, Node) -> Res<R>,
-    on_file: impl FnOnce(&dyn File) -> Res<R>,
+    on_file: impl FnOnce(&Names, &Cred, Spot) -> Res<R>,
+    on_other: impl FnOnce(&dyn File) -> Res<R>,
 ) -> Res<R> {
     let _open = open_file(fd)?;
-    at(lock, fd, b"", AT_EMPTY_PATH, on_node, on_file)
+    at(lock, fd, b"", AT_EMPTY_PATH, on_file, on_other)
 }
 
 fn umask_now() -> u32 {
@@ -126,26 +134,28 @@ fn open_path(dirfd: i32, path: &[u8], mut flags: u32, mode: u32) -> Res {
         None => change(|g| find(g, true))?.ok_or(Errno::ENOENT)?,
     };
     let (file, cut) = match opening {
-        Opening::Inode { inode, created } => (open_node(&inode, flags)?, (!created).then_some(inode)),
+        Opening::File { file, created } => (open_node(&file, flags)?, (!created).then_some(file)),
         Opening::Again(old) => {
-            let inode = old.inode().cloned();
-            if flags & O_DIRECTORY != 0 && !inode.as_ref().is_some_and(|i| i.is_dir()) {
+            let file = old.place().cloned();
+            if flags & O_DIRECTORY != 0 && !file.as_ref().is_some_and(|f| f.is_dir()) {
                 return Err(Errno::ENOTDIR);
             }
             if flags & O_PATH == 0
-                && let Some(i) = &inode
+                && let Some(f) = &file
             {
-                may(&base.cred, &i.stat()?, access_of(flags))?;
+                may(&base.cred, &f.stat()?, access_of(flags))?;
+                if f.is_reg() && access_of(flags) & 2 != 0 {
+                    f.mount.may_change()?;
+                }
             }
-            (old.reopen(flags)?, inode)
+            (old.reopen(flags)?, file)
         }
     };
     if flags & O_TRUNC != 0
-        && let Some(i) = cut
-        && i.is_reg()
-        && i.disk().is_ok()
+        && let Some(f) = cut
+        && f.has_data()
     {
-        i.truncate_unopened(0)?;
+        f.truncate_unopened(0)?;
     }
     Ok(seat.fill(file, flags & O_CLOEXEC != 0) as usize)
 }
@@ -175,16 +185,16 @@ pub fn openat2(dirfd: i32, path: u64, how: u64, size: u64) -> Res {
 }
 
 /// The directory and name of something that is about to be created there.
-fn vacant(g: &Names, c: &Cred, found: Found, slash_ok: bool) -> Res<(Ino, Vec<u8>)> {
+fn vacant<'a>(c: &Cred, found: Found<'a>, slash_ok: bool) -> Res<(Spot<'a>, Vec<u8>)> {
     if found.target.is_some() {
         return Err(Errno::EEXIST);
     }
-    let (Node::Disk(dir), Last::Name(name)) = (found.dir, found.last) else { return Err(Errno::ENOENT) };
-    if found.slash && !slash_ok || g.attr(dir)?.nlink == 0 {
+    let Last::Name(name) = found.last else { return Err(Errno::ENOENT) };
+    if found.slash && !slash_ok {
         return Err(Errno::ENOENT);
     }
-    may_change_dir(g, c, found.dir, None)?;
-    Ok((dir, name))
+    may_add(c, found.dir)?;
+    Ok((found.dir, name))
 }
 
 pub fn mkdir(dirfd: i32, path: u64, mode: u32) -> Res {
@@ -192,10 +202,10 @@ pub fn mkdir(dirfd: i32, path: u64, mode: u32) -> Res {
     let base = Base::new(dirfd, &path)?;
     change(|g| {
         let found = walk(g, &base, &path, Want::Parent)?;
-        let (dir, name) = vacant(g, &base.cred, found, true)?;
-        let (gid, pass_on) = group_for(g, &base.cred, dir)?;
+        let (dir, name) = vacant(&base.cred, found, true)?;
+        let (gid, pass_on) = group_for(&base.cred, dir.node)?;
         let mode = mode & 0o1777 & !umask_now() | if pass_on { S_ISGID } else { 0 };
-        g.mkdir(dir, &name, mode, base.cred.euid, gid)?;
+        g.mkdir(dir.node, &name, mode, (base.cred.euid, gid))?;
         Ok(0)
     })
 }
@@ -212,37 +222,31 @@ pub fn mknod(dirfd: i32, path: u64, mode: u32, dev: u32) -> Res {
     };
     change(|g| {
         let found = walk(g, &base, &path, Want::Parent)?;
-        let (dir, name) = vacant(g, &base.cred, found, false)?;
+        let (dir, name) = vacant(&base.cred, found, false)?;
         if matches!(kind, S_IFCHR | S_IFBLK) && base.cred.euid != 0 {
             return Err(Errno::EPERM);
         }
-        make(g, &base.cred, dir, &name, kind | mode & 0o7777 & !umask_now(), dev)?;
+        make(g, &base.cred, dir.node, &name, kind | mode & 0o7777 & !umask_now(), dev)?;
         Ok(0)
     })
 }
 
 /// Makes the file that stands for a socket.
-pub fn make_socket(path: &[u8]) -> Res<Arc<Inode>> {
+pub fn make_socket(path: &[u8]) -> Res<Arc<Place>> {
     let base = Base::new(AT_FDCWD, path)?;
     change(|g| {
         let found = walk(g, &base, path, Want::Parent)?;
-        let (dir, name) = vacant(g, &base.cred, found, false).map_err(|e| if e == Errno::EEXIST { Errno::EADDRINUSE } else { e })?;
-        let ino = make(g, &base.cred, dir, &name, S_IFSOCK | 0o777 & !umask_now(), 0)?;
-        inode_of(g, Node::Disk(ino))
+        let (dir, name) = vacant(&base.cred, found, false).map_err(|e| if e == Errno::EEXIST { Errno::EADDRINUSE } else { e })?;
+        let node = make(g, &base.cred, dir.node, &name, S_IFSOCK | 0o777 & !umask_now(), 0)?;
+        Spot { node, ..dir }.keep(dir.node, &Last::Name(name))
     })
 }
 
 /// Finds one, for somebody who wants to send something there.
-pub fn find_socket(path: &[u8]) -> Res<Arc<Inode>> {
-    let look = |g: &Names, c: &Cred, n: Node| {
-        let s = stat_node(g, n)?;
-        may(c, &s, 2)?;
-        if s.mode & S_IFMT == S_IFSOCK { inode_of(g, n) } else { Err(Errno::ECONNREFUSED) }
-    };
-    if path.is_empty() {
-        return Err(Errno::ENOENT);
-    }
-    at(names, AT_FDCWD, path, 0, look, |_| Err(Errno::ECONNREFUSED))
+pub fn find_socket(path: &[u8]) -> Res<Arc<Place>> {
+    let file = place_at(AT_FDCWD, path, Want::Follow).map_err(|e| if e == Errno::EINVAL { Errno::ECONNREFUSED } else { e })?;
+    may(&proc::current().cred(), &file.stat()?, 2)?;
+    if file.kind() == S_IFSOCK { Ok(file) } else { Err(Errno::ECONNREFUSED) }
 }
 
 pub fn symlink(target: u64, dirfd: i32, path: u64) -> Res {
@@ -251,9 +255,9 @@ pub fn symlink(target: u64, dirfd: i32, path: u64) -> Res {
     let base = Base::new(dirfd, &path)?;
     change(|g| {
         let found = walk(g, &base, &path, Want::Parent)?;
-        let (dir, name) = vacant(g, &base.cred, found, false)?;
-        let gid = group_for(g, &base.cred, dir)?.0;
-        g.symlink(dir, &name, &target, base.cred.euid, gid)?;
+        let (dir, name) = vacant(&base.cred, found, false)?;
+        let gid = group_for(&base.cred, dir.node)?.0;
+        g.symlink(dir.node, &name, &target, (base.cred.euid, gid))?;
         Ok(0)
     })
 }
@@ -264,34 +268,44 @@ pub fn link(old_fd: i32, old: u64, new_fd: i32, new: u64, flags: u32) -> Res {
     }
     let old = path_arg(old, flags)?;
     let new = path_arg(new, 0)?;
-    let how = if flags & AT_SYMLINK_FOLLOW != 0 { 0 } else { AT_SYMLINK_NOFOLLOW };
-    // The reference keeps the number of the file valid between the two walks.
-    let file = at(names, old_fd, &old, how, |g, _, n| inode_of(g, n), |_| Err(Errno::EXDEV))?;
+    // Holding on to it keeps the number of the file valid between the two walks.
+    let file = if old.is_empty() {
+        let p = proc::current();
+        match old_fd {
+            AT_FDCWD => p.fs.with(|f| f.clone()).with(|c| c.cwd.clone()),
+            fd => files().get(fd)?.place().cloned().ok_or(Errno::EXDEV)?,
+        }
+    } else {
+        let want = if flags & AT_SYMLINK_FOLLOW != 0 { Want::Follow } else { Want::NoFollow };
+        place_at(old_fd, &old, want).map_err(|e| if e == Errno::EINVAL { Errno::EXDEV } else { e })?
+    };
     let base = Base::new(new_fd, &new)?;
     change(|g| {
         let found = walk(g, &base, &new, Want::Parent)?;
-        let (dir, name) = vacant(g, &base.cred, found, false)?;
-        let Node::Disk(ino) = file.node else { return Err(Errno::EXDEV) };
+        let (dir, name) = vacant(&base.cred, found, false)?;
+        if !Arc::ptr_eq(dir.mount, &file.mount) || matches!(file.node, Node::Proc(_)) {
+            return Err(Errno::EXDEV);
+        }
         if file.is_dir() {
             return Err(Errno::EPERM);
         }
-        if g.attr(ino)?.nlink == 0 {
+        if file.stat()?.nlink == 0 {
             return Err(Errno::ENOENT);
         }
-        g.link(ino, dir, &name)?;
+        g.link(file.node, dir.node, &name)?;
         Ok(0)
     })
 }
 
-fn is_dir(g: &Names, n: Node) -> Res<bool> {
-    Ok(stat_node(g, n)?.mode & S_IFMT == S_IFDIR)
+fn is_dir(n: Node) -> Res<bool> {
+    Ok(stat_node(n)?.mode & S_IFMT == S_IFDIR)
 }
 
-/// The existing node behind a name that is about to go away.
-fn victim(target: Option<Target>) -> Res<Node> {
+/// The existing file behind a name that is about to go away.
+fn victim(target: Option<Target>) -> Res<Spot> {
     match target {
-        Some(Target::Node(n)) => Ok(n),
-        Some(Target::Inode(_) | Target::Open(_)) => Err(Errno::EPERM),
+        Some(Target::Spot(s)) => Ok(s),
+        Some(Target::Place(_) | Target::Open(_)) => Err(Errno::EPERM),
         None => Err(Errno::ENOENT),
     }
 }
@@ -300,19 +314,20 @@ pub fn unlink(dirfd: i32, path: u64) -> Res {
     let path = path_arg(path, 0)?;
     let base = Base::new(dirfd, &path)?;
     change(|g| {
-        let Found { dir, last, slash, target, .. } = walk(g, &base, &path, Want::Parent)?;
+        let Found { dir, last, slash, target } = walk(g, &base, &path, Want::Parent)?;
         let Last::Name(name) = last else { return Err(Errno::EISDIR) };
-        let node = victim(target)?;
-        let folder = is_dir(g, node)?;
+        dir.mount.may_change()?;
+        let file = victim(target)?;
+        let folder = is_dir(file.node)?;
         if slash {
             return Err(if folder { Errno::EISDIR } else { Errno::ENOTDIR });
         }
-        may_change_dir(g, &base.cred, dir, Some(node))?;
+        may_change_dir(&base.cred, dir.node, Some(file.node))?;
         if folder {
             return Err(Errno::EISDIR);
         }
-        let Node::Disk(d) = dir else { return Err(Errno::EPERM) };
-        g.unlink(d, &name)?;
+        check_uncovered(g, dir, file)?;
+        g.unlink(dir.node, &name)?;
         Ok(0)
     })
 }
@@ -328,17 +343,14 @@ pub fn rmdir(dirfd: i32, path: u64) -> Res {
             Last::DotDot => return Err(Errno::ENOTEMPTY),
             Last::Root => return Err(Errno::EBUSY),
         };
-        let node = victim(target)?;
-        may_change_dir(g, &base.cred, dir, Some(node))?;
-        if !is_dir(g, node)? {
+        dir.mount.may_change()?;
+        let file = victim(target)?;
+        may_change_dir(&base.cred, dir.node, Some(file.node))?;
+        if !is_dir(file.node)? {
             return Err(Errno::ENOTDIR);
         }
-        match (dir, node) {
-            (Node::Disk(d), Node::Disk(_)) => g.rmdir(d, &name)?,
-            // Something is mounted there.
-            (Node::Disk(_), Node::Proc(_)) => return Err(Errno::EBUSY),
-            _ => return Err(Errno::EPERM),
-        }
+        check_uncovered(g, dir, file)?;
+        g.rmdir(dir.node, &name)?;
         Ok(0)
     })
 }
@@ -360,52 +372,47 @@ fn rename_in(g: &Names, (from_base, old): (&Base, &[u8]), (to_base, new): (&Base
     let cred = &from_base.cred;
     let from = walk(g, from_base, old, Want::Parent)?;
     let to = walk(g, to_base, new, Want::Parent)?;
-    let (from_dir, to_dir) = match (from.dir, to.dir) {
-        (Node::Disk(a), Node::Disk(b)) => (a, b),
-        (Node::Proc(_), Node::Proc(_)) => return Err(Errno::EPERM),
-        _ => return Err(Errno::EXDEV),
-    };
+    let (from_dir, to_dir) = (from.dir, to.dir);
+    if !Arc::ptr_eq(from_dir.mount, to_dir.mount) {
+        return Err(Errno::EXDEV);
+    }
     let Last::Name(from_name) = from.last else { return Err(Errno::EBUSY) };
     let Last::Name(to_name) = to.last else {
         return Err(if flags & NOREPLACE != 0 { Errno::EEXIST } else { Errno::EBUSY });
     };
-    let node = victim(from.target)?;
+    from_dir.mount.may_change()?;
+    if matches!(from_dir.node, Node::Proc(_)) {
+        return Err(Errno::EPERM);
+    }
+    let file = victim(from.target)?;
     let other = match to.target {
         None if flags & EXCHANGE != 0 => return Err(Errno::ENOENT),
         Some(_) if flags & NOREPLACE != 0 => return Err(Errno::EEXIST),
         None => None,
         some => Some(victim(some)?),
     };
-    let moves_dir = is_dir(g, node)?;
+    let moves_dir = is_dir(file.node)?;
     let receives_dir = match other {
-        Some(n) if flags & EXCHANGE != 0 => is_dir(g, n)?,
+        Some(o) if flags & EXCHANGE != 0 => is_dir(o.node)?,
         _ => moves_dir,
     };
     if !moves_dir && from.slash || !receives_dir && to.slash {
         return Err(Errno::ENOTDIR);
     }
-    let Node::Disk(ino) = node else { return Err(Errno::EBUSY) };
-    let other = match other {
-        Some(Node::Proc(_)) => return Err(Errno::EBUSY),
-        Some(Node::Disk(i)) => Some(i),
-        None => None,
-    };
-    may_change_dir(g, cred, from.dir, Some(node))?;
-    may_change_dir(g, cred, to.dir, other.map(Node::Disk))?;
+    may_change_dir(cred, from_dir.node, Some(file.node))?;
+    may_change_dir(cred, to_dir.node, other.map(|o| o.node))?;
+    check_uncovered(g, from_dir, file)?;
+    if let Some(o) = other {
+        check_uncovered(g, to_dir, o)?;
+    }
     if moves_dir && from_dir != to_dir {
         // Its ".." changes.
-        may(cred, &stat_node(g, node)?, 2)?;
+        may(cred, &stat_node(file.node)?, 2)?;
     }
-    if g.attr(to_dir)?.nlink == 0 {
+    if stat_node(to_dir.node)?.nlink == 0 {
         return Err(Errno::ENOENT);
     }
-    g.rename(from_dir, &from_name, to_dir, &to_name, flags)?;
-    note_name(ino, to_dir, &to_name);
-    if let Some(i) = other
-        && flags & EXCHANGE != 0
-    {
-        note_name(i, from_dir, &from_name);
-    }
+    g.rename((from_dir.node, &from_name), (to_dir.node, &to_name), flags)?;
     Ok(0)
 }
 
@@ -418,9 +425,10 @@ pub fn readlink(dirfd: i32, path: u64, out: u64, size: i32) -> Res {
     if path.is_empty() && dirfd == AT_FDCWD {
         return Err(Errno::ENOENT);
     }
-    let read = |g: &Names, _: &Cred, n: Node| match n {
-        Node::Disk(ino) if stat_node(g, n)?.mode & S_IFMT == S_IFLNK => Ok((n, g.readlink(ino)?)),
-        Node::Proc(p) if p.mode() & S_IFMT == S_IFLNK => Ok((n, Vec::new())),
+    let read = |g: &Names, _: &Cred, s: Spot| match s.node {
+        Node::Proc(p) if p.mode() & S_IFMT == S_IFLNK => Ok((s.node, Vec::new())),
+        Node::Proc(_) => Err(not_a_link),
+        n if stat_node(n)?.mode & S_IFMT == S_IFLNK => Ok((n, g.readlink(n)?)),
         _ => Err(not_a_link),
     };
     let (node, mut text) = at(names, dirfd, &path, AT_SYMLINK_NOFOLLOW, read, |_| Err(not_a_link))?;
@@ -435,7 +443,7 @@ pub fn readlink(dirfd: i32, path: u64, out: u64, size: i32) -> Res {
 
 pub fn getcwd(out: u64, size: u64) -> Res {
     let ctx = proc::current().fs.with(|f| f.clone()).with(|c| c.clone());
-    let mut path = dir_path(&names(), ctx.cwd.node, ctx.root.node)?;
+    let mut path = ctx.cwd.dir_path(&names(), &ctx.root)?;
     path.push(0);
     if path.len() as u64 > size {
         return Err(Errno::ERANGE);
@@ -445,16 +453,20 @@ pub fn getcwd(out: u64, size: u64) -> Res {
 }
 
 /// A directory that the caller may enter.
-fn enterable(g: &Names, c: &Cred, n: Node) -> Res<Arc<Inode>> {
-    let s = stat_node(g, n)?;
-    if s.mode & S_IFMT != S_IFDIR {
+fn enterable(dir: Arc<Place>) -> Res<Arc<Place>> {
+    if !dir.is_dir() {
         return Err(Errno::ENOTDIR);
     }
-    may(c, &s, 1)?;
-    inode_of(g, n)
+    may(&proc::current().cred(), &dir.stat()?, 1)?;
+    Ok(dir)
 }
 
-fn go_to(dir: Arc<Inode>) -> Res {
+fn dir_at(path: u64) -> Res<Arc<Place>> {
+    let dir = place_at(AT_FDCWD, &path_arg(path, 0)?, Want::Follow);
+    enterable(dir.map_err(|e| if e == Errno::EINVAL { Errno::ENOTDIR } else { e })?)
+}
+
+fn go_to(dir: Arc<Place>) -> Res {
     let ctx = proc::current().fs.with(|f| f.clone());
     let left = ctx.with(|c| core::mem::replace(&mut c.cwd, dir));
     drop(left);
@@ -462,14 +474,11 @@ fn go_to(dir: Arc<Inode>) -> Res {
 }
 
 pub fn chdir(path: u64) -> Res {
-    go_to(at(names, AT_FDCWD, &path_arg(path, 0)?, 0, enterable, |_| Err(Errno::ENOTDIR))?)
+    go_to(dir_at(path)?)
 }
 
 pub fn fchdir(fd: i32) -> Res {
-    if fd < 0 {
-        return Err(Errno::EBADF);
-    }
-    go_to(at(names, fd, b"", AT_EMPTY_PATH, enterable, |_| Err(Errno::ENOTDIR))?)
+    go_to(enterable(files().get(fd)?.place().cloned().ok_or(Errno::ENOTDIR)?)?)
 }
 
 fn root_only() -> Res<()> {
@@ -477,7 +486,7 @@ fn root_only() -> Res<()> {
 }
 
 pub fn chroot(path: u64) -> Res {
-    let dir = at(names, AT_FDCWD, &path_arg(path, 0)?, 0, enterable, |_| Err(Errno::ENOTDIR))?;
+    let dir = dir_at(path)?;
     root_only()?;
     let ctx = proc::current().fs.with(|f| f.clone());
     let left = ctx.with(|c| core::mem::replace(&mut c.root, dir));
@@ -486,69 +495,52 @@ pub fn chroot(path: u64) -> Res {
 }
 
 /// A regular file that the caller may write, for truncate().
-pub fn writable_file(path: u64) -> Res<Arc<Inode>> {
-    let check = |g: &Names, c: &Cred, n: Node| {
-        let s = stat_node(g, n)?;
-        match s.mode & S_IFMT {
-            S_IFDIR => return Err(Errno::EISDIR),
-            S_IFREG => {}
-            _ => return Err(Errno::EINVAL),
-        }
-        may(c, &s, 2)?;
-        match n {
-            Node::Disk(_) => inode_of(g, n),
-            Node::Proc(_) => Err(Errno::EPERM),
-        }
-    };
-    at(names, AT_FDCWD, &path_arg(path, 0)?, 0, check, |_| Err(Errno::EINVAL))
+pub fn writable_file(path: u64) -> Res<Arc<Place>> {
+    let file = place_at(AT_FDCWD, &path_arg(path, 0)?, Want::Follow)?;
+    match file.kind() {
+        S_IFDIR => return Err(Errno::EISDIR),
+        S_IFREG => {}
+        _ => return Err(Errno::EINVAL),
+    }
+    file.mount.may_change()?;
+    may(&proc::current().cred(), &file.stat()?, 2)?;
+    if file.has_data() { Ok(file) } else { Err(Errno::EPERM) }
 }
 
-/// Besides the root there are procfs, sysfs and devpts, each in one place at a time.
-pub fn mount(target: u64, kind: u64, flags: u64) -> Res {
-    const RDONLY: u64 = 1;
+pub fn mount(what: u64, target: u64, kind: u64, flags: u64, data: u64) -> Res {
+    const BIND: u64 = 4096;
+    const MOVE: u64 = 8192;
     const REMOUNT: u64 = 32;
-    let target = path_arg(target, 0)?;
-    let kind = if kind == 0 { Vec::new() } else { space().cstr(kind, PATH_MAX)? };
+    let string = |va: u64| if va == 0 { Ok(Vec::new()) } else { space().cstr(va, PATH_MAX) };
+    let (kind, what, data) = (string(kind)?, string(what)?, string(data)?);
+    let at = place_at(AT_FDCWD, &path_arg(target, 0)?, Want::Follow)?;
     root_only()?;
-    let cover = |g: &Names, _: &Cred, node: Node| {
-        if flags & REMOUNT != 0 {
-            let mounted = match node {
-                Node::Disk(ino) => ino == ondol_fs::ROOT,
-                Node::Proc(p) => p.is_root(),
-            };
-            return if mounted && flags & RDONLY == 0 { Ok(0) } else { Err(Errno::EINVAL) };
-        }
-        let s = stat_node(g, node)?;
-        if s.mode & S_IFMT != S_IFDIR {
-            return Err(Errno::ENOTDIR);
-        }
-        let top = vfs::pseudo_fs(&kind).ok_or(Errno::ENODEV)?.root;
-        if s.nlink == 0 {
-            // Its number will be that of another file one day.
-            return Err(Errno::ENOENT);
-        }
-        if node == Node::Disk(ondol_fs::ROOT) {
-            // Every path begins there without looking for a mount, so nobody could take it off again.
-            return Err(Errno::EBUSY);
-        }
-        vfs::mount(node, top()).map(|_| 0)
+    let from = match flags & (BIND | MOVE) != 0 && flags & REMOUNT == 0 {
+        true if what.is_empty() => return Err(Errno::EINVAL),
+        true => Some(place_at(AT_FDCWD, &what, Want::Follow)?),
+        false => None,
     };
-    at(edit, AT_FDCWD, &target, 0, cover, |_| Err(Errno::ENOTDIR))
+    vfs::mount(at, from, &Request { what: &what, kind: &kind, flags, data: &data })?;
+    Ok(0)
 }
 
 pub fn umount(target: u64, flags: u32) -> Res {
-    if flags & !0xf != 0 {
+    const FORCE: u32 = 1;
+    const DETACH: u32 = 2;
+    const NOFOLLOW: u32 = 8;
+    if flags & !(FORCE | DETACH | NOFOLLOW) != 0 {
         return Err(Errno::EINVAL);
     }
-    let target = path_arg(target, 0)?;
+    let want = if flags & NOFOLLOW != 0 { Want::NoFollow } else { Want::Follow };
+    let at = place_at(AT_FDCWD, &path_arg(target, 0)?, want)?;
     root_only()?;
-    let uncover = |_: &Names, _: &Cred, node: Node| match node {
-        Node::Proc(p) if p.is_root() => {
-            vfs::unmount(p);
-            Ok(0)
-        }
-        Node::Disk(ondol_fs::ROOT) => Err(Errno::EBUSY),
-        _ => Err(Errno::EINVAL),
-    };
-    at(edit, AT_FDCWD, &target, 0, uncover, |_| Err(Errno::EINVAL))
+    vfs::unmount(at, flags & DETACH != 0)?;
+    Ok(0)
+}
+
+pub fn pivot_root(new: u64, old: u64) -> Res {
+    root_only()?;
+    let (new, old) = (dir_at(new)?, dir_at(old)?);
+    vfs::pivot_root(new, old)?;
+    Ok(0)
 }
