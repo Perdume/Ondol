@@ -52,6 +52,7 @@ impl Errno {
     pub const EPROTO: Errno = Errno(71);
     pub const EBADMSG: Errno = Errno(74);
     pub const EOVERFLOW: Errno = Errno(75);
+    pub const ELIBBAD: Errno = Errno(80);
     pub const EILSEQ: Errno = Errno(84);
     pub const EUSERS: Errno = Errno(87);
     pub const ENOTSOCK: Errno = Errno(88);
@@ -136,6 +137,7 @@ impl Errno {
             Errno::EPROTO => "EPROTO",
             Errno::EBADMSG => "EBADMSG",
             Errno::EOVERFLOW => "EOVERFLOW",
+            Errno::ELIBBAD => "ELIBBAD",
             Errno::EILSEQ => "EILSEQ",
             Errno::EUSERS => "EUSERS",
             Errno::ENOTSOCK => "ENOTSOCK",

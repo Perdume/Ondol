@@ -107,12 +107,8 @@ struct Image {
 }
 
 impl From<Bad> for Errno {
-    fn from(b: Bad) -> Errno {
-        match b {
-            Bad::Format => Errno::ENOEXEC,
-            // What Linux says when the interpreter's file does not exist.
-            Bad::NeedsInterpreter => Errno::ENOENT,
-        }
+    fn from(_: Bad) -> Errno {
+        Errno::ENOEXEC
     }
 }
 
@@ -141,7 +137,7 @@ fn load(ctx: &FsCtx, path: &[u8], mut args: Strings, env: Strings, limits: Limit
         let n = read_up_to(&file, 0, &mut head)?;
         let head = &head[..n];
         if !head.starts_with(b"#!") {
-            return load_elf(file, head, path, &args, &env, limits, cred);
+            return load_elf(ctx, file, head, path, &args, &env, limits, cred);
         }
         let (interpreter, arg) = elf::shebang(head).ok_or(Errno::ENOEXEC)?;
         match arg {
@@ -154,42 +150,98 @@ fn load(ctx: &FsCtx, path: &[u8], mut args: Strings, env: Strings, limits: Limit
     Err(Errno::ELOOP)
 }
 
-fn load_elf(file: Exe, head: &[u8], path: &[u8], args: &Strings, env: &Strings, limits: Limits, cred: &Cred) -> Res<Image> {
-    let hdr = elf::header(head)?;
-    let mut table = alloc::vec![0; hdr.phnum * elf::PHDR_SIZE];
-    if read_up_to(&file, hdr.phoff, &mut table)? != table.len() {
+/// An ELF file that has been read as far as its program headers, but not mapped yet.
+struct Object {
+    file: Exe,
+    hdr: elf::Header,
+    table: Vec<u8>,
+    layout: elf::Layout,
+}
+
+impl Object {
+    fn read(file: Exe, head: &[u8]) -> Res<Object> {
+        let hdr = elf::header(head)?;
+        let mut table = alloc::vec![0; hdr.phnum * elf::PHDR_SIZE];
+        if read_up_to(&file, hdr.phoff, &mut table)? != table.len() {
+            return Err(Errno::ENOEXEC);
+        }
+        let layout = elf::layout(&hdr, &table, USER_END)?;
+        Ok(Object { file, hdr, table, layout })
+    }
+
+    /// The load bias that puts the file at `base` or a little above, as its alignment wants it.
+    fn bias_for(&self, base: u64) -> u64 {
+        let l = &self.layout;
+        ((base + l.align - 1) & !(l.align - 1)).wrapping_sub(l.start & !(l.align - 1))
+    }
+
+    fn map(&self, space: &Space, bias: u64) -> Res<()> {
+        for s in elf::segments(&self.table) {
+            let start = s.page_start();
+            let mut prot = Prot::NONE;
+            for (flag, p) in [(elf::PF_R, Prot::R), (elf::PF_W, Prot::W), (elf::PF_X, Prot::X)] {
+                if s.flags & flag != 0 {
+                    prot = prot | p;
+                }
+            }
+            let in_page = s.vaddr - start;
+            let back = if s.filesz == 0 {
+                Backing::Anon
+            } else {
+                // Behind `valid` the mapping reads as zeros: that is the bss.
+                let valid = if s.filesz == s.memsz { u64::MAX } else { in_page + s.filesz };
+                Backing::File { inode: Arc::clone(&self.file), off: s.offset - in_page, valid }
+            };
+            space.map(bias.wrapping_add(start), s.page_end() - start, prot, MapFlags::FIXED, back)?;
+        }
+        Ok(())
+    }
+}
+
+/// The dynamic linker that the program asks for.
+fn interpreter(ctx: &FsCtx, program: &Object) -> Res<Option<Object>> {
+    let Some((off, len)) = program.layout.interpreter else { return Ok(None) };
+    if !(2..=PATH_MAX as u64).contains(&len) {
         return Err(Errno::ENOEXEC);
     }
-    let layout = elf::layout(&hdr, &table, USER_END)?;
-    let bias = if hdr.pie {
-        let base = PIE_BASE + (rand_u64() & 0xfff_ffff) * PAGE;
-        ((base + layout.align - 1) & !(layout.align - 1)).wrapping_sub(layout.start & !(layout.align - 1))
-    } else {
-        0
-    };
+    let mut name = alloc::vec![0; len as usize];
+    if read_up_to(&program.file, off, &mut name)? != name.len() || name.pop() != Some(0) {
+        return Err(Errno::ENOEXEC);
+    }
+    let file = vfs::open_program(ctx, &name)?;
+    let mut head = [0; elf::EHDR_SIZE];
+    let n = read_up_to(&file, 0, &mut head)?;
+    // A damaged linker is not the same as a damaged program.
+    let linker = Object::read(file, &head[..n]).map_err(|e| if e == Errno::ENOEXEC { Errno::ELIBBAD } else { e })?;
+    Ok(Some(linker))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn load_elf(ctx: &FsCtx, file: Exe, head: &[u8], path: &[u8], args: &Strings, env: &Strings, limits: Limits, cred: &Cred) -> Res<Image> {
+    let program = Object::read(file, head)?;
+    let linker = interpreter(ctx, &program)?;
+    let bias = if program.hdr.pie { program.bias_for(PIE_BASE + (rand_u64() & 0xfff_ffff) * PAGE) } else { 0 };
 
     let space = Space::new(limits)?;
-    for s in elf::segments(&table) {
-        let start = s.page_start();
-        let mut prot = Prot::NONE;
-        for (flag, p) in [(elf::PF_R, Prot::R), (elf::PF_W, Prot::W), (elf::PF_X, Prot::X)] {
-            if s.flags & flag != 0 {
-                prot = prot | p;
-            }
-        }
-        let in_page = s.vaddr - start;
-        let back = if s.filesz == 0 {
-            Backing::Anon
+    program.map(&space, bias)?;
+    let entry = bias.wrapping_add(program.hdr.entry);
+    // The linker goes where `mmap` puts things, which is somewhere else in every program.
+    let (mut start, mut linker_base) = (entry, 0);
+    if let Some(l) = &linker {
+        let base = if l.hdr.pie {
+            let len = l.layout.end - (l.layout.start & !(l.layout.align - 1)) + l.layout.align - PAGE;
+            let hole = space.map(0, len, Prot::NONE, MapFlags::NONE, Backing::Anon)?;
+            space.unmap(hole, len)?;
+            l.bias_for(hole)
         } else {
-            // Behind `valid` the mapping reads as zeros: that is the bss.
-            let valid = if s.filesz == s.memsz { u64::MAX } else { in_page + s.filesz };
-            Backing::File { inode: Arc::clone(&file), off: s.offset - in_page, valid }
+            0
         };
-        space.map(bias.wrapping_add(start), s.page_end() - start, prot, MapFlags::FIXED, back)?;
+        l.map(&space, base)?;
+        (start, linker_base) = (base.wrapping_add(l.hdr.entry), base.wrapping_add(l.layout.start));
     }
     let top = space.stack()?;
     let heap_gap = (rand_u64() & 0x1fff) * PAGE;
-    space.set_brk(bias.wrapping_add(layout.brk).next_multiple_of(PAGE) + heap_gap);
+    space.set_brk(bias.wrapping_add(program.layout.brk).next_multiple_of(PAGE) + heap_gap);
 
     // The stack, from the top down: the strings, then the vectors that point to them.
     let name_at = top - 8 - (path.len() as u64 + 1);
@@ -205,13 +257,12 @@ fn load_elf(file: Exe, head: &[u8], path: &[u8], args: &Strings, env: &Strings, 
     fill_random(&mut random);
     space.copy_out(random_at, &random)?;
 
-    let entry = bias.wrapping_add(hdr.entry);
     let auxv = [
-        (3, bias.wrapping_add(layout.phdr)), // AT_PHDR
+        (3, bias.wrapping_add(program.layout.phdr)), // AT_PHDR
         (4, elf::PHDR_SIZE as u64),          // AT_PHENT
-        (5, hdr.phnum as u64),               // AT_PHNUM
+        (5, program.hdr.phnum as u64),               // AT_PHNUM
         (6, PAGE),                           // AT_PAGESZ
-        (7, 0),                              // AT_BASE: no dynamic loader
+        (7, linker_base),                    // AT_BASE
         (8, 0),                              // AT_FLAGS
         (9, entry),                          // AT_ENTRY
         (11, cred.uid as u64),               // AT_UID
@@ -244,7 +295,7 @@ fn load_elf(file: Exe, head: &[u8], path: &[u8], args: &Strings, env: &Strings, 
     space.copy_out(sp, &out)?;
 
     space.set_args(ArgSpan { args: (args_at, env_at), env: (env_at, name_at) });
-    Ok(Image { space, entry, stack: sp, exe: file })
+    Ok(Image { space, entry: start, stack: sp, exe: program.file })
 }
 
 const PLATFORM: &[u8] = b"x86_64\0";

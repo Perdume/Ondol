@@ -1,20 +1,15 @@
 //! ELF64 header parsing. Pure functions over bytes, no kernel types, so the
 //! rules can be tested on the host.
 
-/// Why a file is not a program we can run.
+/// Not an ELF executable for this machine, or damaged.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Bad {
-    /// Not an ELF executable for this machine, or damaged.
-    Format,
-    /// Asks for a dynamic loader, which a static-only system does not have.
-    NeedsInterpreter,
-}
+pub struct Bad;
 
 pub const PAGE: u64 = 4096;
 pub const EHDR_SIZE: usize = 64;
 pub const PHDR_SIZE: usize = 56;
 /// Linux refuses program header tables larger than 64 KiB; one page is plenty
-/// for a static program and keeps the read bounded.
+/// and keeps the read bounded.
 pub const MAX_PHDRS: usize = 64;
 
 const PT_LOAD: u32 = 1;
@@ -67,6 +62,8 @@ pub struct Layout {
     pub align: u64,
     /// Address of the program headers in memory, before the load bias.
     pub phdr: u64,
+    /// Offset and length in the file of the name of the dynamic linker, its NUL included.
+    pub interpreter: Option<(u64, u64)>,
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
@@ -84,23 +81,23 @@ fn u64_at(b: &[u8], off: usize) -> u64 {
 /// Parses the file header. `b` is the beginning of the file.
 pub fn header(b: &[u8]) -> Result<Header, Bad> {
     if b.len() < EHDR_SIZE || b[..4] != *b"\x7fELF" {
-        return Err(Bad::Format);
+        return Err(Bad);
     }
     // 64-bit, little endian, current version.
     if b[4] != 2 || b[5] != 1 || b[6] != 1 {
-        return Err(Bad::Format);
+        return Err(Bad);
     }
     let kind = u16_at(b, 16);
     if (kind != 2 && kind != 3) || u16_at(b, 18) != 62 {
-        return Err(Bad::Format);
+        return Err(Bad);
     }
     let phnum = u16_at(b, 56) as usize;
     if u16_at(b, 54) as usize != PHDR_SIZE || phnum == 0 || phnum > MAX_PHDRS {
-        return Err(Bad::Format);
+        return Err(Bad);
     }
     let phoff = u64_at(b, 32);
     if phoff > i64::MAX as u64 - (MAX_PHDRS * PHDR_SIZE) as u64 {
-        return Err(Bad::Format);
+        return Err(Bad);
     }
     Ok(Header { pie: kind == 3, entry: u64_at(b, 24), phoff, phnum })
 }
@@ -119,11 +116,12 @@ pub fn segments(table: &[u8]) -> impl Iterator<Item = Segment> + '_ {
 /// Checks every segment and sums up the program's shape. `limit` is the end of
 /// the user half: nothing may reach it even before a load bias is added.
 pub fn layout(hdr: &Header, table: &[u8], limit: u64) -> Result<Layout, Bad> {
-    let mut out = Layout { start: u64::MAX, end: 0, brk: 0, align: PAGE, phdr: 0 };
+    let mut out = Layout { start: u64::MAX, end: 0, brk: 0, align: PAGE, phdr: 0, interpreter: None };
     let mut declared_phdr = None;
     for p in table.chunks_exact(PHDR_SIZE) {
         match u32_at(p, 0) {
-            PT_INTERP => return Err(Bad::NeedsInterpreter),
+            // The first one counts, as on Linux.
+            PT_INTERP if out.interpreter.is_none() => out.interpreter = Some((u64_at(p, 8), u64_at(p, 32))),
             PT_PHDR => declared_phdr = Some(u64_at(p, 16)),
             PT_LOAD => {
                 let align = u64_at(p, 48);
@@ -136,11 +134,11 @@ pub fn layout(hdr: &Header, table: &[u8], limit: u64) -> Result<Layout, Bad> {
     }
     for s in segments(table) {
         if s.filesz > s.memsz || s.offset % PAGE != s.vaddr % PAGE {
-            return Err(Bad::Format);
+            return Err(Bad);
         }
-        let end = s.vaddr.checked_add(s.memsz).ok_or(Bad::Format)?;
+        let end = s.vaddr.checked_add(s.memsz).ok_or(Bad)?;
         if end > limit || s.offset.checked_add(s.filesz).is_none_or(|e| e > i64::MAX as u64) {
-            return Err(Bad::Format);
+            return Err(Bad);
         }
         out.start = out.start.min(s.page_start());
         out.end = out.end.max(s.page_end());
@@ -151,7 +149,7 @@ pub fn layout(hdr: &Header, table: &[u8], limit: u64) -> Result<Layout, Bad> {
         }
     }
     if out.end == 0 {
-        return Err(Bad::Format);
+        return Err(Bad);
     }
     if let Some(at) = declared_phdr {
         out.phdr = at;
@@ -230,9 +228,10 @@ mod tests {
         assert_eq!((l.start, l.end, l.brk, l.phdr), (0, 0x9000, 0x8ff0, 64));
         // Misaligned offset, file part larger than memory part, wrap-around.
         for bad in [(1, 5, 1, 0, 1, 1, 4096), (1, 5, 0, 0, 2, 1, 4096), (1, 5, 0, u64::MAX - 4095, 1, 4096, 4096)] {
-            assert_eq!(layout(&hdr, &program(&[bad]), limit).unwrap_err(), Bad::Format);
+            assert_eq!(layout(&hdr, &program(&[bad]), limit).unwrap_err(), Bad);
         }
-        assert_eq!(layout(&hdr, &program(&[(3, 4, 0, 0, 1, 1, 1)]), limit).unwrap_err(), Bad::NeedsInterpreter);
-        assert_eq!(layout(&hdr, &program(&[]), limit).unwrap_err(), Bad::Format);
+        let t = program(&[(3, 4, 0x238, 0x238, 28, 28, 1), (1, 5, 0, 0, 0x2345, 0x2345, 4096)]);
+        assert_eq!(layout(&hdr, &t, limit).unwrap().interpreter, Some((0x238, 28)));
+        assert_eq!(layout(&hdr, &program(&[]), limit).unwrap_err(), Bad);
     }
 }
