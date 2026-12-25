@@ -151,7 +151,7 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
         424 => events::pidfd_send_signal(a[0], a[1], a[2], a[3]),
         434 => events::pidfd_open(a[0], a[1] as u32),
         441 => events::epoll_pwait2(a),
-        _ => match file::call(nr, a) {
+        _ => match file_call(nr, a) {
             Some(r) => r.map(|v| v as u64),
             None => {
                 kprintln!("system call {nr} does not exist here ({a:x?})");
@@ -159,6 +159,20 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
             }
         },
     })
+}
+
+fn file_call(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
+    loop {
+        match file::call(nr, a) {
+            // Nothing has happened yet.
+            Some(Err(Errno::ECOPYUP)) => {
+                if let Err(e) = vfs::provide() {
+                    return Some(Err(e));
+                }
+            }
+            r => return r,
+        }
+    }
 }
 
 /// Calls after which the kernel has to remember more than before. When memory is short they are

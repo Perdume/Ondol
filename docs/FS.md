@@ -84,7 +84,7 @@ unlink를 메모리에만 두면 응답까지 한 커밋이 전원 차단 뒤 �
 
 | 위치 | 뜻 |
 |---|---|
-| 0 | u32 mode(리눅스 값 그대로, 0이면 빈 자리) |
+| 0 | u32 mode(리눅스 값 그대로, 0이면 빈 자리). 폴더의 16번 비트는 "아래를 가림": OverlayFS의 위층에서 같은 이름의 아래층 폴더를 숨긴다(리눅스의 `trusted.overlay.opaque`). `Attr.mode`에는 안 보임 |
 | 4 | u32 nlink(디렉터리는 2 + 하위 디렉터리 수) |
 | 8, 12 | u32 uid, gid |
 | 16 | u64 size |
@@ -196,8 +196,8 @@ M은 한 트랜잭션의 블록 수 상한이다: `max_txn = min(500, J/2 − 2)
 |---|---|
 | `Errno(i32)` | 리눅스 errno 값. 커널의 `Errno`로는 숫자 그대로 옮김 |
 | `mount(disk, Limits { cache_pages }) -> (Fs, Recovery)` | 시각, 락, 잠들기는 형 인자 `Host`가 준다(아래). `cache_pages`는 캐시 상한 |
-| `Attr` | ino, mode, nlink, uid, gid, rdev, size, blocks(512바이트 단위), atime, mtime, ctime(ns), generation |
-| `SetAttr` | mode, uid, gid, atime, mtime 각각 Option. ctime은 스스로 바뀜 |
+| `Attr` | ino, mode, nlink, uid, gid, rdev, size, blocks(512바이트 단위), atime, mtime, ctime(ns), generation, opaque |
+| `SetAttr` | mode, uid, gid, atime, mtime, opaque(폴더만) 각각 Option. ctime은 스스로 바뀜 |
 | `lookup(dir, name) -> (Ino, kind)` | kind는 DT_* 값. 폴더 칸에서 읽으므로 inode를 보지 않음. `.`과 `..`도 됨. 없으면 ENOENT, dir이 폴더가 아니면 ENOTDIR |
 | `read(ino, off, &mut [u8])` | 파일 끝에서 0. 디렉터리면 EISDIR. 빠진 페이지는 이어진 32블록까지 미리 읽음. 내용 복사는 락 밖에서 |
 | `write(ino, off, &[u8])` | 쓴 만큼 돌려줌. 하나도 못 쓰면 ENOSPC·EFBIG. `O_APPEND`는 VFS가 `wlock`을 쥔 채 size를 읽어 off로 줌. 원본은 그사이 바뀌거나 캐시 페이지와 겹쳐도 되고, 한 번만 읽음 |

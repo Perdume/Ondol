@@ -117,6 +117,9 @@ impl Inode {
 
     /// The cached page with file page `page`: None for a hole, ENXIO behind the end of the file.
     pub fn page(&self, page: u64) -> Res<Option<Frame>> {
+        if let Some(real) = self.behind() {
+            return real.page(page);
+        }
         if page >= self.size().div_ceil(PAGE) {
             return Err(Errno::ENXIO);
         }

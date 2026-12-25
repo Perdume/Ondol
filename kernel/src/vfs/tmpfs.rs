@@ -117,6 +117,12 @@ pub struct TmpFs {
     files: KCell<Files>,
 }
 
+/// A number for a file system that is on no disk. Programs see it as that of the device.
+pub fn fresh_number() -> u32 {
+    static NEXT: AtomicU32 = AtomicU32::new(16);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The mounted ones. Whoever mounts them keeps them.
 static ALL: KCell<BTreeMap<u32, Weak<TmpFs>>> = KCell::new(BTreeMap::new());
 
@@ -166,6 +172,8 @@ impl Dir {
 struct Attr {
     /// Permissions only.
     mode: u32,
+    /// See `ondol_fs::Attr`.
+    opaque: bool,
     nlink: u32,
     uid: u32,
     gid: u32,
@@ -194,7 +202,6 @@ impl Drop for Tmp {
 
 impl TmpFs {
     pub fn new(o: &Options) -> Res<Arc<TmpFs>> {
-        static NEXT: AtomicU32 = AtomicU32::new(16);
         let half = frame::total_pages() as u64 / 2;
         let room = Arc::new(Room {
             most_pages: AtomicU64::new(o.pages.unwrap_or(half)),
@@ -202,7 +209,7 @@ impl TmpFs {
             most_files: AtomicU64::new(o.files.unwrap_or(half)),
             files: AtomicU64::new(0),
         });
-        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let number = fresh_number();
         let files = KCell::new(Files { by_number: BTreeMap::new(), last: ROOT });
         let fs = Arc::new(TmpFs { number, room, files });
         fs.enter(ROOT, S_IFDIR | o.mode.unwrap_or(0o1777), 0, (o.uid.unwrap_or(0), o.gid.unwrap_or(0)), ROOT, Vec::new())?;
@@ -258,7 +265,7 @@ impl TmpFs {
         take_one(&self.room.files, &self.room.most_files)?;
         let (t, kind) = (now(), mode & S_IFMT);
         let nlink = if kind == S_IFDIR { 2 } else { 1 };
-        let attr = Attr { mode: mode & 0o7777, nlink, uid: owner.0, gid: owner.1, atime: t, mtime: t, ctime: t };
+        let attr = Attr { mode: mode & 0o7777, opaque: false, nlink, uid: owner.0, gid: owner.1, atime: t, mtime: t, ctime: t };
         let size = link.len() as u64;
         let tmp = Box::new(Tmp {
             fs: Arc::downgrade(self),
@@ -478,6 +485,7 @@ impl TmpFs {
         self.on(ino, |t| {
             t.attr.with(|a| {
                 a.mode = set.mode.map_or(a.mode, |m| m & 0o7777);
+                a.opaque = set.opaque.unwrap_or(a.opaque);
                 a.uid = set.uid.unwrap_or(a.uid);
                 a.gid = set.gid.unwrap_or(a.gid);
                 a.atime = set.atime.unwrap_or(a.atime);
@@ -485,6 +493,10 @@ impl TmpFs {
                 a.ctime = now();
             })
         })
+    }
+
+    pub fn is_opaque(&self, ino: Ino) -> Res<bool> {
+        self.on(ino, |t| t.attr.get().opaque)
     }
 
     pub fn readlink(&self, ino: Ino) -> Res<Vec<u8>> {

@@ -102,7 +102,7 @@ pub fn mmap([addr, len, prot, flags, fd, off]: [u64; 6]) -> Res<u64> {
         return Err(Errno::EPERM);
     }
     let back = match file.map_kind() {
-        MapKind::File => Backing::File { file: file.clone(), off, valid: u64::MAX },
+        MapKind::File => Backing::File { file: file.for_mapping(), off, valid: u64::MAX },
         MapKind::Zero => Backing::Anon,
         MapKind::No => return Err(Errno::ENODEV),
     };

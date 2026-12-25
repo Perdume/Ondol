@@ -159,7 +159,7 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
         let n = self.run(|core| core.inode(ino))?;
         Ok(Attr {
             ino,
-            mode: n.mode,
+            mode: n.mode & !OPAQUE,
             nlink: n.nlink,
             uid: n.uid,
             gid: n.gid,
@@ -170,6 +170,7 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
             mtime: n.mtime,
             ctime: n.ctime,
             generation: n.generation,
+            opaque: n.mode & OPAQUE != 0,
         })
     }
 
@@ -179,7 +180,10 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
             core.begin(1, 0)?;
             let mut n = core.inode(ino)?;
             if let Some(mode) = set.mode {
-                n.mode = n.kind() | mode & 0o7777;
+                n.mode = n.mode & (S_IFMT | OPAQUE) | mode & 0o7777;
+            }
+            if let Some(opaque) = set.opaque.filter(|_| n.is_dir()) {
+                n.mode = n.mode & !OPAQUE | if opaque { OPAQUE } else { 0 };
             }
             n.uid = set.uid.unwrap_or(n.uid);
             n.gid = set.gid.unwrap_or(n.gid);

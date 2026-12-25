@@ -20,6 +20,7 @@ mod memfile;
 mod mount;
 mod nsfile;
 mod ops;
+mod overlay;
 mod path;
 mod place;
 pub mod poll;
@@ -36,6 +37,8 @@ pub use inode::{Exe, Inode, MapKind, Stat};
 pub use file::open_console;
 pub use mount::MountNs;
 pub use nsfile::setns;
+pub use overlay::provide;
+pub(crate) use overlay::{Layers, Paths};
 pub use path::open_program;
 pub use place::Place;
 
@@ -180,6 +183,10 @@ pub fn init() {
 pub fn tick() {
     if UNCLOSED.load(Ordering::Acquire) != 0 {
         finish();
+    }
+    if overlay::is_crowded() {
+        overlay::tidy();
+        return tick();
     }
     if volume::may_retire() {
         volume::retire();

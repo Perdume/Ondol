@@ -90,6 +90,8 @@ impl Errno {
     pub const ERESTARTNOHAND: Errno = Errno(514);
     /// Like ERESTARTNOHAND, but the call keeps the end time it computed first.
     pub const ERESTART_BLOCK: Errno = Errno(516);
+    /// A file in an overlay has to be copied first: `vfs::provide`. Then the call begins again.
+    pub const ECOPYUP: Errno = Errno(520);
 
     pub fn name(self) -> &'static str {
         match self {

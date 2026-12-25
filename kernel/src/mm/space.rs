@@ -773,7 +773,7 @@ impl Space {
             if let Back::File { file, shared: true, .. } = &v.back
                 && flags & SYNC != 0
             {
-                file.fsync()?;
+                file.pages().fsync()?;
             }
             Ok(())
         })
@@ -1325,7 +1325,7 @@ impl Inner {
                 *if old.slot().is_some() { &mut away } else { &mut gone } += 1;
                 match &v.back {
                     Back::File { file, off, .. } if old.0 & DIRECT != 0 => {
-                        trash.direct.push((file.inode.clone(), (off + (va - v.start)) / PAGE, take(old)));
+                        trash.direct.push((file.pages().clone(), (off + (va - v.start)) / PAGE, take(old)));
                     }
                     _ => discard(old),
                 }
@@ -1639,7 +1639,7 @@ impl Inner {
                 let window = va & !(FAULT_AROUND * PAGE - 1);
                 let whole = v.start.saturating_add(valid & !(PAGE - 1)).min(v.end);
                 let around = window.max(v.start)..(window + FAULT_AROUND * PAGE).min(whole);
-                let (inode, idx) = (file.inode.clone(), (off + pos) / PAGE);
+                let (inode, idx) = (file.pages().clone(), (off + pos) / PAGE);
                 // Before the page is looked up: a cut in between shows as another number.
                 let epoch = inode.epoch();
                 return self.step_file(va, prot, Want { inode, idx, how, seq: self.seq, epoch, around }, spare);
@@ -1923,7 +1923,7 @@ impl Inner {
         while let Some(v) = self.map.next(at) {
             at = v.end;
             if let Back::File { file, off, valid, .. } = &v.back
-                && Arc::ptr_eq(&file.inode, inode)
+                && Arc::ptr_eq(file.pages(), inode)
             {
                 let from = v.start + (first * PAGE).saturating_sub(*off);
                 let to = v.end.min(v.start.saturating_add(*valid));
@@ -2074,7 +2074,7 @@ impl Inner {
             let v = self.map.next(at)?;
             if let Back::File { file, off, shared: true, .. } = &v.back {
                 let lo = v.start.max(at);
-                return Some((lo..v.end.min(lo + 64 * PAGE), file.inode.clone(), (off + (lo - v.start)) / PAGE));
+                return Some((lo..v.end.min(lo + 64 * PAGE), file.pages().clone(), (off + (lo - v.start)) / PAGE));
             }
             at = v.end;
         }

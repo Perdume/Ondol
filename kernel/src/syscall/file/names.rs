@@ -7,9 +7,10 @@ use crate::mm::swap;
 use crate::proc::{self, Cred};
 use crate::vfs::abi::*;
 use crate::vfs::{
-    self, Base, File, Found, Last, Names, Node, Opening, PATH_MAX, Place, Request, Spot, Target, Want, access_of, change, check_ours, check_uncovered, find_or_create, is_handed_in,
+    self, Base, File, Found, Last, Layers, Names, Node, Opening, PATH_MAX, Paths, Place, Request, Spot, Target, Want, access_of, change, check_ours, check_uncovered, find_or_create, is_handed_in,
     group_for, make, may, may_add, may_change_dir, names, open_node, stat_node, walk,
 };
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -519,6 +520,8 @@ pub fn mount(what: u64, target: u64, kind: u64, flags: u64, data: u64) -> Res {
     const BIND: u64 = 4096;
     const MOVE: u64 = 8192;
     const REMOUNT: u64 = 32;
+    /// Changes how a mount passes others on.
+    const OTHER: u64 = 15 << 17;
     let string = |va: u64| if va == 0 { Ok(Vec::new()) } else { space().cstr(va, PATH_MAX) };
     let (kind, what, data) = (string(kind)?, string(what)?, string(data)?);
     let at = place_at(AT_FDCWD, &path_arg(target, 0)?, Want::Follow)?;
@@ -530,8 +533,19 @@ pub fn mount(what: u64, target: u64, kind: u64, flags: u64, data: u64) -> Res {
         true => Some(place_at(AT_FDCWD, &what, Want::Follow)?),
         false => None,
     };
-    vfs::mount(at, from, &Request { what: &what, kind: &kind, flags, data: &data })?;
+    let plain = flags & (BIND | MOVE | REMOUNT | OTHER) == 0;
+    let layers = if plain && kind == b"overlay" { Some(layers(&data)?) } else { None };
+    vfs::mount(at, from, Request { what: &what, kind: &kind, flags, data: &data, layers })?;
     Ok(0)
+}
+
+/// What the options of an overlay lead to.
+fn layers(data: &[u8]) -> Res<Layers> {
+    let find = |p: &Vec<u8>| place_at(AT_FDCWD, p, Want::Follow);
+    let paths = Paths::parse(data)?;
+    let lower = paths.lower.iter().map(find).collect::<Res<_>>()?;
+    let upper = paths.upper.as_ref().map(|(u, w)| Ok::<_, Errno>((find(u)?, find(w)?))).transpose()?;
+    Ok(Layers { lower, upper, options: String::from_utf8_lossy(data).into_owned() })
 }
 
 pub fn umount(target: u64, flags: u32) -> Res {

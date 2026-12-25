@@ -8,7 +8,7 @@ use super::lock::Locks;
 use super::place::Place;
 use super::proc::PNode;
 use super::tmpfs::{self, Tmp};
-use super::{CLOSING, Handle, Ino, edit, path, volume};
+use super::{CLOSING, Handle, Ino, edit, overlay, path, volume};
 use crate::errno::{Errno, Res};
 use crate::mm::memcg::Charge;
 use crate::mm::user::{Pinned, Uio};
@@ -34,6 +34,8 @@ pub enum Node {
     Disk(u32, Ino),
     /// A file of a tmpfs, whose number comes first.
     Tmp(u32, Ino),
+    /// A file of an overlay, whose number comes first.
+    Over(u32, u64),
     /// Something that is made up when somebody looks. The number says whom a /proc shows: `proc::PidNs::view`.
     Proc(u32, PNode),
 }
@@ -95,6 +97,8 @@ pub(super) enum Data {
     No,
     Tmp(Box<Tmp>),
     Disk(Handle),
+    /// In another inode, `Inode::behind`, which changes when the file is copied.
+    Over(Arc<overlay::Entry>),
 }
 
 /// A name in a directory. It follows the file when that is renamed.
@@ -138,6 +142,7 @@ pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
     let (on, ino) = match node {
         Node::Proc(_, p) => return Ok(Arc::new(Inode::new(node, p.mode() & S_IFMT, p.rdev(), 0, Data::No)?)),
         Node::Tmp(fs, ino) => return tmpfs::of(fs)?.get(ino),
+        Node::Over(fs, id) => return overlay::of(fs)?.entry(id)?.inode(),
         Node::Disk(on, ino) => (on, ino),
     };
     loop {
@@ -174,7 +179,7 @@ pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
 fn known(node: Node) -> Option<Arc<Inode>> {
     match node {
         Node::Disk(on, ino) => TABLE.with(|t| t.inodes.get(&(on, ino)).and_then(Weak::upgrade)),
-        Node::Tmp(fs, ino) => tmpfs::of(fs).and_then(|fs| fs.get(ino)).ok(),
+        Node::Tmp(..) | Node::Over(..) => inode_of(node).ok(),
         Node::Proc(..) => None,
     }
 }
@@ -222,6 +227,7 @@ pub(crate) fn stat_node(node: Node) -> Res<Stat> {
     match node {
         Node::Disk(on, ino) => disk_stat(on, ino),
         Node::Tmp(fs, ino) => tmpfs::of(fs)?.get(ino)?.stat(),
+        Node::Over(fs, id) => overlay::of(fs)?.entry(id)?.stat(),
         Node::Proc(view, p) => p.stat(view),
     }
 }
@@ -267,6 +273,23 @@ impl Inode {
         }
     }
 
+    /// The inode with the contents, if it is another one.
+    pub(super) fn behind(&self) -> Option<Arc<Inode>> {
+        match &self.data {
+            Data::Over(e) => Some(e.real()),
+            _ => None,
+        }
+    }
+
+    /// Before the contents change: in an overlay they have to be in the upper layer. No lock of the file system
+    /// may be held. Without `contents` they will be cut to nothing anyway.
+    pub fn make_own(&self, contents: bool) -> Res<()> {
+        match &self.data {
+            Data::Over(e) => e.copy_up(contents),
+            _ => Ok(()),
+        }
+    }
+
     /// Its volume, and its number there.
     pub(super) fn disk(&self) -> Res<(&Handle, Ino)> {
         match (&self.data, self.node) {
@@ -298,25 +321,33 @@ impl Inode {
         match self.node {
             Node::Disk(on, ino) => (disk_dev(on) as u64, ino as u64),
             Node::Tmp(fs, ino) => (makedev(0, fs) as u64, ino as u64),
+            Node::Over(fs, id) => match &self.data {
+                Data::Over(e) => e.dev_ino(),
+                _ => (makedev(0, fs) as u64, id),
+            },
             Node::Proc(view, p) => (p.fs().dev as u64, p.ino(view)),
         }
     }
 
     pub fn stat(&self) -> Res<Stat> {
-        match self.tmp() {
-            Some(t) => Ok(t.stat(self)),
-            None => stat_node(self.node),
+        match &self.data {
+            Data::Tmp(t) => Ok(t.stat(self)),
+            Data::Over(e) => e.stat(),
+            _ => stat_node(self.node),
         }
     }
 
     /// The length of a regular file.
     pub fn size(&self) -> u64 {
-        self.size.load(Ordering::Acquire)
+        match self.behind() {
+            Some(real) => real.size(),
+            None => self.size.load(Ordering::Acquire),
+        }
     }
 
     pub fn map_kind(&self) -> MapKind {
         match (self.kind, self.node) {
-            (S_IFREG, Node::Disk(..) | Node::Tmp(..)) => MapKind::File,
+            (S_IFREG, Node::Disk(..) | Node::Tmp(..) | Node::Over(..)) => MapKind::File,
             (S_IFCHR, _) if self.rdev == makedev(1, 5) => MapKind::Zero,
             _ => MapKind::No,
         }
@@ -326,6 +357,7 @@ impl Inode {
     pub fn fsync(&self) -> Res<()> {
         match self.node {
             Node::Tmp(..) => Ok(()),
+            Node::Over(..) => self.behind().map_or(Ok(()), |real| real.fsync()),
             _ => {
                 let (fs, ino) = self.disk()?;
                 Ok(fs.fsync(ino)?)
@@ -335,6 +367,9 @@ impl Inode {
 
     /// Reads into kernel memory; used by exec.
     pub fn read_at(&self, off: u64, buf: &mut [u8]) -> Res {
+        if let Some(real) = self.behind() {
+            return real.read_at(off, buf);
+        }
         let mut done = 0;
         while done < buf.len() {
             let at = off + done as u64;
@@ -359,6 +394,9 @@ impl Inode {
     pub fn read_uio(&self, u: &mut Uio, off: u64) -> Res {
         if !self.has_data() {
             return Err(Errno::EINVAL);
+        }
+        if let Some(real) = self.behind() {
+            return real.read_uio(u, off);
         }
         // The end is checked before the user's memory: reading there returns 0 even with a bad buffer.
         let end = self.size();
@@ -396,6 +434,9 @@ impl Inode {
     pub fn write_uio(&self, u: &mut Uio, off: Option<u64>, sync: bool) -> Res<(usize, u64)> {
         if !self.has_data() {
             return Err(Errno::EINVAL);
+        }
+        if let Some(real) = self.behind() {
+            return real.write_uio(u, off, sync);
         }
         let one_writer = self.wlock.lock();
         let start = off.unwrap_or_else(|| self.size());
@@ -470,6 +511,40 @@ impl Inode {
         Ok(n)
     }
 
+    /// Fills a new file, which nobody else has yet, with what is in another one, and makes it permanent.
+    pub(super) fn fill_from(self: &Arc<Self>, from: &Inode) -> Res<()> {
+        const PAGES: u64 = (AT_ONCE / PAGE) as u64;
+        let end = from.size();
+        for first in (0..end.div_ceil(PAGE as u64)).step_by(PAGES as usize) {
+            if proc::breathe() {
+                return Err(Errno::EINTR);
+            }
+            let some = (first..end.div_ceil(PAGE as u64).min(first + PAGES)).map(|i| from.page(i));
+            let some: Vec<_> = some.collect::<Res<_>>()?;
+            if some.iter().all(Option::is_none) {
+                continue; // it stays a hole
+            }
+            let some: Vec<_> = some.into_iter().map(|p| p.unwrap_or_else(mm::frame::zero_page)).collect();
+            let at = first * PAGE as u64;
+            let mut left = (end - at).min(AT_ONCE as u64) as usize;
+            let mut parts = Vec::with_capacity(some.len());
+            for f in &some {
+                let n = left.min(PAGE);
+                parts.push(&f.bytes()[..n]);
+                left -= n;
+            }
+            let want: usize = parts.iter().map(|p| p.len()).sum();
+            if self.store(at, &parts)? != want {
+                return Err(Errno::ENOSPC);
+            }
+            self.size.store(at + want as u64, Ordering::Release);
+        }
+        if end != self.size() {
+            self.truncate(end)?;
+        }
+        if end > 0 { self.fsync() } else { Ok(()) }
+    }
+
     /// Writing by anyone but root takes the set-ID bits away.
     fn drop_privileges(&self) -> Res<()> {
         let is_clean = |mode| without_set_id(mode) == mode;
@@ -485,6 +560,9 @@ impl Inode {
     pub fn truncate(self: &Arc<Self>, len: u64) -> Res<()> {
         if !self.has_data() {
             return Err(Errno::EINVAL);
+        }
+        if let Some(real) = self.behind() {
+            return real.truncate(len);
         }
         let _one_writer = self.wlock.lock();
         let old = self.size();
@@ -518,13 +596,16 @@ impl Inode {
     /// `truncate` for somebody who has not opened the file for writing.
     pub fn truncate_unopened(self: &Arc<Self>, len: u64) -> Res<()> {
         self.begin_write()?;
-        let r = self.truncate(len);
+        let r = self.make_own(len > 0).and_then(|()| self.truncate(len));
         self.end_write();
         r
     }
 
     /// Grows the file to `len` if it is shorter, checking that the space is there.
     pub fn allocate(&self, off: u64, len: u64, keep_size: bool) -> Res<()> {
+        if let Some(real) = self.behind() {
+            return real.allocate(off, len, keep_size);
+        }
         let _one_writer = self.wlock.lock();
         let end = off.checked_add(len).filter(|&e| e <= i64::MAX as u64).ok_or(Errno::EFBIG)?;
         if end > path::file_size_limit() {

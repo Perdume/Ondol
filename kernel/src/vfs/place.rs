@@ -32,6 +32,8 @@ pub struct Place {
     pub inode: Arc<Inode>,
     /// Not known for whoever came by `.` or `..`. A directory does not need it.
     pub(super) name: Option<Arc<Name>>,
+    /// For a mapping of a file in an overlay: the inode with the pages. A mapping stays with that one.
+    pages: Option<Arc<Inode>>,
 }
 
 impl Deref for Place {
@@ -61,14 +63,14 @@ impl<'a> Spot<'a> {
             Last::Name(n) => Some(inode.called(dir, n)),
             _ => None,
         };
-        Ok(Arc::new(Place { mount: self.mount.clone(), inode, name }))
+        Ok(Arc::new(Place { mount: self.mount.clone(), inode, name, pages: None }))
     }
 }
 
 impl Place {
     /// The root of a mount.
     pub fn root_of(mount: &Arc<Mount>) -> Arc<Place> {
-        Arc::new(Place { mount: mount.clone(), inode: mount.top.clone(), name: None })
+        Arc::new(Place { mount: mount.clone(), inode: mount.top.clone(), name: None, pages: None })
     }
 
     pub(crate) fn spot(&self) -> Spot<'_> {
@@ -77,7 +79,20 @@ impl Place {
 
     /// The same file in the copy of its mount.
     pub(super) fn moved_to(&self, mount: Arc<Mount>) -> Arc<Place> {
-        Arc::new(Place { mount, inode: self.inode.clone(), name: self.name.clone() })
+        Arc::new(Place { mount, inode: self.inode.clone(), name: self.name.clone(), pages: self.pages.clone() })
+    }
+
+    /// The same for a mapping.
+    pub fn for_mapping(self: &Arc<Self>) -> Arc<Place> {
+        match self.inode.behind() {
+            None => self.clone(),
+            pages => Arc::new(Place { mount: self.mount.clone(), inode: self.inode.clone(), name: self.name.clone(), pages }),
+        }
+    }
+
+    /// The inode with the pages that a mapping shows.
+    pub fn pages(&self) -> &Arc<Inode> {
+        self.pages.as_ref().unwrap_or(&self.inode)
     }
 
     /// The path for people to read, as in /proc/PID/{exe,maps,fd}. A name that no longer leads here is marked.

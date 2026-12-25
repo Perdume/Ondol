@@ -484,6 +484,10 @@ pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
             if st.writable() {
                 file.mount.begin_write()?;
                 file.begin_write().inspect_err(|_| file.mount.end_write())?;
+                file.make_own(flags & O_TRUNC == 0).inspect_err(|_| {
+                    file.end_write();
+                    file.mount.end_write();
+                })?;
             }
             Ok(Arc::new(RegFile { st, file, pos: SleepMutex::new(0) }))
         }

@@ -763,3 +763,25 @@ fn reading_a_long_file_takes_few_requests() {
     let n = disk.state().reads;
     assert!(n < 40, "{n} requests for 512 blocks");
 }
+
+#[test]
+fn opaque_directories() {
+    let (disk, fs) = fresh(1024);
+    let d = fs.mkdir(ROOT, b"d", 0o755, 0, 0).unwrap();
+    let f = fs.create(ROOT, b"f", 0o644, 0, 0, 0).unwrap();
+    let opaque = |on| SetAttr { opaque: Some(on), ..Default::default() };
+    assert!(!fs.attr(d).unwrap().opaque);
+    fs.set_attr(d, &opaque(true)).unwrap();
+    fs.set_attr(f, &opaque(true)).unwrap();
+    // It does not show in the mode, and a new mode does not end it.
+    fs.set_attr(d, &SetAttr { mode: Some(0o1700), ..Default::default() }).unwrap();
+    let a = fs.attr(d).unwrap();
+    assert_eq!((a.mode, a.opaque), (0o041700, true));
+    assert!(!fs.attr(f).unwrap().opaque, "only directories can be");
+    fs.unmount().unwrap();
+    let (_, fs, _) = remount(disk.image());
+    assert!(fs.attr(d).unwrap().opaque);
+    fs.set_attr(d, &opaque(false)).unwrap();
+    assert_eq!(fs.attr(d).unwrap().mode, 0o041700);
+    assert!(!fs.attr(d).unwrap().opaque);
+}

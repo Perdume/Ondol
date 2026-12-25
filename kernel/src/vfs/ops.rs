@@ -5,7 +5,7 @@
 
 use super::abi::*;
 use super::inode::renamed;
-use super::{Entry, Handle, Names, Node, stat_node, tmpfs, volume};
+use super::{Entry, Handle, Names, Node, overlay, stat_node, tmpfs, volume};
 use crate::errno::{Errno, Res};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -32,6 +32,7 @@ impl Names {
                 let (ino, kind) = tmpfs::of(fs)?.lookup(d, name)?;
                 (Node::Tmp(fs, ino), kind)
             }
+            Node::Over(fs, d) => overlay::of(fs)?.find(self, d, name)?,
             Node::Proc(view, p) => {
                 let c = p.lookup(view, name).ok_or(Errno::ENOENT)?;
                 (Node::Proc(view, c), c.mode() & S_IFMT)
@@ -44,6 +45,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, volume(on)?.lookup(d, b"..")?.0),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.parent(d)?),
+            Node::Over(fs, d) => overlay::of(fs)?.above(d)?,
             Node::Proc(view, p) => Node::Proc(view, p.parent()),
         })
     }
@@ -67,6 +69,9 @@ impl Names {
         }
         if stat_node(node)?.nlink == 0 {
             return Err(Errno::ENOENT);
+        }
+        if let Node::Over(fs, id) = node {
+            return overlay::of(fs)?.name_of(id);
         }
         let up = self.above(node)?;
         let name = match (up, node) {
@@ -96,6 +101,7 @@ impl Names {
                 volume(on)?.readdir(d, cookie, &mut |name, i, dt, next| each(name, i as u64, dt, next))?;
             }
             Node::Tmp(fs, d) => tmpfs::of(fs)?.readdir(d, cookie, each)?,
+            Node::Over(fs, d) => overlay::of(fs)?.list(self, d, cookie, each)?,
             Node::Proc(view, p) => {
                 for (name, node, cookie) in p.list(view)?.into_iter().filter(|e| e.2 > cookie) {
                     if !each(&name, node.ino(view), dt_of(node.mode()), cookie) {
@@ -112,6 +118,7 @@ impl Names {
         match node {
             Node::Disk(on, ino) => Ok(volume(on)?.readlink(ino)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.readlink(ino),
+            Node::Over(fs, id) => overlay::of(fs)?.readlink(self, id),
             Node::Proc(view, p) => p.readlink(view),
         }
     }
@@ -121,6 +128,9 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.create(d, name, mode, rdev, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, mode, rdev, owner, b"")?),
+            // That would be a whiteout.
+            Node::Over(..) if mode & S_IFMT == S_IFCHR && rdev == 0 => return Err(Errno::EPERM),
+            Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.create(dir, name, mode, rdev, owner))?,
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -129,6 +139,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.mkdir(d, name, mode, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFDIR | mode, 0, owner, b"")?),
+            Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.mkdir(dir, name, mode, owner))?,
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -137,6 +148,7 @@ impl Names {
         Ok(match dir {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.symlink(d, name, target, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFLNK | 0o777, 0, owner, target)?),
+            Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.symlink(dir, name, target, owner))?,
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -145,6 +157,7 @@ impl Names {
         match (file, dir) {
             (Node::Disk(a, i), Node::Disk(b, d)) if a == b => Ok(self.on_disk(a)?.link(i, d, name)?),
             (Node::Tmp(a, i), Node::Tmp(b, d)) if a == b => tmpfs::of(a)?.link(i, d, name),
+            (Node::Over(a, i), Node::Over(b, d)) if a == b => overlay::of(a)?.link(self, i, d, name),
             _ => Err(Errno::EXDEV),
         }
     }
@@ -153,6 +166,7 @@ impl Names {
         match dir {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.unlink(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.unlink(d, name),
+            Node::Over(fs, d) => overlay::of(fs)?.unlink(self, d, name),
             Node::Proc(..) => Err(Errno::EPERM),
         }
     }
@@ -161,6 +175,7 @@ impl Names {
         match dir {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.rmdir(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.rmdir(d, name),
+            Node::Over(fs, d) => overlay::of(fs)?.rmdir(self, d, name),
             Node::Proc(..) => Err(Errno::EPERM),
         }
     }
@@ -172,6 +187,7 @@ impl Names {
         match (from.0, to.0) {
             (Node::Disk(on, a), Node::Disk(o, b)) if on == o => self.on_disk(on)?.rename(a, from.1, b, to.1, flags)?,
             (Node::Tmp(a, d), Node::Tmp(b, e)) if a == b => tmpfs::of(a)?.rename((d, from.1), (e, to.1), flags)?,
+            (Node::Over(a, d), Node::Over(b, e)) if a == b => overlay::of(a)?.rename(self, (d, from.1), (e, to.1), flags)?,
             (Node::Proc(..), Node::Proc(..)) => return Err(Errno::EPERM),
             _ => return Err(Errno::EXDEV),
         }
@@ -186,8 +202,22 @@ impl Names {
         match node {
             Node::Disk(on, ino) => Ok(volume(on)?.set_attr(ino, set)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.set_attr(ino, set),
+            Node::Over(fs, id) => overlay::of(fs)?.set_attr(self, id, set),
             Node::Proc(..) => Err(Errno::EPERM),
         }
+    }
+
+    /// Does this directory of an upper layer hide what is below it?
+    pub fn is_opaque(&self, node: Node) -> Res<bool> {
+        Ok(match node {
+            Node::Disk(on, ino) => volume(on)?.attr(ino)?.opaque,
+            Node::Tmp(fs, ino) => tmpfs::of(fs)?.is_opaque(ino)?,
+            _ => false,
+        })
+    }
+
+    pub fn set_opaque(&self, node: Node) -> Res<()> {
+        self.set_attr(node, &SetAttr { opaque: Some(true), ..Default::default() })
     }
 
     /// The number that tells the kind of file system, and how full it is.
@@ -196,6 +226,7 @@ impl Names {
         Ok(match node {
             Node::Disk(on, _) => (ONDOL, volume(on)?.statfs()),
             Node::Tmp(fs, _) => (tmpfs::MAGIC, tmpfs::of(fs)?.statfs()),
+            Node::Over(fs, _) => (overlay::MAGIC, overlay::of(fs)?.statfs(self)?),
             Node::Proc(_, p) => (p.fs().magic, StatFs::default()),
         })
     }

@@ -5,6 +5,7 @@
 
 use super::abi::*;
 use super::inode::{Inode, Name, inode_of};
+use super::overlay::{self, Layers, Mounted, OverFs};
 use super::place::{Place, Spot};
 use super::proc as pseudo;
 use super::tmpfs::{self, Options, TmpFs};
@@ -64,6 +65,7 @@ enum Source {
     Lasting(#[allow(dead_code, reason = "keeps it there")] Arc<PidNs>),
     Disk(Handle),
     Memory(Arc<TmpFs>),
+    Over(Arc<Mounted>),
 }
 
 pub struct Mount {
@@ -120,6 +122,7 @@ impl Mount {
         match self.top.node {
             Node::Disk(_, ino) => ino == ondol_fs::ROOT,
             Node::Tmp(_, ino) => ino == tmpfs::ROOT,
+            Node::Over(_, id) => id == overlay::ROOT,
             Node::Proc(_, p) => p.is_root(),
         }
     }
@@ -396,6 +399,8 @@ pub(crate) struct Request<'a> {
     pub kind: &'a [u8],
     pub flags: u64,
     pub data: &'a [u8],
+    /// For an overlay.
+    pub layers: Option<Layers>,
 }
 
 const REMOUNT: u64 = 32;
@@ -427,8 +432,17 @@ pub(crate) fn is_handed_in(at: &Place) -> bool {
 }
 
 /// `mount`. `at` is the directory, `from` the other path if the flags ask for one.
-pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Res<()> {
+pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: Request) -> Res<()> {
     let ns = my_ns();
+    // This one takes the lock itself.
+    let over = match r.layers {
+        Some(l) => {
+            // Those that nobody uses any more must not stand in the way.
+            while end_one() {}
+            Some(OverFs::new(l)?)
+        }
+        None => None,
+    };
     if r.kind == DISK_FS
         && let Some(disk) = from.as_ref().and_then(|f| disk_of(f.rdev()).ok())
     {
@@ -456,6 +470,12 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Re
         }
         if let Source::Disk(v) = &at.mount.source
             && v.read_only
+            && flags & RDONLY == 0
+        {
+            return Err(Errno::EROFS);
+        }
+        if let Source::Over(m) = &at.mount.source
+            && m.0.is_read_only()
             && flags & RDONLY == 0
         {
             return Err(Errno::EROFS);
@@ -513,6 +533,11 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Re
         b"tmpfs" => {
             let fs = TmpFs::new(&Options::parse(r.data)?)?;
             Mount::new(fs.root()?, None, Source::Memory(fs), what.into(), flags)
+        }
+        b"overlay" => {
+            let fs = over.ok_or(Errno::EINVAL)?;
+            let flags = flags | if fs.is_read_only() { RDONLY } else { 0 };
+            Mount::new(fs.root()?, None, Source::Over(Arc::new(Mounted(fs))), what.into(), flags)
         }
         DISK_FS => {
             let from = from.ok_or(Errno::EINVAL)?;
@@ -654,6 +679,7 @@ fn lines(ns: &MountNs, root: &Place) -> Vec<Line> {
         }
         let (kind, options) = match (&m.source, m.top.node) {
             (Source::Memory(fs), _) => ("tmpfs", fs.options()),
+            (Source::Over(m), _) => ("overlay", m.0.options()),
             (_, Node::Proc(_, p)) => (p.fs().name, String::new()),
             _ => ("ondolfs", "dirsync,noatime".into()),
         };

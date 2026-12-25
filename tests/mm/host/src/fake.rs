@@ -690,6 +690,13 @@ pub mod vfs {
         pub fn new(kind: MapKind) -> Arc<Place> {
             Arc::new(Place { inode: Inode::new(kind), mount: Mount })
         }
+        /// Only a file of an overlay has its pages elsewhere.
+        pub fn pages(&self) -> &Arc<Inode> {
+            &self.inode
+        }
+        pub fn for_mapping(self: &Arc<Place>) -> Arc<Place> {
+            self.clone()
+        }
     }
 
     /// A file that is nothing but its page cache, with the promises of FS.md section 4.

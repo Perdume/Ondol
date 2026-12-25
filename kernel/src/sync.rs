@@ -83,6 +83,11 @@ impl<T> KCell<T> {
         }
     }
 
+    /// Nobody else can have it.
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
     /// Lends the content to `f`, which must not sleep and must not come back to this cell.
     #[track_caller]
     #[inline]

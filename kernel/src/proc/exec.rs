@@ -176,6 +176,7 @@ impl Object {
     }
 
     fn map(&self, space: &Space, bias: u64) -> Res<()> {
+        let file = self.file.for_mapping();
         for s in elf::segments(&self.table) {
             let start = s.page_start();
             let mut prot = Prot::NONE;
@@ -190,7 +191,7 @@ impl Object {
             } else {
                 // Behind `valid` the mapping reads as zeros: that is the bss.
                 let valid = if s.filesz == s.memsz { u64::MAX } else { in_page + s.filesz };
-                Backing::File { file: Arc::clone(&self.file), off: s.offset - in_page, valid }
+                Backing::File { file: file.clone(), off: s.offset - in_page, valid }
             };
             space.map(bias.wrapping_add(start), s.page_end() - start, prot, MapFlags::FIXED, back)?;
         }
