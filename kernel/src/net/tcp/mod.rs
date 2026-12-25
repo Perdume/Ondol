@@ -16,12 +16,12 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use self::segment::*;
 use self::sock::TcpSock;
-pub use self::sock::{new, orphans, show};
+pub use self::sock::{MOST_WAITING, listeners, new, orphans, show};
 use self::tcb::{MS, NEVER, SECOND, State, Tcb, Verdict, WAIT};
 use super::ip::{self, Head, Trouble, count};
 use super::packet::{be32, checksum_with};
 use super::udp::overlap;
-use super::{End, Ip, NetNs, Packet, wake_by};
+use super::{End, Ip, NetNs, Packet};
 use crate::arch::now_ns;
 use crate::sync::KCell;
 use crate::vfs::abi::NEWS_IN;
@@ -89,7 +89,7 @@ impl Table {
         let bound = self.bound.get(&port).into_iter().flatten().filter(|b| !core::ptr::eq(&*b.sock, sock)).any(|b| {
             let theirs = b.sock.common.get();
             let shared = o.reuse_port && theirs.reuse_port && sock.common.uid == b.sock.common.uid;
-            let both = o.reuse_address && theirs.reuse_address && !(b.listening && listening) && !(b.listening && !shared);
+            let both = o.reuse_address && theirs.reuse_address && !b.listening;
             !(shared || both) && overlap((ip, only6), (b.ip, b.sock.only6()))
         });
         bound

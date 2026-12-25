@@ -227,7 +227,7 @@ impl UnixSock {
             let their_name = there.name.with(|n| n.clone());
             let child = make(self.kind, there.ns.clone(), there.common.heir());
             let my_name = self.name.with(|n| n.bytes());
-            child.name.set(their_name.clone());
+            child.name.replace(their_name.clone());
             child.s.with(|s| (s.peer, s.connected, s.peer_who, s.peer_name) = (Some(me.clone()), true, Some(who), my_name));
             let their_who = there.s.with(|s| s.peer_who);
             self.s.with(|s| match (s.connected, s.backlog) {
@@ -449,7 +449,7 @@ impl Socket for UnixSock {
         let name = match address {
             Address::File(path) => {
                 let inode = make_socket(&path)?;
-                inode.unix.0.set(self.me.clone());
+                inode.unix.0.replace(self.me.clone());
                 Name::File(path, inode)
             }
             Address::Abstract(name) if take(&name) => Name::Abstract(name),
@@ -461,7 +461,7 @@ impl Socket for UnixSock {
                 }
             },
         };
-        self.name.set(name);
+        self.name.replace(name);
         Ok(())
     }
 

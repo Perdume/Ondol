@@ -4,10 +4,12 @@ mod events;
 pub mod file;
 pub mod mem;
 pub mod misc;
+mod net;
 mod proc;
 mod signal;
 mod time;
 
+pub use file::{find_socket, make_socket};
 pub use misc::uname;
 
 use crate::arch::TrapFrame;
@@ -63,8 +65,7 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
         37 => time::alarm(a[0]),
         38 => time::setitimer(a[0], a[1], a[2]),
         39 => proc::getpid(),
-        41 | 53 => Err(Errno::EAFNOSUPPORT), // socket, socketpair: there is no network
-        42..=52 | 54 | 55 | 288 | 299 | 307 => misc::not_a_socket(a[0]),
+        41..=55 | 288 | 299 | 307 => net::call(nr, a),
         56 => proc::clone(tf, a),
         57 => proc::fork(tf),
         58 => proc::vfork(tf),

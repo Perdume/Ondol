@@ -7,7 +7,7 @@ use super::disk;
 use crate::arch::{self, percpu::cpu_count};
 use crate::errno::{Errno, Res};
 use crate::proc::{self, uname};
-use crate::pipe;
+use crate::{net, pipe};
 use crate::sync::Once;
 use crate::syscall::misc;
 
@@ -42,6 +42,20 @@ static TREE: &[(&str, What)] = &[
     ("proc/sys/kernel/random/uuid", Value(|| uuid([arch::rand_u64(), arch::rand_u64()]))),
     ("proc/sys/kernel/randomize_va_space", Value(|| "2".into())),
     ("proc/sys/kernel/version", Value(|| uname().version)),
+    ("proc/sys/net", Dir),
+    ("proc/sys/net/core", Dir),
+    ("proc/sys/net/core/rmem_max", Value(|| net::LARGEST_BUFFER.to_string())),
+    ("proc/sys/net/core/somaxconn", Value(|| net::MOST_WAITING.to_string())),
+    ("proc/sys/net/core/wmem_max", Value(|| net::LARGEST_BUFFER.to_string())),
+    ("proc/sys/net/ipv4", Dir),
+    ("proc/sys/net/ipv4/ip_forward", Value(|| "0".into())),
+    ("proc/sys/net/ipv4/ip_local_port_range", Value(|| format!("{}\t{}", net::PORTS.0, net::PORTS.1))),
+    ("proc/sys/net/ipv4/tcp_available_congestion_control", Value(|| "cubic".into())),
+    ("proc/sys/net/ipv4/tcp_congestion_control", Value(|| "cubic".into())),
+    ("proc/sys/net/ipv4/tcp_fin_timeout", Value(|| "60".into())),
+    ("proc/sys/net/ipv4/tcp_sack", Value(|| "1".into())),
+    ("proc/sys/net/ipv4/tcp_timestamps", Value(|| "1".into())),
+    ("proc/sys/net/ipv4/tcp_window_scaling", Value(|| "1".into())),
     ("proc/sys/vm", Dir),
     // Memory is promised to whoever asks and found when it is used.
     ("proc/sys/vm/overcommit_memory", Value(|| "1".into())),

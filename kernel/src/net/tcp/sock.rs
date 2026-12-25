@@ -42,6 +42,8 @@ pub struct TcpSock {
     pub(super) armed: AtomicU64,
     /// `connect` was called, and nobody has been told how it went.
     connecting: AtomicBool,
+    /// Where the program has bound it.
+    place: KCell<Option<End>>,
     me: Weak<TcpSock>,
 }
 
@@ -65,6 +67,7 @@ impl TcpSock {
             news: AtomicU64::new(0),
             armed: AtomicU64::new(NEVER),
             connecting: AtomicBool::new(false),
+            place: KCell::new(None),
             me: me.clone(),
         })
     }
@@ -179,6 +182,7 @@ impl TcpSock {
                 }
             }
         });
+        self.place.set(None);
         drop(gone);
     }
 
@@ -204,6 +208,7 @@ impl TcpSock {
             t.bound.entry(port).or_default().push(Bound { sock: me, ip, listening: false });
             Ok(port)
         })?;
+        self.place.set(Some(End { ip, port }));
         self.t.with(|t| t.local = End { ip, port });
         Ok(())
     }
@@ -226,7 +231,7 @@ impl TcpSock {
     fn begin(&self, to: End) -> Res<()> {
         let me = self.me.upgrade().ok_or(Errno::EINVAL)?;
         let now = now_ns();
-        let bound = self.t.with(|t| if t.is_synchronized() { End { ip: Ip::ANY4, port: 0 } } else { t.local });
+        let bound = self.place.get().unwrap_or(nowhere(self.v6));
         let from = Some(bound.ip).filter(|i| !i.is_any());
         if from.is_some_and(|f| f.is_v4() != to.ip.is_v4()) {
             return Err(Errno::ENETUNREACH);
@@ -268,7 +273,7 @@ impl TcpSock {
     fn outcome(&self) -> Res<()> {
         self.connecting.store(false, Ordering::SeqCst);
         self.common.check()?;
-        if self.t.with(|t| t.state == State::Closed && t.una == t.iss) { Err(Errno::ECONNABORTED) } else { Ok(()) }
+        if self.state() == State::Closed { Err(Errno::ECONNABORTED) } else { Ok(()) }
     }
 }
 
@@ -290,7 +295,7 @@ impl Socket for TcpSock {
     }
 
     fn is_bound(&self) -> bool {
-        self.t.with(|t| t.local.port != 0)
+        self.place.get().is_some()
     }
 
     fn is_listening(&self) -> bool {
@@ -327,7 +332,7 @@ impl Socket for TcpSock {
         if e.ip.is_multicast() || !self.common.get().free_bind && !self.ns.is_bindable(e.ip) {
             return Err(Errno::EADDRNOTAVAIL);
         }
-        if self.t.with(|t| t.state != State::Closed || t.local.port != 0) {
+        if self.state() != State::Closed || self.place.get().is_some() {
             return Err(Errno::EINVAL);
         }
         self.take_port(e.ip, e.port)
@@ -394,7 +399,13 @@ impl Socket for TcpSock {
         match self.state() {
             State::SynSent | State::SynRcvd => late = Errno::EALREADY,
             State::Closed if connecting => return self.outcome(),
-            State::Closed => self.begin(to)?,
+            State::Closed => {
+                self.begin(to)?;
+                if w.nonblock {
+                    // Even if it is done already: programs rely on that they have to wait.
+                    return Err(late);
+                }
+            }
             _ if connecting => return self.outcome(),
             _ => return Err(Errno::EISCONN),
         }
@@ -570,8 +581,8 @@ impl Socket for TcpSock {
             };
             done += n;
             wanted -= n;
-            let left = self.t.with(|t| t.rx.len()) - if peek { done } else { 0 }.min(self.t.with(|t| t.rx.len()));
-            if left == 0 && done > 0 && (flags & MSG_WAITALL == 0 || peek) {
+            let left = self.t.with(|t| t.rx.len()).saturating_sub(if peek { done } else { 0 });
+            if left == 0 && (flags & MSG_WAITALL == 0 || peek) {
                 break;
             }
         }
@@ -844,6 +855,11 @@ pub fn show(ns: &NetNs, v6: bool) -> String {
         );
     }
     out
+}
+
+/// How many sockets listen.
+pub fn listeners(ns: &NetNs) -> usize {
+    ns.tcp.with(|t| t.bound.values().flatten().filter(|b| b.listening).count())
 }
 
 /// How many sockets have no descriptor any more, for /proc/net/sockstat.

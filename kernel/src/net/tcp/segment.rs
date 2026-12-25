@@ -174,7 +174,7 @@ pub fn write_header(b: &mut [u8], ports: (u16, u16), seq: u32, ack: u32, flags: 
     put16(b, 2, ports.1);
     put32(b, 4, seq);
     put32(b, 8, ack);
-    b[12] = (len / 4) as u8 << 4;
+    b[12] = ((len / 4) as u8) << 4;
     b[13] = flags;
     put16(b, 14, window);
 }

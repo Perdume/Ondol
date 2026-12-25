@@ -11,6 +11,7 @@ mod drivers;
 mod errno;
 mod klog;
 mod mm;
+mod net;
 mod panic;
 mod pipe;
 mod proc;
@@ -61,6 +62,7 @@ fn bring_up() -> ! {
     {
         tty::init();
         vfs::init();
+        net::init();
         arch::uart::enable_input();
         proc::start_init();
         sched::exit_current()

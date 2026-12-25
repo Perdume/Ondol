@@ -10,7 +10,7 @@ use super::{CLOSING, DiskFs, Ino, Names, disk, edit, names, path};
 use crate::errno::{Errno, Res};
 use crate::mm::user::{Pinned, Uio};
 use crate::sync::{KCell, SleepMutex};
-use crate::{mm, pipe, proc};
+use crate::{mm, net, pipe, proc};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
@@ -74,6 +74,7 @@ pub struct Inode {
     /// Held for a whole write or truncate, so that appends do not mix.
     wlock: SleepMutex<()>,
     pub(crate) fifo: pipe::FifoSlot,
+    pub(crate) unix: net::UnixSlot,
     /// Where this file was last seen: parent directory and name. Only used to print a path.
     seen: KCell<Option<(Ino, Vec<u8>)>>,
 }
@@ -114,6 +115,7 @@ pub(crate) fn inode_of(fs: &DiskFs, node: Node) -> Res<Arc<Inode>> {
         writers: AtomicI32::new(0),
         wlock: SleepMutex::new(()),
         fifo: Default::default(),
+        unix: Default::default(),
         seen: KCell::new(None),
     };
     let ino = match node {

@@ -143,12 +143,6 @@ pub fn personality(p: u64) -> Res<u64> {
     if matches!(p as u32, 0 | u32::MAX) { Ok(0) } else { Err(Errno::EINVAL) }
 }
 
-/// Socket calls on a descriptor, which cannot be a socket.
-pub fn not_a_socket(fd: u64) -> Res<u64> {
-    current().files.with(|f| f.clone()).get(fd as i32)?;
-    Err(Errno::ENOTSOCK)
-}
-
 pub fn pipe2(out: u64, flags: u32) -> Res<u64> {
     const O_NONBLOCK: u32 = 0x800;
     const O_CLOEXEC: u32 = 0x8_0000;

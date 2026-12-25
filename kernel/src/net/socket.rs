@@ -7,7 +7,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::addr::{AF_INET, AF_INET6, AF_UNIX};
-use super::options::Common;
+use super::options::{self, Common};
 use super::{current_ns, tcp, udp, unix};
 use crate::errno::{Errno, Res};
 use crate::mm::user::Uio;
@@ -123,6 +123,8 @@ pub trait Socket: Send + Sync {
     fn set_option(&self, level: u32, name: u32, value: &[u8]) -> Option<Res<()>> {
         None
     }
+    /// An option that every kind of socket has was set.
+    fn changed(&self) {}
     fn poll(&self) -> u32;
     fn news(&self) -> u64;
     /// Bytes that can be read, and bytes that have not arrived at the other end.
@@ -171,6 +173,25 @@ impl SockFile {
         let r = self.socket.receive(u, flags, self.wait_to_receive(flags));
         super::run();
         r
+    }
+}
+
+impl SockFile {
+    pub fn set_option(&self, level: u32, name: u32, value: &[u8]) -> Res<()> {
+        let s = &*self.socket;
+        if let Some(r) = s.set_option(level, name, value) {
+            return r;
+        }
+        let r = options::set(s, level, name, value).unwrap_or(Err(Errno::ENOPROTOOPT));
+        if r.is_ok() {
+            s.changed();
+        }
+        r
+    }
+
+    pub fn get_option(&self, level: u32, name: u32) -> Res<Vec<u8>> {
+        let s = &*self.socket;
+        s.get_option(level, name).or_else(|| options::get(s, level, name).map(Ok)).unwrap_or(Err(Errno::ENOPROTOOPT))
     }
 }
 

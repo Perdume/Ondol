@@ -221,6 +221,30 @@ pub fn mknod(dirfd: i32, path: u64, mode: u32, dev: u32) -> Res {
     })
 }
 
+/// Makes the file that stands for a socket.
+pub fn make_socket(path: &[u8]) -> Res<Arc<Inode>> {
+    let base = Base::new(AT_FDCWD, path)?;
+    change(|g| {
+        let found = walk(g, &base, path, Want::Parent)?;
+        let (dir, name) = vacant(g, &base.cred, found, false).map_err(|e| if e == Errno::EEXIST { Errno::EADDRINUSE } else { e })?;
+        let ino = make(g, &base.cred, dir, &name, S_IFSOCK | 0o777 & !umask_now(), 0)?;
+        inode_of(g, Node::Disk(ino))
+    })
+}
+
+/// Finds one, for somebody who wants to send something there.
+pub fn find_socket(path: &[u8]) -> Res<Arc<Inode>> {
+    let look = |g: &Names, c: &Cred, n: Node| {
+        let s = stat_node(g, n)?;
+        may(c, &s, 2)?;
+        if s.mode & S_IFMT == S_IFSOCK { inode_of(g, n) } else { Err(Errno::ECONNREFUSED) }
+    };
+    if path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    at(names, AT_FDCWD, path, 0, look, |_| Err(Errno::ECONNREFUSED))
+}
+
 pub fn symlink(target: u64, dirfd: i32, path: u64) -> Res {
     let target = path_arg(target, 0)?;
     let path = path_arg(path, 0)?;

@@ -94,7 +94,11 @@ fn v4_header(b: &mut [u8], h: &Head, total: usize, id: u16, place: u16) {
 
 impl NetNs {
     pub fn path(&self, dst: Ip, from: Option<Ip>) -> Res<Path> {
-        self.ifaces.with(|l| l.path(dst, from))
+        let r = self.ifaces.with(|l| l.path(dst, from));
+        if r.is_err() {
+            count(&self.counts.ip_no_route);
+        }
+        r
     }
 
     /// Sends the packet of a transport, whose checksum is already in it unless it stays here. Takes
@@ -137,7 +141,7 @@ impl NetNs {
         Ok(())
     }
 
-    fn pass_on(self: &Arc<NetNs>, path: &Path, mut p: Packet) {
+    pub(super) fn pass_on(self: &Arc<NetNs>, path: &Path, mut p: Packet) {
         match path.kind {
             Kind::Loopback => {
                 p.trusted = true;
@@ -269,6 +273,11 @@ static NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
 const OVERHEAD: usize = 256;
 
 impl Fragments {
+    /// How many packets are not complete, and the bytes that their pieces take up.
+    pub fn count(&self) -> (usize, usize) {
+        (self.waiting.len(), self.bytes)
+    }
+
     fn remove(&mut self, key: &Key) -> Option<Pieces> {
         let p = self.waiting.remove(key)?;
         self.bytes -= p.have + p.parts.len() * OVERHEAD;

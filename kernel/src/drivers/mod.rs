@@ -89,3 +89,8 @@ fn partition(block: &[u8; 4096], disk_blocks: u64) -> Result<Partition, &'static
     }
     Ok(p)
 }
+
+/// The network card, if there is one.
+pub fn network_card() -> Option<alloc::sync::Arc<dyn crate::net::Nic>> {
+    None
+}

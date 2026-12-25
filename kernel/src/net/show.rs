@@ -1,0 +1,194 @@
+//! What /proc/net tells.
+
+use alloc::format;
+use alloc::string::String;
+use core::fmt::Write;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use super::addr::End;
+use super::iface::Traffic;
+use super::socket::Socket;
+use super::{Ip, NetNs, current_ns, queue, tcp, unix};
+
+/// The ports that are given to those who do not ask for one, from the first to the last.
+pub const PORTS: (u32, u32) = (32768, 60999);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NetFile {
+    Arp,
+    Dev,
+    IfInet6,
+    Raw,
+    Raw6,
+    Route,
+    Snmp,
+    Sockstat,
+    Tcp,
+    Tcp6,
+    Udp,
+    Udp6,
+    Unix,
+}
+
+impl NetFile {
+    pub const ALL: &[(&str, NetFile)] = &[
+        ("arp", NetFile::Arp),
+        ("dev", NetFile::Dev),
+        ("if_inet6", NetFile::IfInet6),
+        ("raw", NetFile::Raw),
+        ("raw6", NetFile::Raw6),
+        ("route", NetFile::Route),
+        ("snmp", NetFile::Snmp),
+        ("sockstat", NetFile::Sockstat),
+        ("tcp", NetFile::Tcp),
+        ("tcp6", NetFile::Tcp6),
+        ("udp", NetFile::Udp),
+        ("udp6", NetFile::Udp6),
+        ("unix", NetFile::Unix),
+    ];
+}
+
+pub fn text(f: NetFile) -> String {
+    let ns = current_ns();
+    match f {
+        NetFile::Arp => arp(&ns),
+        NetFile::Dev => dev(&ns),
+        NetFile::IfInet6 => if_inet6(&ns),
+        NetFile::Raw => dgrams(&ns, true, false),
+        NetFile::Raw6 => dgrams(&ns, true, true),
+        NetFile::Route => route(&ns),
+        NetFile::Snmp => snmp(&ns),
+        NetFile::Sockstat => sockstat(&ns),
+        NetFile::Tcp => tcp::show(&ns, false),
+        NetFile::Tcp6 => tcp::show(&ns, true),
+        NetFile::Udp => dgrams(&ns, false, false),
+        NetFile::Udp6 => dgrams(&ns, false, true),
+        NetFile::Unix => unix::show(&ns),
+    }
+}
+
+/// The name of an interface.
+fn name_of(ns: &NetNs, index: u32) -> String {
+    ns.ifaces.with(|l| l.by_index(index).map(|i| i.name.clone())).unwrap_or_default()
+}
+
+fn arp(ns: &NetNs) -> String {
+    let mut out = String::from("IP address       HW type     Flags       HW address            Mask     Device\n");
+    for (a, iface, mac) in ns.neighbours() {
+        let m = mac.unwrap_or_default().map(|b| format!("{b:02x}")).join(":");
+        let flags = if mac.is_some() { 2 } else { 0 };
+        let _ = writeln!(out, "{:<16} 0x1         {flags:#x}         {m}     *        {}", format!("{}", Ip::v4(a)), name_of(ns, iface));
+    }
+    out
+}
+
+fn dev(ns: &NetNs) -> String {
+    let mut out = String::from(
+        "Inter-|   Receive                                                |  Transmit\n \
+         face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n",
+    );
+    ns.ifaces.with(|l| {
+        for i in &l.list {
+            let Traffic { rx, tx, rx_dropped, tx_dropped } = i.traffic;
+            let _ = writeln!(
+                out,
+                "{:>6}: {:7} {:7}    0 {rx_dropped:4}    0     0          0         0 {:8} {:7}    0 {tx_dropped:4}    0     0       0          0",
+                i.name, rx[1], rx[0], tx[1], tx[0],
+            );
+        }
+    });
+    out
+}
+
+fn if_inet6(ns: &NetNs) -> String {
+    ns.ifaces.with(|l| match l.list.first() {
+        Some(lo) if lo.up => format!("00000000000000000000000000000001 {:02x} 80 10 80 {:>8}\n", lo.index, lo.name),
+        _ => String::new(),
+    })
+}
+
+fn route(ns: &NetNs) -> String {
+    const UP: u32 = 1;
+    const GATEWAY: u32 = 2;
+    const HOST: u32 = 4;
+    let line = |s: String| format!("{s:<127}\n");
+    let mut out = line("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT".into());
+    let routes = ns.ifaces.with(|l| {
+        let mut r = l.routes.clone();
+        r.sort_by_key(|r| (core::cmp::Reverse(r.metric), r.bits));
+        r
+    });
+    for r in routes {
+        let mask = if r.bits == 0 { 0 } else { u32::MAX << (32 - r.bits as u32) };
+        let flags = UP | if r.gateway != 0 { GATEWAY } else { 0 } | if r.bits == 32 { HOST } else { 0 };
+        let (net, via, mask) = (Ip::v4(r.net).hex(false), Ip::v4(r.gateway).hex(false), Ip::v4(mask).hex(false));
+        out += &line(format!("{}\t{net}\t{via}\t{flags:04X}\t0\t0\t{}\t{mask}\t0\t0\t0", name_of(ns, r.iface), r.metric));
+    }
+    out
+}
+
+fn dgrams(ns: &NetNs, raw: bool, v6: bool) -> String {
+    let mut list = ns.udp.with(|t| t.all(raw));
+    list.retain(|s| s.show().4 == v6);
+    list.sort_by_key(|s| s.show().0.port);
+    let mut out = String::from(if v6 {
+        "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n"
+    } else {
+        "   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops             \n"
+    });
+    for (i, s) in list.iter().enumerate() {
+        let (local, remote, connected, waiting, _) = s.show();
+        let state = if connected { 1 } else { 7 };
+        let end = |e: End| format!("{}:{:04X}", e.ip.hex(v6), e.port);
+        let ino = s.common().ino.load(Ordering::Relaxed);
+        let _ = writeln!(
+            out,
+            "{i:5}: {} {} {state:02X} 00000000:{waiting:08X} 00:00000000 00000000 {:5}        0 {ino} 2 0000000000000000 0",
+            end(local), end(remote), s.common().uid,
+        );
+    }
+    out
+}
+
+fn sockstat(ns: &NetNs) -> String {
+    let (live, waiting) = ns.tcp.with(|t| t.count());
+    let listening = tcp::listeners(ns);
+    let (udp, raw) = ns.udp.with(|t| (t.all(false).len(), t.all(true).len()));
+    let (pieces, bytes) = ns.fragments.with(|f| f.count());
+    let (tcp_pages, udp_pages) = (queue::TCP.pages(), queue::UDP.pages());
+    let tcp = live + listening;
+    let used = tcp + udp + raw + unix::count(ns);
+    let orphans = tcp::orphans(ns);
+    format!(
+        "sockets: used {used}\nTCP: inuse {tcp} orphan {orphans} tw {waiting} alloc {tcp} mem {tcp_pages}\n\
+         UDP: inuse {udp} mem {udp_pages}\nUDPLITE: inuse 0\nRAW: inuse {raw}\nFRAG: inuse {pieces} memory {bytes}\n"
+    )
+}
+
+fn snmp(ns: &NetNs) -> String {
+    let c = &ns.counts;
+    let n = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let (live, _) = ns.tcp.with(|t| t.count());
+    let mut out = String::from(
+        "Ip: Forwarding DefaultTTL InReceives InHdrErrors InAddrErrors ForwDatagrams InUnknownProtos InDiscards InDelivers \
+         OutRequests OutDiscards OutNoRoutes ReasmTimeout ReasmReqds ReasmOKs ReasmFails FragOKs FragFails FragCreates\n",
+    );
+    let received = n(&c.ip_in);
+    let _ = writeln!(
+        out,
+        "Ip: 2 {} {received} {} 0 0 0 0 {received} {} 0 {} {} {} {} {} {} 0 0",
+        super::ip::TTL, n(&c.ip_bad), n(&c.ip_out), n(&c.ip_no_route), n(&c.reassembly_failed), n(&c.reassembly_wanted),
+        n(&c.reassembled), n(&c.reassembly_failed), n(&c.fragmented),
+    );
+    out += "Tcp: RtoAlgorithm RtoMin RtoMax MaxConn ActiveOpens PassiveOpens AttemptFails EstabResets CurrEstab InSegs OutSegs \
+            RetransSegs InErrs OutRsts InCsumErrors\n";
+    let _ = writeln!(
+        out,
+        "Tcp: 1 200 120000 -1 {} {} {} {} {live} {} {} {} {} {} {}",
+        n(&c.tcp_active), n(&c.tcp_passive), n(&c.tcp_failed), n(&c.tcp_resets), n(&c.tcp_in), n(&c.tcp_out),
+        n(&c.tcp_again), n(&c.tcp_bad), n(&c.tcp_rst_out), n(&c.tcp_bad),
+    );
+    out += "Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors InCsumErrors IgnoredMulti MemErrors\n";
+    let _ = writeln!(out, "Udp: {} {} {} {} 0 0 0 0 0", n(&c.udp_in), n(&c.udp_no_port), n(&c.udp_bad), n(&c.udp_out));
+    out
+}

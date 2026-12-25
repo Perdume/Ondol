@@ -15,7 +15,7 @@ mod options;
 mod packet;
 mod queue;
 mod show;
-mod socket;
+pub mod socket;
 mod tcp;
 mod udp;
 mod unix;
@@ -24,10 +24,12 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-pub use addr::{End, Ip};
+pub use addr::{AF_UNIX, End, Ip};
 pub use packet::Packet;
-pub use show::{NetFile, text};
+pub use options::LARGEST_BUFFER;
+pub use show::{NetFile, PORTS, text};
 pub use socket::{Message, SockFile, socket, socketpair};
+pub use tcp::MOST_WAITING;
 pub use unix::UnixSlot;
 
 use crate::arch::now_ns;

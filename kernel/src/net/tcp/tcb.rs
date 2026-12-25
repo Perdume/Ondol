@@ -482,7 +482,8 @@ impl Tcb {
             let most = self.mss_peer.min(self.mss_path);
             // Without data there is always room: options are at most 40 bytes long.
             let room = if len == 0 { 40 } else { most.saturating_sub(len) };
-            self.sacks(&mut o, room.min(40).saturating_sub(o.len()));
+            let room = room.min(40).saturating_sub(o.len());
+            self.sacks(&mut o, room);
         }
         let window = self.window(syn);
         let told_all = !self.sack_ok || o.sack_count > 0 || self.recent.is_empty() && self.twice.is_none();
@@ -668,7 +669,8 @@ impl Tcb {
 
     /// Sends the last bytes although more may follow.
     fn uncork(&mut self, now: u64) {
-        let saved = core::mem::replace(&mut self.config, Config { cork: false, no_delay: true, ..self.config });
+        let saved = self.config;
+        self.config = Config { cork: false, no_delay: true, ..saved };
         self.output(now);
         self.config = saved;
         self.cork_at = NEVER;
@@ -1087,8 +1089,11 @@ impl Tcb {
 
     /// The connection is broken.
     pub fn die(&mut self, e: Option<Errno>) {
-        if self.state == State::Closed {
-            return;
+        match self.state {
+            State::Closed => return,
+            State::SynSent | State::SynRcvd => ip::count(&self.ns.counts.tcp_failed),
+            State::Established | State::CloseWait => ip::count(&self.ns.counts.tcp_resets),
+            _ => {}
         }
         self.finish(false);
         self.after.fail = e;

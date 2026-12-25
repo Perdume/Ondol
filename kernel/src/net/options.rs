@@ -229,7 +229,7 @@ pub fn get(s: &dyn Socket, level: u32, name: u32) -> Option<Vec<u8>> {
         [t / 1_000_000_000, t % 1_000_000_000 / 1000].iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>()
     };
     let v = match (level, name) {
-        (SOL_SOCKET, 1 | 29 | 31 | 34) => 0,
+        (SOL_SOCKET, 1 | 29 | 34) => 0,
         (SOL_SOCKET, 2) => o.reuse_address as u32,
         (SOL_SOCKET, 3) => s.kind(),
         (SOL_SOCKET, 4) => s.common().check().map_or_else(|e| e.0 as u32, |()| 0),
@@ -245,6 +245,8 @@ pub fn get(s: &dyn Socket, level: u32, name: u32) -> Option<Vec<u8>> {
         }
         (SOL_SOCKET, 15) => o.reuse_port as u32,
         (SOL_SOCKET, 16) => o.pass_credentials as u32,
+        // Who the peer is, which only AF_UNIX knows.
+        (SOL_SOCKET, 17) => return Some([0, u32::MAX, u32::MAX].iter().flat_map(|w| w.to_le_bytes()).collect()),
         (SOL_SOCKET, 18) => o.low_water as u32,
         (SOL_SOCKET, 19) => 1,
         (SOL_SOCKET, 20) => return Some(time(o.receive_timeout)),

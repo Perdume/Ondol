@@ -11,6 +11,7 @@ use crate::arch::{self, percpu};
 use crate::errno::{Errno, Res};
 use crate::mm::space::{MapInfo, MapKind};
 use crate::mm::{frame, reserve};
+use crate::net::{self, NetFile};
 use crate::proc::{self, Process};
 use crate::sched::{self, Counters};
 use crate::tty::pty;
@@ -108,6 +109,10 @@ pub enum PNode {
     MyThread,
     /// /sys and /proc/sys and everything in them
     Tree(tree::Entry),
+    /// /proc/net, which leads to the /proc/PID/net of the process that looks, and the files in that
+    Net,
+    NetDir(u32),
+    NetFile(u32, NetFile),
     /// /dev/pts and a terminal in it
     Pts,
     Pty(u32),
@@ -198,11 +203,11 @@ impl PNode {
             PNode::Pts => S_IFDIR | 0o755,
             PNode::Pty(_) => S_IFCHR | 0o620,
             PNode::File(_, Pf::OomScoreAdj | Pf::Comm) => S_IFREG | 0o644,
-            PNode::Root | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) => S_IFDIR | 0o555,
+            PNode::Root | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) | PNode::NetDir(_) => S_IFDIR | 0o555,
             PNode::Fds(_) => S_IFDIR | 0o500,
             PNode::File(_, Pf::Environ) | PNode::TaskFile(_, _, Pf::Environ) => S_IFREG | 0o400,
-            PNode::Top(_) | PNode::File(..) | PNode::TaskFile(..) => S_IFREG | 0o444,
-            PNode::Me | PNode::MyThread | PNode::Link(..) => S_IFLNK | 0o777,
+            PNode::Top(_) | PNode::File(..) | PNode::TaskFile(..) | PNode::NetFile(..) => S_IFREG | 0o444,
+            PNode::Me | PNode::MyThread | PNode::Net | PNode::Link(..) => S_IFLNK | 0o777,
             PNode::Fd(pid, fd) => {
                 let (r, w) = open_file(pid, fd).map_or((false, false), |f| (f.status().readable(), f.status().writable()));
                 S_IFLNK | 0o100 | if r { 0o400 } else { 0 } | if w { 0o200 } else { 0 }
@@ -214,6 +219,7 @@ impl PNode {
         match self {
             PNode::Pid(p) | PNode::File(p, _) | PNode::Link(p, _) | PNode::Fds(p) | PNode::Fd(p, _) => Some(p),
             PNode::Tasks(p) | PNode::Task(p, _) | PNode::TaskFile(p, ..) => Some(p),
+            PNode::NetDir(p) | PNode::NetFile(p, _) => Some(p),
             _ => None,
         }
     }
@@ -225,12 +231,15 @@ impl PNode {
             PNode::Me => 2,
             PNode::MyThread => 3,
             PNode::Pts => 4,
+            PNode::Net => 5,
             PNode::Pty(n) => 0x1000 + n as u64,
             PNode::Tree(e) => 0x200 + e as u64,
             PNode::Top(t) => 0x100 + t as u64,
             PNode::Pid(p) => of(p, 1),
             PNode::Fds(p) => of(p, 2),
             PNode::Tasks(p) => of(p, 3),
+            PNode::NetDir(p) => of(p, 5),
+            PNode::NetFile(p, f) => of(p, 0x80 + f as u64),
             PNode::Link(p, l) => of(p, 0x10 + l as u64),
             PNode::File(p, f) => of(p, 0x20 + f as u64),
             PNode::Task(_, t) => of(t, 4),
@@ -255,7 +264,7 @@ impl PNode {
         let mode = self.mode();
         let nlink = match self {
             PNode::Root => 3 + proc::pid_list().len() as u32,
-            PNode::Pid(_) => 4,
+            PNode::Pid(_) => 5,
             PNode::Tasks(_) => 3,
             PNode::Tree(e) if mode & S_IFMT == S_IFDIR => 2 + tree::list(e).filter(|&e| matches!(tree::what(e), What::Dir)).count() as u32,
             _ if mode & S_IFMT == S_IFDIR => 2,
@@ -271,6 +280,7 @@ impl PNode {
             PNode::Root => match name {
                 b"self" => Some(PNode::Me),
                 b"thread-self" => Some(PNode::MyThread),
+                b"net" => Some(PNode::Net),
                 b"sys" => tree::entry("proc/sys").map(PNode::Tree),
                 _ => match number(name) {
                     Some(pid) => proc::find(pid).map(|_| PNode::Pid(pid)),
@@ -284,12 +294,17 @@ impl PNode {
                 match name {
                     b"fd" => Some(PNode::Fds(pid)),
                     b"task" => Some(PNode::Tasks(pid)),
+                    b"net" => Some(PNode::NetDir(pid)),
                     _ => pick(LINKS, name).map(|l| PNode::Link(pid, l)).or_else(|| pick(PID, name).map(|f| PNode::File(pid, f))),
                 }
             }
             PNode::Fds(pid) => {
                 let fd = number(name)? as i32;
                 open_file(pid, fd).ok().map(|_| PNode::Fd(pid, fd))
+            }
+            PNode::NetDir(pid) => {
+                proc::find(pid)?;
+                pick(NetFile::ALL, name).map(|f| PNode::NetFile(pid, f))
             }
             PNode::Tasks(pid) => {
                 let tid = number(name)?;
@@ -304,11 +319,12 @@ impl PNode {
         match self {
             PNode::Tree(e) => tree::parent(e).map_or(PNode::Root, PNode::Tree),
             PNode::Pts | PNode::Pty(_) => PNode::Pts,
-            PNode::File(p, _) | PNode::Link(p, _) | PNode::Fds(p) | PNode::Tasks(p) => PNode::Pid(p),
+            PNode::File(p, _) | PNode::Link(p, _) | PNode::Fds(p) | PNode::Tasks(p) | PNode::NetDir(p) => PNode::Pid(p),
+            PNode::NetFile(p, _) => PNode::NetDir(p),
             PNode::Fd(p, _) => PNode::Fds(p),
             PNode::Task(p, _) => PNode::Tasks(p),
             PNode::TaskFile(p, t, _) => PNode::Task(p, t),
-            PNode::Root | PNode::Top(_) | PNode::Me | PNode::MyThread | PNode::Pid(_) => PNode::Root,
+            PNode::Root | PNode::Top(_) | PNode::Me | PNode::MyThread | PNode::Net | PNode::Pid(_) => PNode::Root,
         }
     }
 
@@ -325,6 +341,8 @@ impl PNode {
             PNode::Fds(_) => "fd".into(),
             PNode::Fd(_, fd) => fd.to_string(),
             PNode::Tasks(_) => "task".into(),
+            PNode::Net | PNode::NetDir(_) => "net".into(),
+            PNode::NetFile(_, f) => name_of(NetFile::ALL, &f).into(),
         };
         s.into_bytes()
     }
@@ -336,7 +354,7 @@ impl PNode {
         match self {
             PNode::Root => {
                 nodes.extend(TOP.iter().map(|t| PNode::Top(t.1)));
-                nodes.extend([PNode::Me, PNode::MyThread]);
+                nodes.extend([PNode::Me, PNode::MyThread, PNode::Net]);
                 nodes.extend(tree::entry("proc/sys").map(PNode::Tree));
             }
             PNode::Tree(e) if matches!(tree::what(e), What::Dir) => nodes.extend(tree::list(e).map(PNode::Tree)),
@@ -344,7 +362,11 @@ impl PNode {
                 find(p)?;
                 nodes.extend(PID.iter().map(|f| PNode::File(p, f.1)));
                 nodes.extend(LINKS.iter().map(|l| PNode::Link(p, l.1)));
-                nodes.extend([PNode::Fds(p), PNode::Tasks(p)]);
+                nodes.extend([PNode::Fds(p), PNode::Tasks(p), PNode::NetDir(p)]);
+            }
+            PNode::NetDir(p) => {
+                find(p)?;
+                nodes.extend(NetFile::ALL.iter().map(|f| PNode::NetFile(p, f.1)));
             }
             PNode::Task(p, t) => nodes.extend(PID.iter().map(|f| PNode::TaskFile(p, t, f.1))),
             PNode::Fds(_) | PNode::Tasks(_) | PNode::Pts => {}
@@ -392,6 +414,7 @@ impl PNode {
     pub fn readlink(self) -> Res<Vec<u8>> {
         match self {
             PNode::Me => Ok(proc::current().pid.to_string().into_bytes()),
+            PNode::Net => Ok(b"self/net".to_vec()),
             PNode::MyThread => Ok(format!("{}/task/{}", proc::current().pid, sched::current().tid()).into_bytes()),
             PNode::Link(pid, which) => Ok(linked(pid, which)?.path_bytes()),
             PNode::Fd(pid, fd) => {
@@ -411,6 +434,10 @@ impl PNode {
             PNode::File(p, Pf::Environ) | PNode::TaskFile(p, _, Pf::Environ) => {
                 allowed(p)?;
                 return Ok(find(p)?.environ());
+            }
+            PNode::NetFile(p, f) => {
+                find(p)?;
+                net::text(f)
             }
             PNode::File(p, f) => of_process(&*find(p)?, p, f)?,
             PNode::TaskFile(p, t, f) => of_process(&*find(p)?, t, f)?,

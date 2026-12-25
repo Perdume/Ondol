@@ -5,6 +5,8 @@ mod fcntl;
 mod names;
 mod stat;
 
+pub use names::{find_socket, make_socket};
+
 use crate::errno::{Errno, Res};
 use crate::mm::frame::{self, Frame};
 use crate::mm::space::Space;
