@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::frame::Frame;
 use super::paging::{self, Pte};
-use super::{HEAP, PAGE, reserve, tlb};
+use super::{HEAP, PAGE, reclaim, reserve, tlb};
 use crate::arch::percpu::{MAX_CPUS, cpu_id};
 use crate::sync::{KCell, Padded};
 
@@ -323,7 +323,9 @@ static BYTES: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: blocks are disjoint, sized and aligned as asked, and stay until freed.
 unsafe impl GlobalAlloc for Global {
+    /// The defaults of `alloc_zeroed` and `realloc` come here, too.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        reclaim::on_alloc();
         let p = match class_of(layout) {
             Some(c) if c < KEPT_CLASSES => HANDS[cpu_id()].with(|h| h.take(c)),
             Some(c) => HEAP_LOCK.with(|h| h.small(c)),

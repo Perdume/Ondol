@@ -33,7 +33,7 @@ pub struct Recovery {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum State {
     Good,
-    /// Unmounted. Reading still works.
+    /// Unmounted, or mounted for reading only. Reading still works.
     Closed,
     /// Something could not be written. What is on the disk is the last good state, so nothing
     /// more may be written and nothing more may be called permanent.
@@ -100,6 +100,16 @@ pub fn format<P: Page, D: Disk<P>>(disk: &D, options: &Format) -> Res {
 impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
     /// Mounts, replaying the log first. `EINVAL` means that there is no filesystem.
     pub fn mount(disk: D, limits: Limits) -> Res<(Self, Recovery)> {
+        Self::open_disk(disk, limits, false)
+    }
+
+    /// The same without ever writing to the disk. Every change fails with EROFS, and so does this if the
+    /// log has something that is not at home yet.
+    pub fn mount_read_only(disk: D, limits: Limits) -> Res<(Self, Recovery)> {
+        Self::open_disk(disk, limits, true)
+    }
+
+    fn open_disk(disk: D, limits: Limits, read_only: bool) -> Res<(Self, Recovery)> {
         let size = disk.blocks();
         if size < MIN_BLOCKS {
             return Err(Errno::EINVAL);
@@ -111,11 +121,11 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
             geo = geo.or(Geometry::decode(sb.bytes(), size));
         }
         let geo = geo.ok_or(Errno::EINVAL)?;
-        let (log, mut report) = recover(&disk, &geo)?;
+        let (log, mut report) = recover(&disk, &geo, read_only)?;
         let mut core = Core::new(geo, log, limits, H::now);
         let orphans = scan_inodes(&disk, &mut core)?;
         let buffers = Buffers::new(core.most)?;
-        let fs = Fs { disk, core: H::Lock::new(core), progress: H::Event::new(), buffers };
+        let fs: Self = Fs { disk, core: H::Lock::new(core), progress: H::Event::new(), buffers };
         for i in 0..geo.map_len {
             fs.run(|core| {
                 let p: H::Page = core.load_run(geo.map_start + i, geo.map_len - i, Kind::Plain)?;
@@ -124,15 +134,24 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
                 Ok(())
             })?;
         }
-        for ino in orphans {
-            fs.run(|core| core.remove_orphan(ino))?;
-            report.orphans += 1;
+        if read_only {
+            fs.core.lock().state = State::Closed;
+        } else {
+            for ino in orphans {
+                fs.run(|core| core.remove_orphan(ino))?;
+                report.orphans += 1;
+            }
+            fs.sync()?;
         }
-        fs.sync()?;
         if !fs.attr(ROOT).is_ok_and(|a| a.mode & S_IFMT == S_IFDIR) {
             return Err(Errno::EIO);
         }
         Ok((fs, report))
+    }
+
+    /// What it is on.
+    pub fn disk(&self) -> &D {
+        &self.disk
     }
 
     /// The attributes of an inode.

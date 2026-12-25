@@ -23,5 +23,5 @@ pub use pci::{pci_read32, pci_write32};
 pub use irq::irq_register;
 pub use rand::{fill_random, rand_u64};
 pub use time::{boot_ns, cpu_ns, now_ns, realtime_ns, set_realtime};
-pub use trap::TrapFrame;
+pub use trap::{TrapFrame, in_interrupt};
 pub use uart::uart_write;

@@ -41,6 +41,7 @@ if args.gate != "G15":
     ver.build()
     if ver.failed["image"]:
         sys.exit("image: %s" % ver.failed["image"])
+    ver.gate = args.gate
 try:
     if args.gate != "G15":          # that one makes its own disks and machines
         ver.fresh_disk()

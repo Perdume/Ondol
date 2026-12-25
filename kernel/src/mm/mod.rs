@@ -2,10 +2,13 @@
 
 pub mod frame;
 pub mod heap;
+pub mod memcg;
 pub mod paging;
 pub mod pieces;
+pub mod reclaim;
 pub mod reserve;
 pub mod space;
+pub mod swap;
 pub mod tlb;
 pub mod user;
 pub mod vma;

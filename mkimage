@@ -2,10 +2,12 @@
 # Build a bootable Ondol disk image (docs/CONTRACT.md section 2, docs/BOOT.md section 7).
 #
 #   ./mkimage [--no-fs] [--system] [--kernel ELF] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+#   ./mkimage --data OUT.img SIZE_MIB
 #
 # --no-fs        leave the root partition empty
 # --system       add Ondol's own programs: /sbin/ondol-store (docs/STORE.md)
 # --kernel ELF   use this kernel instead of building ./kernel
+# --data         a second disk: nothing but a partition with an empty filesystem, /dev/vdX1
 #
 # ONDOL_FEATURES=lockcheck (or jitter) in the environment builds the kernel with that feature.
 set -euo pipefail
@@ -14,23 +16,24 @@ here=$(dirname "$(readlink -f "$0")")
 export PATH="$PATH:$HOME/.cargo/bin"
 target=x86_64-unknown-none
 user=x86_64-unknown-linux-musl
-kernel= system= options=()
+kernel= system= data= options=()
 
 while [[ ${1-} == --* ]]; do
     case $1 in
         --no-fs) options+=("$1"); shift ;;
         --system) system=1; shift ;;
+        --data) data=1; shift ;;
         --kernel) kernel=${2:?--kernel needs a path}; shift 2 ;;
         *) echo "mkimage: unknown option $1" >&2; exit 2 ;;
     esac
 done
 if (($# < 2)); then
-    sed -n '4,8s/^# \{0,3\}//p' "$0" >&2
+    sed -n '4,10s/^# \{0,3\}//p' "$0" >&2
     exit 2
 fi
 
 missing() { echo "mkimage: $1 is missing; $2" >&2; exit 1; }
-command -v nasm >/dev/null || missing nasm "apt-get install nasm"
+[[ $data ]] || command -v nasm >/dev/null || missing nasm "apt-get install nasm"
 command -v cargo >/dev/null || missing cargo "install Rust with rustup"
 
 # These would override .cargo/config.toml or move the output.
@@ -47,6 +50,9 @@ need_target() {
 }
 
 cargo_build -p ondol-tools
+if [[ $data ]]; then
+    exec "$here/target/release/ondol-mkimage" --data "${options[@]}" "$@"
+fi
 if [[ $system ]]; then
     need_target $user
     cargo_build -p ondol-store --target $user

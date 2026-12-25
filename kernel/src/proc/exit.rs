@@ -66,6 +66,7 @@ fn leave_process() {
     if last {
         end_process(&p);
     } else {
+        p.member.drop_task();
         p.thread_gone.wake_all();
         if let Some(sig) = stopped {
             announce_stop(&p, sig);
@@ -132,6 +133,7 @@ fn end_process(p: &Arc<Process>) {
             }
         }
         p.flags.fetch_or(ZOMBIE, SeqCst);
+        p.member.retire();
         for c in children {
             c.family.get_mut(t).parent = Arc::downgrade(&init);
             c.exit_signal.store(SIGCHLD, Relaxed);

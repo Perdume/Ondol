@@ -10,17 +10,20 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ondol-mkimage --mbr FILE --stage2 FILE --kernel ELF [--no-fs] \
-                     OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]";
+                     OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]\n       ondol-mkimage --data OUT.img SIZE_MIB";
 const MIB: u64 = 1 << 20;
 
 struct Args {
-    mbr: PathBuf,
-    stage2: PathBuf,
-    kernel: PathBuf,
-    no_fs: bool,
     out: PathBuf,
     mib: u64,
-    files: Vec<(String, PathBuf)>,
+    what: What,
+}
+
+enum What {
+    /// A disk that boots.
+    System { mbr: PathBuf, stage2: PathBuf, kernel: PathBuf, no_fs: bool, files: Vec<(String, PathBuf)> },
+    /// One with an empty filesystem and nothing else.
+    Data,
 }
 
 fn main() -> ExitCode {
@@ -37,7 +40,7 @@ fn main() -> ExitCode {
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let (mut mbr, mut stage2, mut kernel, mut no_fs) = (None, None, None, false);
+    let (mut mbr, mut stage2, mut kernel, mut no_fs, mut data) = (None, None, None, false, false);
     let mut plain = Vec::new();
     while let Some(a) = args.next() {
         let slot = match a.as_str() {
@@ -48,6 +51,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
                 no_fs = true;
                 continue;
             }
+            "--data" => {
+                data = true;
+                continue;
+            }
             s if s.starts_with("--") => return Err(format!("unknown option {s}\n{USAGE}")),
             _ => {
                 plain.push(a);
@@ -56,13 +63,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         };
         *slot = Some(PathBuf::from(args.next().ok_or_else(|| format!("{a} needs a value\n{USAGE}"))?));
     }
-    let (Some(mbr), Some(stage2), Some(kernel)) = (mbr, stage2, kernel) else {
-        return Err(format!("--mbr, --stage2 and --kernel are required\n{USAGE}"));
-    };
     let [out, mib, files @ ..] = plain.as_slice() else {
         return Err(USAGE.into());
     };
-    let mib = mib.parse().map_err(|_| format!("bad size in MiB: {mib:?}"))?;
+    let (out, mib) = (out.into(), mib.parse().map_err(|_| format!("bad size in MiB: {mib:?}"))?);
+    if data {
+        if !files.is_empty() || no_fs || mbr.or(stage2).or(kernel).is_some() {
+            return Err(format!("--data takes nothing but a name and a size\n{USAGE}"));
+        }
+        return Ok(Args { out, mib, what: What::Data });
+    }
+    let (Some(mbr), Some(stage2), Some(kernel)) = (mbr, stage2, kernel) else {
+        return Err(format!("--mbr, --stage2 and --kernel are required\n{USAGE}"));
+    };
     let files = files.iter().map(|f| parse_file(f)).collect::<Result<Vec<_>, _>>()?;
     for (i, (dest, _)) in files.iter().enumerate() {
         if files[..i].iter().any(|(d, _)| d == dest) {
@@ -72,7 +85,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     if no_fs && !files.is_empty() {
         return Err("--no-fs leaves nowhere to put files".into());
     }
-    Ok(Args { mbr, stage2, kernel, no_fs, out: out.into(), mib, files })
+    Ok(Args { out, mib, what: What::System { mbr, stage2, kernel, no_fs, files } })
 }
 
 /// `DEST=SRC`, split at the first `=`. DEST must be a clean absolute path.
@@ -101,8 +114,6 @@ impl Drop for Temporary {
 }
 
 fn build(a: &Args) -> Result<String, String> {
-    let read = |p: &Path| fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
-    let kernel = kernel::Kernel::from_elf(&read(&a.kernel)?).map_err(|e| format!("{}: {e}", a.kernel.display()))?;
     let bytes = a.mib.checked_mul(MIB).ok_or("the image is too large")?;
 
     let name = match a.out.components().next_back() {
@@ -115,18 +126,31 @@ fn build(a: &Args) -> Result<String, String> {
         .map_err(|e| format!("{}: {e}", tmp.0.display()))?;
     image.set_len(bytes).map_err(io("setting the image size"))?;
 
-    let part = layout::place(&image, bytes, &read(&a.mbr)?, &read(&a.stage2)?, &kernel.to_disk())
-        .map_err(io("boot area"))?;
-    let filesystem = if a.no_fs {
-        "empty partition"
-    } else {
-        rootfs::build(&image, part.first_block, part.blocks, &a.files).map_err(io("root filesystem"))?;
-        "filesystem"
+    let content = match &a.what {
+        What::Data => {
+            let part = layout::place_data(&image, bytes).map_err(io("partition table"))?;
+            rootfs::build_empty(&image, part.first_block, part.blocks).map_err(io("filesystem"))?;
+            format!("empty filesystem from LBA {}", part.first_block * 8)
+        }
+        What::System { mbr, stage2, kernel, no_fs, files } => {
+            let elf = kernel::Kernel::from_elf(&read(kernel)?).map_err(|e| format!("{}: {e}", kernel.display()))?;
+            let part = layout::place(&image, bytes, &read(mbr)?, &read(stage2)?, &elf.to_disk()).map_err(io("boot area"))?;
+            let filesystem = if *no_fs {
+                "empty partition"
+            } else {
+                rootfs::build(&image, part.first_block, part.blocks, files).map_err(io("root filesystem"))?;
+                "filesystem"
+            };
+            format!("kernel {} bytes, {filesystem} from LBA {}", elf.file_bytes(), part.first_block * 8)
+        }
     };
     drop(image);
     fs::rename(&tmp.0, &a.out).map_err(|e| format!("{}: {e}", a.out.display()))?;
-    Ok(format!("{}: {} MiB, kernel {} bytes, {filesystem} from LBA {}",
-               a.out.display(), a.mib, kernel.file_bytes(), part.first_block * 8))
+    Ok(format!("{}: {} MiB, {content}", a.out.display(), a.mib))
+}
+
+fn read(p: &Path) -> Result<Vec<u8>, String> {
+    fs::read(p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 #[cfg(test)]
@@ -141,8 +165,18 @@ mod tests {
     #[test]
     fn accepts_the_contract_command_line() {
         let a = args("out.img 128 /bin/sh=/proc/self/exe /a/b=/proc/self/exe").unwrap();
-        assert_eq!((a.mib, a.files.len(), a.no_fs), (128, 2, false));
-        assert_eq!(a.files[1].0, "/a/b");
+        let What::System { files, no_fs, .. } = a.what else { panic!("not a system") };
+        assert_eq!((a.mib, files.len(), no_fs), (128, 2, false));
+        assert_eq!(files[1].0, "/a/b");
+    }
+
+    #[test]
+    fn a_data_disk_needs_no_kernel() {
+        let parsed = |line: &str| parse(line.split_whitespace().map(String::from));
+        assert!(matches!(parsed("--data out.img 64"), Ok(Args { mib: 64, what: What::Data, .. })));
+        for bad in ["--data out.img", "--data out.img 64 /a=/proc/self/exe", "--data --no-fs out.img 64", "--data --kernel k out.img 64"] {
+            assert!(parsed(bad).is_err(), "accepted {bad:?}");
+        }
     }
 
     #[test]

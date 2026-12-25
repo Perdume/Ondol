@@ -27,6 +27,7 @@ use crate::arch::cpu::{self, Fpu, MSR_FS_BASE, MSR_KERNEL_GS_BASE};
 use crate::arch::percpu::{cpu, cpu_at, cpu_id, online_mask};
 use crate::arch::{TrapFrame, apic, cpu_ns, desc, now_ns, trap};
 use crate::errno::{Errno, Res};
+use crate::mm;
 use crate::mm::paging::KernelStack;
 use crate::mm::space::Space;
 use crate::mm::tlb;
@@ -121,6 +122,11 @@ pub struct Task {
     stamp: AtomicU64,
     utime: AtomicU64,
     stime: AtomicU64,
+    /// On its way to swap something out, where the heap must not be asked for memory
+    /// (`mm::reclaim::InReclaim`).
+    reclaiming: AtomicBool,
+    /// How many locks of the file system it holds (`mm::reclaim::NoFs`).
+    fs_locks: AtomicU32,
 }
 
 // SAFETY: everything can be shared but `rsp` and `fpu`. Those belong to the processor that runs the
@@ -604,9 +610,44 @@ pub fn current() -> Arc<Task> {
     }
 }
 
-pub fn current_tid() -> u32 {
+/// The same early during boot, when there may be none yet.
+fn try_me<'a>() -> Option<&'a Task> {
     // SAFETY: as in `me`.
-    unsafe { cpu().sched.current.load(Ordering::Relaxed).as_ref() }.map_or(0, |t| t.tid())
+    unsafe { cpu().sched.current.load(Ordering::Relaxed).as_ref() }
+}
+
+pub fn current_tid() -> u32 {
+    try_me().map_or(0, |t| t.tid())
+}
+
+/// Lets `f` look at the process of the running task. None for the kernel's own tasks.
+pub fn with_proc<R>(f: impl FnOnce(&Arc<Process>) -> R) -> Option<R> {
+    try_me()?.user.as_ref().map(|(p, _)| f(p))
+}
+
+/// Is the running task where the heap must not be asked for memory?
+#[inline]
+pub fn is_reclaiming() -> bool {
+    try_me().is_some_and(|t| t.reclaiming.load(Ordering::Relaxed))
+}
+
+/// Returns what it was before.
+pub fn set_reclaiming(on: bool) -> bool {
+    me().reclaiming.swap(on, Ordering::Relaxed)
+}
+
+/// Does the running task hold a lock of the file system?
+pub fn has_fs_lock() -> bool {
+    try_me().is_some_and(|t| t.fs_locks.load(Ordering::Relaxed) > 0)
+}
+
+pub fn count_fs_lock() {
+    me().fs_locks.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn uncount_fs_lock() {
+    let was = me().fs_locks.fetch_sub(1, Ordering::Relaxed);
+    assert!(was > 0, "a lock of the file system was given back by another task");
 }
 
 fn new(tid: u32, user: Option<(Arc<Process>, Thread)>, space: Arc<Space>, start: Option<Start>) -> Res<Arc<Task>> {
@@ -636,6 +677,8 @@ fn new(tid: u32, user: Option<(Arc<Process>, Thread)>, space: Arc<Space>, start:
         stamp: AtomicU64::new(cpu_ns()),
         utime: AtomicU64::new(0),
         stime: AtomicU64::new(0),
+        reclaiming: AtomicBool::new(false),
+        fs_locks: AtomicU32::new(0),
     }))
 }
 
@@ -1089,6 +1132,9 @@ pub fn on_tick(now: u64) {
         t.wake(ticket, Wake::Timeout);
     }
     proc::tick(now);
+    if cpu_id() == 0 {
+        mm::reclaim::tick(now);
+    }
 
     let first = s.line.with(|l| l.ready.first_key_value().map(|((v, _), _)| *v));
     if first.is_some_and(|v| v < s.running_v.load(Ordering::Relaxed)) {

@@ -31,6 +31,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64};
 use crate::arch::{self, TrapFrame};
 use crate::errno::{Errno, Res};
 use crate::mm::frame;
+use crate::mm::memcg::Member;
 use crate::mm::space::{ArgSpan, Limits, Space};
 use crate::sched::{self, Task};
 use crate::sync::{KCell, WaitQueue};
@@ -58,6 +59,7 @@ pub const RLIMIT_STACK: usize = 3;
 pub const RLIMIT_CORE: usize = 4;
 pub const RLIMIT_NPROC: usize = 6;
 pub const RLIMIT_NOFILE: usize = 7;
+pub const RLIMIT_MEMLOCK: usize = 8;
 pub const RLIMIT_AS: usize = 9;
 pub const RLIM_COUNT: usize = 16;
 
@@ -133,6 +135,8 @@ pub struct Process {
     peak_rss: [AtomicU64; 2],
     itimers: KCell<[Itimer; 3]>,
     cpu_warned: AtomicU64,
+    /// Who pays for its memory.
+    pub member: Member,
 }
 
 /// The process has to end: each thread does so as soon as it is about to run user code.
@@ -367,23 +371,35 @@ pub fn init_space() -> Option<Arc<Space>> {
     init_process()?.space()
 }
 
-/// Kills every process that uses this address space.
-pub fn oom_kill(space: &Arc<Space>) {
+/// How many processes were killed because memory had run out.
+static OOM_KILLS: AtomicU64 = AtomicU64::new(0);
+
+pub fn oom_kills() -> u64 {
+    OOM_KILLS.load(Relaxed)
+}
+
+/// Kills every process that uses this address space, and returns the first.
+pub fn oom_kill(space: &Arc<Space>, why: &str) -> Option<Arc<Process>> {
+    let mut first = None;
     for p in all() {
         if !p.is_dying() && p.space().is_some_and(|s| Arc::ptr_eq(&s, space)) {
-            kprintln!("out of memory: killing process {} ({})", p.pid, String::from_utf8_lossy(&p.comm()));
+            kprintln!("{why}: Killed process {} ({})", p.pid, String::from_utf8_lossy(&p.comm()));
             p.die(signal::SIGKILL as i32);
+            OOM_KILLS.fetch_add(1, Relaxed);
+            first.get_or_insert(p);
         }
     }
+    first
 }
 
 impl Process {
-    fn new(pid: u32, parent: Weak<Process>, files: Arc<FdTable>, fs: Arc<KCell<FsCtx>>, acts: Arc<KCell<[SigAction; 64]>>, cred: Cred) -> Process {
+    fn new(pid: u32, parent: Weak<Process>, files: Arc<FdTable>, fs: Arc<KCell<FsCtx>>, acts: Arc<KCell<[SigAction; 64]>>, cred: Cred, member: Member) -> Process {
         let mut rlimits = [(RLIM_INFINITY, RLIM_INFINITY); RLIM_COUNT];
         rlimits[RLIMIT_STACK].0 = 8 << 20;
         rlimits[RLIMIT_CORE].0 = 0;
         rlimits[RLIMIT_NPROC] = (threads_max() as u64 / 2, threads_max() as u64 / 2);
         rlimits[RLIMIT_NOFILE] = (1024, 4096);
+        rlimits[RLIMIT_MEMLOCK] = (8 << 20, 8 << 20);
         Process {
             pid,
             files: KCell::new(files),
@@ -410,6 +426,7 @@ impl Process {
             peak_rss: [const { AtomicU64::new(0) }; 2],
             itimers: KCell::new([Itimer::default(); 3]),
             cpu_warned: AtomicU64::new(0),
+            member,
         }
     }
 
@@ -450,7 +467,9 @@ impl Process {
 
     /// Looks at the credentials and changes them in one step.
     pub fn change_cred<R>(&self, f: impl FnOnce(&mut Cred) -> R) -> R {
-        self.cred.with(f)
+        let r = self.cred.with(f);
+        self.tell_limits();
+        r
     }
 
     /// Soft and hard limit. Unknown resources are unlimited.
@@ -483,14 +502,20 @@ impl Process {
             let lim = self.mem_limits();
             space.set_limits(lim);
             let now = self.mem_limits();
-            if (lim.stack, lim.data, lim.as_) == (now.stack, now.data, now.as_) {
+            if lim == now {
                 break;
             }
         }
     }
 
     fn mem_limits(&self) -> Limits {
-        self.rlimits.with(|l| Limits { stack: l[RLIMIT_STACK].0, data: l[RLIMIT_DATA].0, as_: l[RLIMIT_AS].0 })
+        let is_root = self.cred.with(|c| c.euid) == 0;
+        self.rlimits.with(|l| Limits {
+            stack: l[RLIMIT_STACK].0,
+            data: l[RLIMIT_DATA].0,
+            as_: l[RLIMIT_AS].0,
+            locked: if is_root { RLIM_INFINITY } else { l[RLIMIT_MEMLOCK].0 },
+        })
     }
 
     // --- state ----------------------------------------------------------------------------
@@ -722,7 +747,7 @@ pub fn start_init() {
     let ctx = FsCtx::initial();
     let root = Cred { uid: 0, euid: 0, suid: 0, gid: 0, egid: 0, sgid: 0, groups: Arc::from([0u32; 0]) };
     let acts = Arc::new(KCell::new([SigAction::DEFAULT; 64]));
-    let p = Arc::new(Process::new(1, Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), acts, root));
+    let p = Arc::new(Process::new(1, Weak::new(), FdTable::new(), Arc::new(KCell::new(ctx)), acts, root, Member::first()));
     // Outside any group or session, so that init can found its own with setsid.
     p.pgid.store(0, Relaxed);
     p.sid.store(0, Relaxed);

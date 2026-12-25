@@ -3,13 +3,15 @@
 use alloc::format;
 use alloc::string::{String, ToString};
 
-use super::disk;
+use super::volume;
 use crate::arch::{self, percpu::cpu_count};
 use crate::errno::{Errno, Res};
+use crate::mm::reclaim;
 use crate::proc::{self, uname};
 use crate::{net, pipe};
 use crate::sync::Once;
 use crate::syscall::misc;
+use ondol_fs::Disk;
 
 pub enum What {
     Dir,
@@ -17,12 +19,22 @@ pub enum What {
     Value(fn() -> String),
     /// A value that root may change.
     Knob(fn() -> String, fn(&str) -> Res<()>),
+    /// Lines that only root may read.
+    Secret(fn() -> String),
+    /// Lines about how reclaiming goes, and a way for root to test that they are true.
+    Report(fn() -> String, fn(&str) -> Res<()>),
 }
 
-use What::{Dir, Knob, Value};
+use What::{Dir, Knob, Report, Secret, Value};
 
 /// Every entry with its path. The directory comes before what is in it.
 static TREE: &[(&str, What)] = &[
+    // For the verifier: docs/CONTRACT_V4.md.
+    ("proc/ondol", Dir),
+    ("proc/ondol/reclaim", Report(reclaim::report, reclaim::command)),
+    // The kernel reaches the memory of programs by its own mapping of all memory, and never lifts SMAP. So
+    // there is no code that may run with AC set.
+    ("proc/ondol/uaccess", Secret(String::new)),
     ("proc/sys", Dir),
     ("proc/sys/fs", Dir),
     ("proc/sys/fs/file-max", Value(|| u64::MAX.to_string())),
@@ -74,7 +86,7 @@ static TREE: &[(&str, What)] = &[
     ("sys/block/vda/vda1", Dir),
     ("sys/block/vda/vda1/dev", Value(|| "254:1".into())),
     ("sys/block/vda/vda1/partition", Value(|| "1".into())),
-    ("sys/block/vda/vda1/size", Value(|| (disk().statfs().blocks * 8).to_string())),
+    ("sys/block/vda/vda1/size", Value(|| (volume::root().part.blocks() * 8).to_string())),
     ("sys/devices", Dir),
     ("sys/devices/system", Dir),
     ("sys/devices/system/cpu", Dir),
@@ -161,12 +173,13 @@ pub fn read(e: Entry) -> Res<String> {
     match what(e) {
         Dir => Err(Errno::EISDIR),
         Value(get) | Knob(get, _) => Ok(get() + "\n"),
+        Secret(get) | Report(get, _) => Ok(get()),
     }
 }
 
 pub fn write(e: Entry, text: &str) -> Res<()> {
     match what(e) {
-        Knob(_, set) => set(text.trim_end_matches('\n')),
+        Knob(_, set) | Report(_, set) => set(text.trim_end_matches('\n')),
         _ => Err(Errno::EIO),
     }
 }

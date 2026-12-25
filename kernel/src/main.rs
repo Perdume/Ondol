@@ -62,6 +62,8 @@ fn bring_up() -> ! {
     {
         tty::init();
         vfs::init();
+        mm::memcg::init();
+        mm::reclaim::init();
         net::init();
         arch::uart::enable_input();
         proc::start_init();

@@ -8,8 +8,9 @@ use super::lock::Locks;
 use super::place::Place;
 use super::proc::PNode;
 use super::tmpfs::{self, Tmp};
-use super::{CLOSING, Ino, disk, edit, path};
+use super::{CLOSING, Handle, Ino, edit, path, volume};
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::mm::user::{Pinned, Uio};
 use crate::sync::{KCell, SleepMutex};
 use crate::{mm, net, pipe, proc};
@@ -29,7 +30,8 @@ const AT_ONCE: usize = 16 * PAGE;
 /// if they were found in it, or while an `Arc<Inode>` for them exists.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Node {
-    Disk(Ino),
+    /// A file on a disk: the number of the volume, and its own.
+    Disk(u32, Ino),
     /// A file of a tmpfs, whose number comes first.
     Tmp(u32, Ino),
     Proc(PNode),
@@ -81,7 +83,17 @@ pub struct Inode {
     pub(crate) unix: net::UnixSlot,
     /// The names that somebody has found it by and still remembers. Only used to print a path.
     names: KCell<Vec<Weak<Name>>>,
-    tmp: Option<Box<Tmp>>,
+    data: Data,
+    /// Paid for by the group of whoever opened it first.
+    _charge: Charge,
+}
+
+/// Where the contents are.
+pub(super) enum Data {
+    /// There are none, or they are made up when they are read.
+    No,
+    Tmp(Box<Tmp>),
+    Disk(Handle),
 }
 
 /// A name in a directory. It follows the file when that is renamed.
@@ -94,7 +106,7 @@ impl Name {
 }
 
 struct Table {
-    inodes: BTreeMap<Ino, Weak<Inode>>,
+    inodes: BTreeMap<(u32, Ino), Weak<Inode>>,
     /// How many have left the table, by the low bits of their number.
     gone: [u64; 64],
 }
@@ -103,48 +115,51 @@ static TABLE: KCell<Table> = KCell::new(Table { inodes: BTreeMap::new(), gone: [
 
 impl Drop for Inode {
     fn drop(&mut self) {
-        if let (Node::Tmp(_, ino), Some(t)) = (self.node, &self.tmp) {
-            t.forget(ino, self);
-        }
-        if let Node::Disk(ino) = self.node {
-            TABLE.with(|t| {
-                // Somebody may have opened the file again already, and then that inode is in the table.
-                if t.inodes.get(&ino).is_some_and(|w| core::ptr::eq(w.as_ptr(), self)) {
-                    t.inodes.remove(&ino);
-                }
-                t.gone[ino as usize % 64] += 1;
-            });
-            CLOSING.with(|c| c.push(ino));
+        match (self.node, core::mem::replace(&mut self.data, Data::No)) {
+            (Node::Tmp(_, ino), Data::Tmp(t)) => t.forget(ino, self),
+            (Node::Disk(on, ino), Data::Disk(volume)) => {
+                TABLE.with(|t| {
+                    // Somebody may have opened the file again already, and then that inode is in the table.
+                    if t.inodes.get(&(on, ino)).is_some_and(|w| core::ptr::eq(w.as_ptr(), self)) {
+                        t.inodes.remove(&(on, ino));
+                    }
+                    t.gone[ino as usize % 64] += 1;
+                });
+                CLOSING.with(|c| c.push(volume, ino));
+            }
+            _ => {}
         }
     }
 }
 
 /// The inode for `node`, whose number must be stable (see `Node`).
 pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
-    let new = |kind, rdev, size| Inode::new(node, kind, rdev, size, None);
-    let ino = match node {
-        Node::Proc(p) => return Ok(Arc::new(new(p.mode() & S_IFMT, p.rdev(), 0))),
+    let (on, ino) = match node {
+        Node::Proc(p) => return Ok(Arc::new(Inode::new(node, p.mode() & S_IFMT, p.rdev(), 0, Data::No)?)),
         Node::Tmp(fs, ino) => return tmpfs::of(fs)?.get(ino),
-        Node::Disk(ino) => ino,
+        Node::Disk(on, ino) => (on, ino),
     };
-    let fs = disk();
     loop {
-        let (known, gone) = TABLE.with(|t| (t.inodes.get(&ino).and_then(Weak::upgrade), t.gone[ino as usize % 64]));
+        let (known, gone) =
+            TABLE.with(|t| (t.inodes.get(&(on, ino)).and_then(Weak::upgrade), t.gone[ino as usize % 64]));
         if let Some(i) = known {
             return Ok(i);
         }
+        let fs = volume(on)?;
+        let mut mine = Inode::new(node, 0, 0, 0, Data::No)?;
         fs.open(ino)?;
         CLOSING.with(|c| c.expect());
         // From here on dropping it closes the file.
-        let attr = fs.attr(ino);
-        let (kind, rdev, size) = attr.as_ref().map_or((0, 0, 0), |a| (a.mode & S_IFMT, a.rdev, a.size));
-        let mine = Arc::new(new(kind, rdev, size));
-        attr?;
+        mine.data = Data::Disk(fs.clone());
+        let attr = fs.attr(ino)?;
+        (mine.kind, mine.rdev) = (attr.mode & S_IFMT, attr.rdev);
+        *mine.size.get_mut() = attr.size;
+        let mine = Arc::new(mine);
         let entered = TABLE.with(|t| {
             // Somebody else's inode may have come, changed the size and gone since we looked.
-            let ok = t.gone[ino as usize % 64] == gone && t.inodes.get(&ino).is_none_or(|w| w.strong_count() == 0);
+            let ok = t.gone[ino as usize % 64] == gone && t.inodes.get(&(on, ino)).is_none_or(|w| w.strong_count() == 0);
             if ok {
-                t.inodes.insert(ino, Arc::downgrade(&mine));
+                t.inodes.insert((on, ino), Arc::downgrade(&mine));
             }
             ok
         });
@@ -157,14 +172,14 @@ pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
 /// The inode, if anybody has the file open.
 fn known(node: Node) -> Option<Arc<Inode>> {
     match node {
-        Node::Disk(ino) => TABLE.with(|t| t.inodes.get(&ino).and_then(Weak::upgrade)),
+        Node::Disk(on, ino) => TABLE.with(|t| t.inodes.get(&(on, ino)).and_then(Weak::upgrade)),
         Node::Tmp(fs, ino) => tmpfs::of(fs).and_then(|fs| fs.get(ino)).ok(),
         Node::Proc(_) => None,
     }
 }
 
 /// The open inode with the next higher number, for going through all of them.
-pub(super) fn next_inode(after: Ino) -> Option<Arc<Inode>> {
+pub(super) fn next_inode(after: (u32, Ino)) -> Option<Arc<Inode>> {
     TABLE.with(|t| t.inodes.range((Bound::Excluded(after), Bound::Unbounded)).find_map(|(_, w)| w.upgrade()))
 }
 
@@ -178,10 +193,10 @@ pub(super) fn renamed(node: Node, old: (Node, &[u8]), new: (Node, &[u8])) {
     }
 }
 
-fn disk_stat(ino: Ino) -> Res<Stat> {
-    let a = disk().attr(ino)?;
+fn disk_stat(on: u32, ino: Ino) -> Res<Stat> {
+    let a = volume(on)?.attr(ino)?;
     Ok(Stat {
-        dev: DEV_ROOT,
+        dev: disk_dev(on),
         ino: ino as u64,
         mode: a.mode,
         nlink: a.nlink,
@@ -204,15 +219,15 @@ pub(crate) fn without_set_id(mode: u32) -> u32 {
 
 pub(crate) fn stat_node(node: Node) -> Res<Stat> {
     match node {
-        Node::Disk(ino) => disk_stat(ino),
+        Node::Disk(on, ino) => disk_stat(on, ino),
         Node::Tmp(fs, ino) => tmpfs::of(fs)?.get(ino)?.stat(),
         Node::Proc(p) => p.stat(),
     }
 }
 
 impl Inode {
-    pub(super) fn new(node: Node, kind: u32, rdev: u32, size: u64, tmp: Option<Box<Tmp>>) -> Inode {
-        Inode {
+    pub(super) fn new(node: Node, kind: u32, rdev: u32, size: u64, data: Data) -> Res<Inode> {
+        Ok(Inode {
             id: fresh_id(),
             node,
             kind,
@@ -225,8 +240,9 @@ impl Inode {
             fifo: Default::default(),
             unix: Default::default(),
             names: KCell::new(Vec::new()),
-            tmp,
-        }
+            data,
+            _charge: Charge::small(size_of::<Inode>())?,
+        })
     }
 
     /// Remembers under which name the file was found, for as long as somebody has the result.
@@ -244,12 +260,16 @@ impl Inode {
     }
 
     pub(super) fn tmp(&self) -> Option<&Tmp> {
-        self.tmp.as_deref()
+        match &self.data {
+            Data::Tmp(t) => Some(t),
+            _ => None,
+        }
     }
 
-    fn disk(&self) -> Res<Ino> {
-        match self.node {
-            Node::Disk(ino) => Ok(ino),
+    /// Its volume, and its number there.
+    pub(super) fn disk(&self) -> Res<(&Handle, Ino)> {
+        match (&self.data, self.node) {
+            (Data::Disk(v), Node::Disk(_, ino)) => Ok((v, ino)),
             _ => Err(Errno::EINVAL),
         }
     }
@@ -275,16 +295,16 @@ impl Inode {
     /// Device and inode number, for people and programs.
     pub fn dev_ino(&self) -> (u64, u64) {
         match self.node {
-            Node::Disk(ino) => (DEV_ROOT as u64, ino as u64),
+            Node::Disk(on, ino) => (disk_dev(on) as u64, ino as u64),
             Node::Tmp(fs, ino) => (makedev(0, fs) as u64, ino as u64),
             Node::Proc(p) => (p.fs().dev as u64, p.ino()),
         }
     }
 
     pub fn stat(&self) -> Res<Stat> {
-        match (self.node, &self.tmp) {
-            (_, Some(t)) => Ok(t.stat(self)),
-            (n, None) => stat_node(n),
+        match self.tmp() {
+            Some(t) => Ok(t.stat(self)),
+            None => stat_node(self.node),
         }
     }
 
@@ -295,7 +315,7 @@ impl Inode {
 
     pub fn map_kind(&self) -> MapKind {
         match (self.kind, self.node) {
-            (S_IFREG, Node::Disk(_) | Node::Tmp(..)) => MapKind::File,
+            (S_IFREG, Node::Disk(..) | Node::Tmp(..)) => MapKind::File,
             (S_IFCHR, _) if self.rdev == makedev(1, 5) => MapKind::Zero,
             _ => MapKind::No,
         }
@@ -305,7 +325,10 @@ impl Inode {
     pub fn fsync(&self) -> Res<()> {
         match self.node {
             Node::Tmp(..) => Ok(()),
-            _ => Ok(disk().fsync(self.disk()?)?),
+            _ => {
+                let (fs, ino) = self.disk()?;
+                Ok(fs.fsync(ino)?)
+            }
         }
     }
 
@@ -434,7 +457,10 @@ impl Inode {
     }
 
     fn store(&self, at: u64, pieces: &[&[u8]]) -> Res<usize> {
-        let Some(t) = &self.tmp else { return Ok(disk().write_pieces(self.disk()?, at, pieces)?) };
+        let Some(t) = self.tmp() else {
+            let (fs, ino) = self.disk()?;
+            return Ok(fs.write_pieces(ino, at, pieces)?);
+        };
         if at > self.size() {
             t.clear_behind(self.size());
         }
@@ -470,15 +496,15 @@ impl Inode {
             self.size.store(len, Ordering::Release);
         }
         let first = len.div_ceil(PAGE as u64);
-        let (r, now) = if let Some(t) = &self.tmp {
+        let (r, now) = if let Some(t) = self.tmp() {
             t.clear_behind(len.min(old));
             t.cut(first);
             t.written();
             (Ok(()), len)
         } else {
-            let ino = self.disk()?;
-            let r = disk().truncate(ino, len);
-            (r, if r.is_ok() { len } else { disk().attr(ino).map_or(old, |a| a.size) })
+            let (fs, ino) = self.disk()?;
+            let r = fs.truncate(ino, len);
+            (r, if r.is_ok() { len } else { fs.attr(ino).map_or(old, |a| a.size) })
         };
         self.size.store(now, Ordering::Release);
         if len < old {
@@ -504,7 +530,7 @@ impl Inode {
             proc::raise(25); // SIGXFSZ
             return Err(Errno::EFBIG);
         }
-        if let Some(t) = &self.tmp {
+        if let Some(t) = self.tmp() {
             let old = self.size();
             t.fill(off / PAGE as u64, end.div_ceil(PAGE as u64))?;
             if !keep_size && end > old {
@@ -514,13 +540,13 @@ impl Inode {
             }
             return Ok(());
         }
-        let ino = self.disk()?;
-        let a = disk().attr(ino)?;
-        if end.saturating_sub(a.blocks * 512) > disk().statfs().free_blocks * PAGE as u64 {
+        let (fs, ino) = self.disk()?;
+        let a = fs.attr(ino)?;
+        if end.saturating_sub(a.blocks * 512) > fs.statfs().free_blocks * PAGE as u64 {
             return Err(Errno::ENOSPC);
         }
         if !keep_size && end > a.size {
-            disk().truncate(ino, end)?;
+            fs.truncate(ino, end)?;
             self.size.store(end, Ordering::Release);
         }
         Ok(())

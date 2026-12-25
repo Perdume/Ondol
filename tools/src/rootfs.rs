@@ -1,6 +1,6 @@
 //! Root filesystem builder: formats the partition and fills it (docs/FS.md section 7).
 
-use ondol_fs::{BLOCK, Disk, Errno, Event, Format, Fs, Host, Ino, Io, Limits, Lock, Page, ROOT, S_IFCHR, S_IFREG};
+use ondol_fs::{BLOCK, Disk, Errno, Event, Format, Fs, Host, Ino, Io, Limits, Lock, Page, ROOT, S_IFBLK, S_IFCHR, S_IFREG};
 use std::cell::UnsafeCell;
 use std::fs::File;
 use std::io::{self, Read};
@@ -159,6 +159,12 @@ const DEVICES: [(&str, u32, u32, u32); 9] = [
     ("/dev/urandom", 0o666, 1, 9),
 ];
 
+/// Disks and partitions that have a name, by major and minor number. Those that are not there cannot be opened.
+const DISKS: u32 = 4;
+const PARTITIONS: u32 = 4;
+const DISK_MAJOR: u32 = 254;
+const MINORS: u32 = 16;
+
 const LINKS: [(&str, &str); 4] = [
     ("/dev/fd", "/proc/self/fd"),
     ("/dev/stdin", "/proc/self/fd/0"),
@@ -179,10 +185,7 @@ type RootFs<'a> = Fs<Tool, Partition<'a>>;
 /// directories and devices and then `files`, given as (path in the guest, path here).
 pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, PathBuf)]) -> io::Result<()> {
     let part = Partition { image, first: first_block, blocks };
-    let mut uuid = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut uuid)?;
-    ondol_fs::format(&part, &Format { uuid, now: Tool::now(), ..Format::default() })
-        .map_err(|e| failed(&format!("formatting {blocks} blocks"), e))?;
+    format(&part)?;
     let (fs, _) = RootFs::mount(part, LIMITS).map_err(|e| failed("mounting", e))?;
 
     for (path, mode) in DIRS {
@@ -191,6 +194,11 @@ pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, Path
     for (path, mode, major, minor) in DEVICES {
         let make = |fs: &RootFs, dir, name: &[u8]| fs.create(dir, name, S_IFCHR | mode, major << 8 | minor, 0, 0);
         at(&fs, path, |fs, dir, name| make(fs, dir, name).map(drop))?;
+    }
+    for (disk, part) in (0..DISKS).flat_map(|d| (0..=PARTITIONS).map(move |p| (d, p))) {
+        let name = format!("/dev/vd{}{}", (b'a' + disk as u8) as char, if part == 0 { String::new() } else { part.to_string() });
+        let rdev = DISK_MAJOR << 8 | disk * MINORS + part;
+        at(&fs, &name, |fs, dir, name| fs.create(dir, name, S_IFBLK | 0o600, rdev, 0, 0).map(drop))?;
     }
     for (path, target) in LINKS {
         at(&fs, path, |fs, dir, name| fs.symlink(dir, name, target.as_bytes(), 0, 0).map(drop))?;
@@ -205,6 +213,18 @@ pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, Path
         at(&fs, dest, |fs, dir, name| put(fs, dir, name, 0o755, &content))?;
     }
     fs.unmount().map_err(|e| failed("finishing", e))
+}
+
+/// Formats the blocks and leaves them empty.
+pub fn build_empty(image: &File, first_block: u64, blocks: u64) -> io::Result<()> {
+    format(&Partition { image, first: first_block, blocks })
+}
+
+fn format(part: &Partition) -> io::Result<()> {
+    let mut uuid = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut uuid)?;
+    ondol_fs::format(part, &Format { uuid, now: Tool::now(), ..Format::default() })
+        .map_err(|e| failed(&format!("formatting {} blocks", part.blocks), e))
 }
 
 fn failed(what: &str, e: Errno) -> io::Error {
@@ -316,6 +336,10 @@ mod tests {
             ] {
                 let a = walk(fs, &format!("/dev/{name}"));
                 assert_eq!((a.mode, a.rdev), (0o020000 | mode, major << 8 | minor), "{name}");
+            }
+            for (name, minor) in [("vda", 0), ("vda1", 1), ("vda4", 4), ("vdb", 16), ("vdc1", 33), ("vdd4", 52)] {
+                let a = walk(fs, &format!("/dev/{name}"));
+                assert_eq!((a.mode, a.rdev), (0o060600, 254 << 8 | minor), "{name}");
             }
             for (name, target) in [("fd", ""), ("stdin", "/0"), ("stdout", "/1"), ("stderr", "/2")] {
                 let ino = walk(fs, &format!("/dev/{name}")).ino;

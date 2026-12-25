@@ -8,8 +8,10 @@ use super::inode::{Inode, Name, inode_of};
 use super::place::{Place, Spot};
 use super::proc as pseudo;
 use super::tmpfs::{self, Options, TmpFs};
-use super::{Names, Node, edit};
+use super::{Handle, Names, Node, disk_of, edit, volume};
+use crate::drivers::Partition;
 use crate::errno::{Errno, Res};
+use crate::mm::swap;
 use crate::proc;
 use crate::sync::{KCell, Once};
 use alloc::collections::BTreeMap;
@@ -57,6 +59,7 @@ impl<T> InTree<T> {
 #[derive(Clone)]
 enum Source {
     Lasting,
+    Disk(Handle),
     Memory(Arc<TmpFs>),
 }
 
@@ -109,7 +112,7 @@ impl Mount {
     /// Does it show all of its file system, and not only one directory?
     pub(super) fn is_whole(&self) -> bool {
         match self.top.node {
-            Node::Disk(ino) => ino == ondol_fs::ROOT,
+            Node::Disk(_, ino) => ino == ondol_fs::ROOT,
             Node::Tmp(_, ino) => ino == tmpfs::ROOT,
             Node::Proc(p) => p.is_root(),
         }
@@ -334,7 +337,7 @@ impl MountNs {
 pub(super) fn mount_at_boot() -> Res<()> {
     let mut tree = edit();
     let g = &mut *tree;
-    let root = Mount::new(inode_of(Node::Disk(ondol_fs::ROOT))?, None, Source::Lasting, b"/dev/vda1"[..].into(), 0);
+    let root = disk_mount(volume::root().part, b"", if volume::root().read_only { RDONLY } else { 0 })?;
     let ns = new_ns(g, root.clone());
     FIRST.set(ns);
     let dir = |g: &Names, up: Node, name: &[u8]| match g.find(up, name) {
@@ -350,6 +353,16 @@ pub(super) fn mount_at_boot() -> Res<()> {
         put(g, &m, at);
     }
     Ok(())
+}
+
+/// The kind that `mount` knows it by.
+pub(crate) const DISK_FS: &[u8] = b"ondolfs";
+
+fn disk_mount(part: Partition, what: &[u8], flags: u32) -> Res<Arc<Mount>> {
+    let v = volume::open_volume(part, flags & RDONLY != 0)?;
+    let what = if what.is_empty() { format!("/dev/{part}").into_bytes() } else { what.into() };
+    let flags = flags | if v.read_only { RDONLY } else { 0 };
+    Ok(Mount::new(inode_of(Node::Disk(part.minor, ondol_fs::ROOT))?, None, Source::Disk(v), what.into(), flags))
 }
 
 fn pseudo_mount(kind: &[u8], what: &[u8], flags: u32) -> Res<Arc<Mount>> {
@@ -387,6 +400,11 @@ fn my_ns() -> Arc<MountNs> {
 /// `mount`. `at` is the directory, `from` the other path if the flags ask for one.
 pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Res<()> {
     let ns = my_ns();
+    if r.kind == DISK_FS
+        && let Some(disk) = from.as_ref().and_then(|f| disk_of(f.rdev()).ok())
+    {
+        volume::wait_for_leaving(&disk);
+    }
     let mut tree = edit();
     let g = &mut *tree;
     // What was covered meanwhile, or is the root of everything, is covered further up.
@@ -406,6 +424,12 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Re
             && r.flags & BIND == 0
         {
             fs.change(&Options::parse(r.data)?)?;
+        }
+        if let Source::Disk(v) = &at.mount.source
+            && v.read_only
+            && flags & RDONLY == 0
+        {
+            return Err(Errno::EROFS);
         }
         return at.mount.set_flags(flags);
     }
@@ -460,6 +484,17 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: &Request) -> Re
         b"tmpfs" => {
             let fs = TmpFs::new(&Options::parse(r.data)?)?;
             Mount::new(fs.root()?, None, Source::Memory(fs), what.into(), flags)
+        }
+        DISK_FS => {
+            let from = from.ok_or(Errno::EINVAL)?;
+            if from.kind() != S_IFBLK {
+                return Err(Errno::ENOTBLK);
+            }
+            let disk = disk_of(from.rdev())?;
+            if swap::is_on(&disk) {
+                return Err(Errno::EBUSY);
+            }
+            disk_mount(disk, what, flags)?
         }
         kind => pseudo_mount(kind, what, flags)?,
     };

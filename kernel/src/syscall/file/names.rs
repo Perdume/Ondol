@@ -1,7 +1,9 @@
 //! System calls that work on names: open, mkdir, unlink, rename, links, working directory, mounts.
 
 use super::{files, open_file, space, words_in};
+use crate::drivers::Partition;
 use crate::errno::{Errno, Res};
+use crate::mm::swap;
 use crate::proc::{self, Cred};
 use crate::vfs::abi::*;
 use crate::vfs::{
@@ -515,7 +517,9 @@ pub fn mount(what: u64, target: u64, kind: u64, flags: u64, data: u64) -> Res {
     let (kind, what, data) = (string(kind)?, string(what)?, string(data)?);
     let at = place_at(AT_FDCWD, &path_arg(target, 0)?, Want::Follow)?;
     root_only()?;
-    let from = match flags & (BIND | MOVE) != 0 && flags & REMOUNT == 0 {
+    // The other path: what to bind or to move, or the disk.
+    let from = match flags & (BIND | MOVE) != 0 || kind == vfs::DISK_FS {
+        _ if flags & REMOUNT != 0 => None,
         true if what.is_empty() => return Err(Errno::EINVAL),
         true => Some(place_at(AT_FDCWD, &what, Want::Follow)?),
         false => None,
@@ -535,6 +539,32 @@ pub fn umount(target: u64, flags: u32) -> Res {
     let at = place_at(AT_FDCWD, &path_arg(target, 0)?, want)?;
     root_only()?;
     vfs::unmount(at, flags & DETACH != 0)?;
+    Ok(0)
+}
+
+/// The disk that a path means.
+fn disk_at(path: &[u8]) -> Res<Partition> {
+    let at = place_at(AT_FDCWD, path, Want::Follow)?;
+    if at.kind() == S_IFBLK { vfs::disk_of(at.rdev()) } else { Err(Errno::ENOTBLK) }
+}
+
+pub fn swapon(path: u64, flags: u64) -> Res {
+    const KNOWN: u64 = 0x7_ffff;
+    root_only()?;
+    if flags & !KNOWN != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let path = path_arg(path, 0)?;
+    // A file will not do.
+    let disk = disk_at(&path).map_err(|e| if e == Errno::ENOTBLK { Errno::EINVAL } else { e })?;
+    swap::on(disk, &path)?;
+    Ok(0)
+}
+
+pub fn swapoff(path: u64) -> Res {
+    root_only()?;
+    let disk = disk_at(&path_arg(path, 0)?).map_err(|e| if e == Errno::ENOTBLK { Errno::EINVAL } else { e })?;
+    swap::off(&disk)?;
     Ok(0)
 }
 

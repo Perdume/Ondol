@@ -177,38 +177,59 @@ fn lock_range(addr: u64, len: u64) -> Res<(u64, u64)> {
     Ok((start, len))
 }
 
-/// 149: mlock(addr, len). There is no swap, so being brought in is being locked.
+/// How much the caller may lock into memory: as much as he likes if he is root.
+fn may_lock() -> Res<()> {
+    let p = proc::current();
+    let ok = p.cred().euid == 0 || p.rlimit(proc::RLIMIT_MEMLOCK as u32).0 != 0;
+    if ok { Ok(()) } else { Err(Errno::EPERM) }
+}
+
+/// 149: mlock(addr, len)
 pub fn mlock([addr, len, ..]: [u64; 6]) -> Res<u64> {
+    lock(addr, len, true)
+}
+
+fn lock(addr: u64, len: u64, now: bool) -> Res<u64> {
     let (s, (addr, len)) = (space(), lock_range(addr, len)?);
-    if !s.covers(addr, len) {
-        return Err(Errno::ENOMEM);
+    may_lock()?;
+    s.lock(addr, len, true)?;
+    if now {
+        s.populate(addr, len, None)?;
     }
-    s.populate(addr, len, None).map(|()| 0)
+    Ok(0)
 }
 
 /// 150: munlock(addr, len)
 pub fn munlock([addr, len, ..]: [u64; 6]) -> Res<u64> {
     let (addr, len) = lock_range(addr, len)?;
-    if space().covers(addr, len) { Ok(0) } else { Err(Errno::ENOMEM) }
+    space().lock(addr, len, false).map(|()| 0)
 }
 
 /// 151: mlockall(flags)
 pub fn mlockall([flags, ..]: [u64; 6]) -> Res<u64> {
+    const CURRENT: u64 = 1;
+    const FUTURE: u64 = 2;
     const ONFAULT: u64 = 4;
-    if flags == 0 || flags & !7 != 0 || flags == ONFAULT { Err(Errno::EINVAL) } else { Ok(0) }
+    if flags == 0 || flags & !7 != 0 || flags == ONFAULT {
+        return Err(Errno::EINVAL);
+    }
+    may_lock()?;
+    let s = space();
+    let now = flags & CURRENT != 0;
+    s.lock_all(now.then_some(true), flags & FUTURE != 0)?;
+    if now && flags & ONFAULT == 0 {
+        s.populate_all();
+    }
+    Ok(0)
 }
 
 /// 152: munlockall()
 pub fn munlockall(_: [u64; 6]) -> Res<u64> {
-    Ok(0)
+    space().lock_all(Some(false), false).map(|()| 0)
 }
 
 /// 325: mlock2(addr, len, flags)
-pub fn mlock2(a: [u64; 6]) -> Res<u64> {
+pub fn mlock2([addr, len, flags, ..]: [u64; 6]) -> Res<u64> {
     const ONFAULT: u64 = 1;
-    match a[2] {
-        0 => mlock(a),
-        ONFAULT => munlock(a), // the same check, and pages come in when touched
-        _ => Err(Errno::EINVAL),
-    }
+    if flags & !ONFAULT != 0 { Err(Errno::EINVAL) } else { lock(addr, len, flags & ONFAULT == 0) }
 }

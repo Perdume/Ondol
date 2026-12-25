@@ -11,6 +11,7 @@ use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::{Relaxed, Release};
 
 use super::frame::Frame;
+use super::memcg::{Charge, Kind};
 use super::{reserve, tlb};
 use super::{DIRECT_MAP, KERNEL, MMIO, PAGE, STACKS, phys_to_virt};
 use crate::arch::boot::BootInfo;
@@ -29,6 +30,9 @@ const G: u64 = 1 << 8;
 const COW: u64 = 1 << 9;
 const SHARED: u64 = 1 << 10;
 const EXTRA: u64 = 1 << 11;
+/// Only together with P = 0, where the hardware ignores it: the page is on the swap disk. Present
+/// entries of programs never have the bit, because it would mean "global" there.
+const SWAPPED: u64 = 1 << 8;
 const NX: u64 = 1 << 63;
 const ADDR: u64 = 0x000f_ffff_ffff_f000;
 
@@ -43,7 +47,8 @@ fn kernel_root() -> u64 {
 
 static NEXT_MMIO: KCell<u64> = KCell::new(MMIO);
 
-/// A last-level page table entry. A and D are set from the start: nobody looks at them.
+/// A last-level page table entry. A and D are set from the start. A is cleared to find out whether
+/// a page is still in use (`PageTable::age`); D means nothing here.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Pte(pub u64);
 
@@ -62,6 +67,15 @@ impl Pte {
 
     pub fn kernel_data(pa: u64) -> Pte {
         Pte(pa | P | W | A | D | G | NX)
+    }
+
+    /// The page is in this slot of the swap disk. The number is stored inverted: a processor that
+    /// speculates past the missing P (L1TF) then finds an address with no memory behind it.
+    pub fn swapped(slot: u32) -> Pte {
+        Pte(!((slot as u64) << 12) & ADDR | SWAPPED)
+    }
+    pub fn slot(self) -> Option<u32> {
+        (self.0 & (P | SWAPPED) == SWAPPED).then_some(((!self.0 & ADDR) >> 12) as u32)
     }
 
     pub fn is_empty(self) -> bool {
@@ -154,7 +168,7 @@ unsafe fn walk<'a>(root: u64, va: u64, make: bool) -> Result<Option<&'a AtomicU6
                 return Ok(None);
             }
             // Programs can do without a page, but not the kernel's own mappings.
-            let t = if va < DIRECT_MAP { reserve::kernel_frame() } else { Frame::zeroed() }.ok_or(NoMem)?;
+            let t = if va < DIRECT_MAP { reserve::table_frame() } else { Frame::zeroed() }.ok_or(NoMem)?;
             // The real permissions are in the last level.
             e = t.into_pa() | P | W | A | if va < DIRECT_MAP { U } else { 0 };
             // Whoever sees the entry sees the zeros in the table.
@@ -182,7 +196,7 @@ pub struct PageTable {
 
 impl PageTable {
     pub fn new() -> Option<Self> {
-        let root = reserve::kernel_frame()?.into_pa();
+        let root = reserve::table_frame()?.into_pa();
         // SAFETY: a fresh table, and the kernel's, whose top level nobody changes.
         let (new, kernel) = unsafe { (table(root), table(kernel_root())) };
         for i in 256..512 {
@@ -222,6 +236,17 @@ impl PageTable {
         }
     }
 
+    /// Has the page been used since the last call? Whoever has the translation cached may go on
+    /// using it unnoticed for a while, which only makes the answer a guess.
+    pub fn age(&mut self, va: u64) -> bool {
+        assert!(va < USER_END);
+        // SAFETY: `&mut self`. The processors set A in one piece, as we clear it.
+        match unsafe { walk(self.root, va, false) } {
+            Ok(Some(e)) => e.fetch_and(!A, Relaxed) & A != 0,
+            _ => false,
+        }
+    }
+
     /// Visits every entry in `[start, end)` that is not empty, in order. `f` may change it.
     pub fn for_each(&mut self, start: u64, end: u64, mut f: impl FnMut(u64, &mut Pte)) {
         assert!(end <= USER_END);
@@ -252,6 +277,36 @@ impl PageTable {
             let step = 1u64 << (12 + 9 * skip);
             va = (va & !(step - 1)) + step;
         }
+    }
+
+    /// The first page in `[start, end)` whose entry is not empty.
+    pub fn next_used(&self, start: u64, end: u64) -> Option<u64> {
+        assert!(end <= USER_END);
+        let mut va = start & !(PAGE as u64 - 1);
+        while va < end {
+            let mut pa = self.root;
+            let mut level = 3;
+            while level > 0 {
+                // SAFETY: changes need `&mut self`.
+                let e = unsafe { &table(pa)[index(va, level)] }.load(Relaxed);
+                if e & P == 0 {
+                    break;
+                }
+                pa = e & ADDR;
+                level -= 1;
+            }
+            if level == 0 {
+                // SAFETY: as above.
+                let rest = unsafe { &table(pa)[index(va, 0)..] };
+                if let Some(i) = rest.iter().position(|e| e.load(Relaxed) != 0) {
+                    return Some(va + (i * PAGE) as u64).filter(|va| *va < end);
+                }
+                level = 1;
+            }
+            let step = 1u64 << (12 + 9 * level);
+            va = (va & !(step - 1)) + step;
+        }
+        None
     }
 
     /// Calls `f` with every entry in `[start, end)` that points to a last-level table, or that did
@@ -465,13 +520,16 @@ static STACK_POOL: KCell<StackPool> = KCell::new(StackPool { ready: Vec::new(), 
 /// A kernel stack with an unmapped page below it.
 pub struct KernelStack {
     slot: u64,
+    /// The frames stay when the stack goes back to the pool, so it is not they that are counted.
+    _charge: Charge,
 }
 
 impl KernelStack {
     pub fn new() -> Option<Self> {
-        STACK_POOL.with(|p| {
+        let charge = Charge::now(STACK_PAGES * PAGE, Kind::KernelStack).ok()?;
+        let slot = STACK_POOL.with(|p| {
             if let Some(slot) = p.ready.pop() {
-                return Some(KernelStack { slot });
+                return Some(slot);
             }
             if p.bare.is_empty() && p.stale.len() >= STALE_STACKS {
                 tlb::shoot_kernel();
@@ -493,8 +551,9 @@ impl KernelStack {
             if p.bare.pop().is_none() {
                 p.slots += 1;
             }
-            Some(KernelStack { slot })
-        })
+            Some(slot)
+        })?;
+        Some(KernelStack { slot, _charge: charge })
     }
 
     pub fn top(&self) -> u64 {

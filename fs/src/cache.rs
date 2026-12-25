@@ -523,14 +523,20 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
         core.cache.iter().filter(|(b, e)| !core.is_spare_copy(**b, e)).count()
     }
 
-    /// Gives back up to `pages` clean frames, writing dirty ones home if that is not enough.
-    /// Says how many were freed.
+    /// Gives back up to `pages` clean frames, and says how many. Never waits for the disk. The second answer:
+    /// would there be more after a `checkpoint`?
+    pub fn give_back(&self, pages: usize) -> (usize, bool) {
+        let mut core = self.core.lock();
+        (core.evict(pages, usize::MAX), core.has_unwritten())
+    }
+
+    /// `give_back`, writing dirty pages home if that is not enough.
     pub fn shrink(&self, pages: usize) -> usize {
-        let freed = self.core.lock().evict(pages, usize::MAX);
-        if freed >= pages || !self.core.lock().has_unwritten() || self.checkpoint().is_err() {
+        let (freed, more) = self.give_back(pages);
+        if freed >= pages || !more || self.checkpoint().is_err() {
             return freed;
         }
-        freed + self.core.lock().evict(pages - freed, usize::MAX)
+        freed + self.give_back(pages - freed).0
     }
 }
 

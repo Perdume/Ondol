@@ -76,6 +76,8 @@ pub fn call(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
         155 => names::pivot_root(a[0], a[1]),
         165 => names::mount(a[0], a[1], a[2], a[3], a[4]),
         166 => names::umount(a[0], a[1] as u32),
+        167 => names::swapon(a[0], a[1]),
+        168 => names::swapoff(a[0]),
         187 => readahead(fd),
         // Extended attributes: this file system has none.
         188..=199 => Err(Errno::EOPNOTSUPP),
@@ -270,7 +272,7 @@ fn ioctl(fd: i32, cmd: u32, arg: u64) -> Res {
 
 fn fsync(fd: i32) -> Res {
     let f = open_file(fd)?;
-    f.inode().filter(|i| i.is_reg() || i.is_dir()).ok_or(Errno::EINVAL)?.fsync()?;
+    f.sync()?;
     Ok(0)
 }
 

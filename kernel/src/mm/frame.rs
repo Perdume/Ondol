@@ -2,11 +2,15 @@
 //!
 //! Free frames form one list. Each CPU keeps a few of them at hand, so that the lock of the list is
 //! needed only once every [`BATCH`] frames.
+//!
+//! Besides the count, every frame has notes for those who have to find it again when memory is
+//! short: where programs have it mapped (`home`), where on the swap disk its content belongs
+//! (`slot`), and which group pays for it (`bill`). They all go with the last reference.
 
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering, fence};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
-use super::{PAGE, phys_to_virt};
+use super::{PAGE, memcg, phys_to_virt};
 use crate::arch::boot::BootInfo;
 use crate::arch::percpu::{MAX_CPUS, cpu_id};
 use crate::sync::{KCell, Once, Padded};
@@ -14,8 +18,70 @@ use crate::sync::{KCell, Once, Padded};
 /// One per frame of RAM.
 struct Meta {
     refs: AtomicU32,
-    /// The next frame in the list of free ones. Only used under the lock of the pool.
+    /// The next frame in the list of free ones, under the lock of the pool. In a frame of the swap
+    /// cache, the next one with the same hash, under the lock of the swap table.
     next: AtomicU32,
+    /// See [`Home`]; 0 if no program has it as a private page. A hint: whoever follows it looks
+    /// at the page table before believing it.
+    home: AtomicU64,
+    /// The low half of the number of the space that had it to itself last. A hint too.
+    owner: AtomicU32,
+    /// Its place on the swap disk, with flags, or 0. Belongs to `swap`, which writes it under its
+    /// own lock.
+    slot: AtomicU32,
+    /// Who pays for it and as what, or 0. Belongs to `memcg`.
+    bill: AtomicU32,
+}
+
+impl Meta {
+    const fn new(refs: u32, next: u32) -> Meta {
+        Meta {
+            refs: AtomicU32::new(refs),
+            next: AtomicU32::new(next),
+            home: AtomicU64::new(0),
+            owner: AtomicU32::new(0),
+            slot: AtomicU32::new(0),
+            bill: AtomicU32::new(0),
+        }
+    }
+}
+
+/// Where programs have a private page: at one address in the spaces of one family, that is, in
+/// those that came from each other by fork alone (see `space::kin`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Home {
+    pub family: u32,
+    pub va: u64,
+}
+
+/// Families have 29 bits, page numbers of programs 35.
+const PAGE_BITS: u32 = 35;
+pub const FAMILIES: u32 = 1 << (64 - PAGE_BITS);
+
+/// What the clock hand of `reclaim` sees of a frame that programs may have.
+pub struct Glance {
+    pub home: Home,
+    pub owner: u32,
+    pub slot: u32,
+    pub bill: u32,
+}
+
+/// Looks at frame number `pfn` without taking hold of it. By the time the caller uses the answer
+/// the frame may be something else, so it is good for hints only.
+pub fn glance(pfn: u32) -> Option<Glance> {
+    let m = meta(pfn);
+    let home = m.home.load(Ordering::Relaxed);
+    (home != 0).then(|| Glance {
+        home: Home { family: (home >> PAGE_BITS) as u32, va: (home & ((1 << PAGE_BITS) - 1)) << 12 },
+        owner: m.owner.load(Ordering::Relaxed),
+        slot: m.slot.load(Ordering::Relaxed),
+        bill: m.bill.load(Ordering::Relaxed),
+    })
+}
+
+/// Frame numbers are below this.
+pub fn count() -> u32 {
+    LEN.load(Ordering::Relaxed)
 }
 
 const NONE: u32 = u32::MAX;
@@ -143,6 +209,43 @@ impl Frame {
         phys_to_virt(self.pa())
     }
 
+    pub fn number(&self) -> u32 {
+        self.0
+    }
+
+    /// Notes where a program has it now, as a page of its own.
+    pub fn set_home(&self, home: Home, owner: usize) {
+        debug_assert!(home.family < FAMILIES && home.va >> 12 < 1 << PAGE_BITS);
+        let m = meta(self.0);
+        m.owner.store(owner as u32, Ordering::Relaxed);
+        m.home.store((home.family as u64) << PAGE_BITS | home.va >> 12, Ordering::Relaxed);
+    }
+
+    /// Has it ever been a page of a program's own since it was taken?
+    pub fn has_home(&self) -> bool {
+        meta(self.0).home.load(Ordering::Relaxed) != 0
+    }
+
+    /// The word that `swap` keeps here.
+    pub(super) fn slot(&self) -> &AtomicU32 {
+        &meta(self.0).slot
+    }
+
+    /// The word that `memcg` keeps here.
+    pub(super) fn bill(&self) -> &AtomicU32 {
+        &meta(self.0).bill
+    }
+
+    /// The link in the swap cache. Whoever takes the frame out of there calls `unlink`, for free
+    /// frames that are not in the list must say so.
+    pub(super) fn link(&self) -> &AtomicU32 {
+        &meta(self.0).next
+    }
+
+    pub(super) fn unlink(&self) -> u32 {
+        meta(self.0).next.swap(AT_HAND, Ordering::Relaxed)
+    }
+
     /// 1 means that this handle is the only one. It stays that way only as long as nobody can get
     /// at another one, so look while holding the lock of wherever this frame can be found.
     pub fn refs(&self) -> u32 {
@@ -225,6 +328,16 @@ impl Drop for Frame {
         assert!((1..RESERVED).contains(&was), "frame {:#x} freed twice", self.0);
         if was == 1 {
             fence(Ordering::Acquire);
+            let m = meta(self.0);
+            debug_assert!(m.slot.load(Ordering::Relaxed) == 0, "a frame of the swap cache is freed");
+            if m.home.load(Ordering::Relaxed) != 0 {
+                m.home.store(0, Ordering::Relaxed);
+            }
+            let bill = m.bill.load(Ordering::Relaxed);
+            if bill != 0 {
+                m.bill.store(0, Ordering::Relaxed);
+                memcg::refund(bill);
+            }
             HANDS[cpu_id()].with(|h| h.put(self.0));
         }
     }
@@ -318,7 +431,7 @@ pub fn init(boot: &BootInfo) {
     let array = phys_to_virt(at) as *mut Meta;
     for pfn in 0..len as usize {
         // SAFETY: inside the hole found above; `ptr::write` because the memory holds garbage.
-        unsafe { array.add(pfn).write(Meta { refs: AtomicU32::new(RESERVED), next: AtomicU32::new(NONE) }) };
+        unsafe { array.add(pfn).write(Meta::new(RESERVED, NONE)) };
     }
     META.store(array, Ordering::Relaxed);
     LEN.store(len, Ordering::Relaxed);

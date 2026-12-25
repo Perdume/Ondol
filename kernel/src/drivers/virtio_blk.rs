@@ -1,4 +1,4 @@
-//! The virtio block device over PCI, modern interface, one queue, legacy interrupts
+//! Virtio block devices over PCI, modern interface, legacy interrupts, and for each device one queue
 //! (docs/FS.md section 6; the numbers are from the VIRTIO 1.1 specification).
 //!
 //! Any number of tasks have requests in the queue at the same time. Its lock is held only to fill
@@ -10,6 +10,9 @@ use crate::arch::{irq_register, now_ns};
 use crate::mm::frame::alloc_contig;
 use crate::mm::phys_to_virt;
 use crate::sync::{KCell, Once, WaitQueue};
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::ptr::null;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use ondol_fs::{BLOCK, Io};
@@ -26,6 +29,12 @@ const FLUSH: u64 = 1 << 9;
 const SECTORS_PER_BLOCK: u64 = BLOCK as u64 / 512;
 /// Data segments in a request, so that two of the largest fit in the queue.
 const MAX_SEGMENTS: usize = MAX_QUEUE as usize / 2 - 2;
+/// Descriptors that are kept for writing to a swap disk: one request with as many pages as
+/// `mm::swap` writes at a time. Without them the way to free memory could be blocked by requests
+/// whose makers wait for memory themselves.
+const FOR_SWAP: u16 = 32 + 2;
+/// Disks beyond these are left alone.
+const MAX_DISKS: usize = 8;
 /// How long to wait before looking at the queue even without an interrupt.
 const LOOK_AGAIN: u64 = 1_000_000_000;
 /// The device is given up when it has not finished anything for this long.
@@ -50,12 +59,25 @@ struct Slot {
 }
 
 /// What the requests of one call to `carry_out` have in common. It lives on the stack of the
-/// caller, which stays until `left` is zero. All of it is only used with the queue locked.
+/// caller or in the memory of `mm::swap`, which stays until `left` is zero. All of it is only used
+/// with the queue locked.
 #[derive(Default)]
-struct Call {
+pub struct Call {
     /// Requests that the device has.
     left: AtomicU32,
     failed: AtomicBool,
+}
+
+impl Call {
+    pub const fn new() -> Call {
+        Call { left: AtomicU32::new(0), failed: AtomicBool::new(false) }
+    }
+
+    /// Makes it ready for the next use. The one before must be over.
+    pub fn renew(&self) {
+        assert!(self.left.load(Ordering::Relaxed) == 0, "the disk still works on the last call");
+        self.failed.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Our notes on a request that the device has.
@@ -78,6 +100,8 @@ struct Queue {
     /// `next` says the same about its descriptors.
     free: u16,
     room: u16,
+    /// So many of them are not for ordinary requests.
+    kept: u16,
     next: [u16; MAX_QUEUE as usize],
     /// By first descriptor, like the slots.
     requests: [Request; MAX_QUEUE as usize],
@@ -101,6 +125,7 @@ impl Queue {
             slots: phys_to_virt(slots_pa) as *mut Slot,
             slots_pa,
             free: 0,
+            kept: 0,
             next: core::array::from_fn(|i| i as u16 + 1),
             requests: [NO_REQUEST; MAX_QUEUE as usize],
             alive: 0,
@@ -191,25 +216,42 @@ pub struct Device {
     pub blocks: u64,
     max_segments: usize,
     has_cache: bool,
-    read_only: bool,
+    pub read_only: bool,
     queue: KCell<Queue>,
     /// Everybody who waits for the device: for a request to finish, or for room to make one.
     progress: WaitQueue,
+    /// The same for those who write to it as a swap disk. They have a line of their own, with room
+    /// for all of them from the start, so that getting in line takes no memory.
+    swappers: WaitQueue,
 }
 
-static DEVICE: Once<Device> = Once::new();
+static DISKS: Once<Vec<Device>> = Once::new();
 
-pub fn device() -> &'static Device {
-    &DEVICE
+/// In the order in which they are on the bus.
+pub fn disks() -> &'static [Device] {
+    DISKS.get().map_or(&[], |d| d.as_slice())
 }
 
-/// Starts the first virtio disk. The errors are reasons for a panic: without it nothing can run.
+/// Starts all virtio disks. The errors are reasons for a panic: nobody attaches a disk for us to go
+/// on without it.
 pub fn init() -> Result<(), &'static str> {
-    let f = virtio::find(DEVICES).ok_or("there is no virtio disk")?;
-    let transport = Transport::open(&f)?;
-    DEVICE.set(start(transport).inspect_err(|_| transport.give_up())?);
-    irq_register(transport.irq, interrupt);
-    transport.go();
+    let mut disks = Vec::new();
+    while let Some(f) = virtio::find(DEVICES, disks.len()) {
+        if disks.len() == MAX_DISKS {
+            kprintln!("disk: more than {MAX_DISKS} disks, using the first");
+            break;
+        }
+        let transport = Transport::open(&f)?;
+        disks.push(start(transport).inspect_err(|_| transport.give_up())?);
+    }
+    if disks.is_empty() {
+        return Err("there is no virtio disk");
+    }
+    DISKS.set(disks);
+    // One handler for all on a line, and only now: it looks for the disks in the list.
+    let lines = self::disks().iter().fold(0u32, |all, d| all | 1 << d.transport.irq);
+    (0..16).filter(|i| lines & 1 << i != 0).for_each(|i| irq_register(i, interrupt));
+    self::disks().iter().for_each(|d| d.transport.go());
     Ok(())
 }
 
@@ -237,17 +279,16 @@ fn start(t: Transport) -> Result<Device, &'static str> {
         read_only: has(READ_ONLY),
         queue: KCell::new(Queue::new(ring)),
         progress: WaitQueue::new(),
+        swappers: WaitQueue::new(),
     })
 }
 
 fn interrupt() {
-    if let Some(d) = DEVICE.get()
-        && d.transport.has_news()
-    {
+    for d in disks().iter().filter(|d| d.transport.has_news()) {
         d.queue.with(|q| q.reap());
         // Even if there was nothing: another CPU may have been faster, and that one tells nobody
         // but itself in time.
-        d.progress.wake_all();
+        d.tell();
     }
 }
 
@@ -260,18 +301,27 @@ impl Device {
         }
         let mut done = 0;
         self.carry_out(|q, call| {
-            while done < count {
-                let most = (count - done).min(self.max_segments).min(q.room.saturating_sub(2) as usize);
-                if most == 0 {
-                    return false;
-                }
-                let first = get(done).0;
-                let run = (1..most).take_while(|&k| get(done + k).0 == first + k as u64).count() + 1;
-                q.push(call, op, first * SECTORS_PER_BLOCK, (0..run).map(|k| get(done + k).1));
-                done += run;
-            }
-            true
+            let keep = q.kept;
+            self.feed(q, call, op, count, &mut done, keep, &get)
         })
+    }
+
+    /// Makes requests for the blocks from `done` on, as long as there are more than `keep` free
+    /// descriptors. True if these were all.
+    #[allow(clippy::too_many_arguments)]
+    fn feed(&self, q: &mut Queue, call: &Call, op: Op, count: usize, done: &mut usize, keep: u16, get: &impl Fn(usize) -> (u64, u64)) -> bool {
+        while *done < count {
+            let at = *done;
+            let most = (count - at).min(self.max_segments).min(q.room.saturating_sub(2 + keep) as usize);
+            if most == 0 {
+                return false;
+            }
+            let first = get(at).0;
+            let run = (1..most).take_while(|&k| get(at + k).0 == first + k as u64).count() + 1;
+            q.push(call, op, first * SECTORS_PER_BLOCK, (0..run).map(|k| get(at + k).1));
+            *done += run;
+        }
+        true
     }
 
     /// Makes everything written so far survive a power cut. Requests that `transfer` has
@@ -279,7 +329,7 @@ impl Device {
     pub fn flush(&self) -> Result<(), Io> {
         let mut pushed = !self.has_cache;
         self.carry_out(|q, call| {
-            if !pushed && q.room >= 2 {
+            if !pushed && q.room >= 2 + q.kept {
                 q.push(call, Op::Flush, 0, core::iter::empty());
                 pushed = true;
             }
@@ -293,31 +343,99 @@ impl Device {
         // All of this happens in the condition, that is, after getting in line. What finishes after
         // the look at the queue wakes us then.
         let mut look = || {
-            let (over, ring, others) = self.queue.with(|q| {
-                let had = call.left.load(Ordering::Relaxed);
-                let reaped = q.reap();
-                let others = reaped > had - call.left.load(Ordering::Relaxed);
-                if q.dead {
-                    call.failed.store(true, Ordering::Relaxed);
-                }
-                let all = q.dead || push(q, &call);
-                (all && call.left.load(Ordering::Relaxed) == 0, q.publish(), others)
-            });
-            if ring {
-                self.bell.ring();
-            }
+            let (over, others) = self.turn(&call, &mut push);
             if others {
                 // The interrupt will do it, but only when some CPU leaves the kernel.
-                self.progress.wake_all();
+                self.tell();
             }
-            over.then(|| call.failed.load(Ordering::Relaxed))
+            over
         };
         loop {
             match self.progress.wait_until(false, Some(now_ns() + LOOK_AGAIN), &mut look) {
-                Ok(failed) => return if failed { Err(Io) } else { Ok(()) },
+                Ok(r) => return r,
                 Err(_) => self.check(),
             }
         }
+    }
+
+    /// Takes finished requests out and lets `push` make more. The result once `call` is over, and
+    /// whether requests of others were among the finished ones.
+    fn turn(&self, call: &Call, mut push: impl FnMut(&mut Queue, &Call) -> bool) -> (Option<Result<(), Io>>, bool) {
+        let (over, ring, others) = self.queue.with(|q| {
+            let had = call.left.load(Ordering::Relaxed);
+            let reaped = q.reap();
+            let others = reaped > had - call.left.load(Ordering::Relaxed);
+            if q.dead {
+                call.failed.store(true, Ordering::Relaxed);
+            }
+            let all = q.dead || push(q, call);
+            (all && call.left.load(Ordering::Relaxed) == 0, q.publish(), others)
+        });
+        if ring {
+            self.bell.ring();
+        }
+        let result = || if call.failed.load(Ordering::Relaxed) { Err(Io) } else { Ok(()) };
+        (over.then(result), others)
+    }
+
+    /// Everybody looks at the queue again.
+    fn tell(&self) {
+        self.progress.wake_all();
+        self.swappers.wake_all();
+    }
+
+    // --- swapping out ---------------------------------------------------------------------------
+
+    /// Before the first `swap_turn`: sets descriptors aside, and room in line for so many tasks.
+    /// Returns how many of the largest requests fit into what is set aside.
+    pub fn prepare_for_swap(&self, tasks: usize) -> usize {
+        self.swappers.reserve(tasks);
+        self.queue.with(|q| {
+            // Ordinary requests must be able to go on, too, with three descriptors at least.
+            if q.ring.size >= 16 {
+                q.kept = FOR_SWAP.min(q.ring.size / 4);
+            }
+            (q.kept / 3).min(1) as usize
+        })
+    }
+
+    /// Nobody swaps to it any more.
+    pub fn done_with_swap(&self) {
+        self.queue.with(|q| q.kept = 0);
+        self.tell();
+    }
+
+    /// Goes on with writing `count` blocks, `done` of which have been handed over already, and
+    /// takes out what the device has finished. Neither sleeps nor wakes anybody nor uses the heap.
+    /// The result once all is over; and if the second part of the answer is true, others have to
+    /// hear about theirs (`tell_all`).
+    pub fn swap_turn(&self, call: &'static Call, count: usize, done: &mut usize, get: impl Fn(usize) -> (u64, u64)) -> (Option<Result<(), Io>>, bool) {
+        if self.read_only {
+            return (Some(Err(Io)), false);
+        }
+        self.turn(call, |q, call| self.feed(q, call, Op::Write, count, done, 0, &get))
+    }
+
+    pub fn tell_all(&self) {
+        self.tell();
+    }
+
+    /// Sleeps until `turn` says that a `swap_turn` was the last one. There is no deadline, for that
+    /// would take memory: `poke_swappers` ends the sleep now and then.
+    pub fn wait_for_swap<R>(&self, mut turn: impl FnMut() -> Option<R>) -> R {
+        self.swappers.wait(|| {
+            let r = turn();
+            if r.is_none() && self.queue.with(|q| q.is_stuck()) {
+                self.check();
+                return turn();
+            }
+            r
+        })
+    }
+
+    /// Once a second, in case an interrupt was lost or the device does not answer any more.
+    pub fn poke_swappers(&self) {
+        self.swappers.wake_all();
     }
 
     /// Switches the device off if it does not answer any more. Every request then ends with an
@@ -340,12 +458,12 @@ impl Device {
         if gave_up {
             kprintln!("disk: no answer for {} s, giving up on it", GIVE_UP / 1_000_000_000);
         }
-        self.progress.wake_all();
+        self.tell();
     }
 
-    pub fn describe(&self) {
+    pub fn describe(&self) -> String {
         let cache = if self.has_cache { "write cache" } else { "no write cache" };
         let access = if self.read_only { ", read-only" } else { "" };
-        kprintln!("disk: virtio, {} MiB, {cache}{access}", self.blocks / 256);
+        format!("{} MiB, {cache}{access}", self.blocks / 256)
     }
 }

@@ -12,6 +12,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::{Charge, Kind};
 use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
 use crate::mm::{Frame, PAGE, frame, reserve};
@@ -39,13 +40,15 @@ fn is_crowded() -> bool {
 struct Page(Frame);
 
 impl Page {
-    /// Leaves the kernel what it needs for itself: this memory has no process that could be
-    /// billed, or killed, for it.
+    /// Leaves the kernel what it needs for itself: this memory has no process that could be killed
+    /// for it. The group of whoever writes pays.
     fn new() -> Option<Page> {
         if !reserve::has_room(0) {
             return None;
         }
+        let charge = Charge::now(PAGE, Kind::Pipe).ok()?;
         let f = Frame::alloc()?;
+        charge.pin_to(&f);
         PAGES_IN_USE.fetch_add(1, Ordering::Relaxed);
         Some(Page(f))
     }

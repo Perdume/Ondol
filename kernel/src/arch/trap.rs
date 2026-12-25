@@ -2,9 +2,11 @@
 
 use core::arch::global_asm;
 use core::mem::offset_of;
+use core::sync::atomic::Ordering::Relaxed;
 
 use super::cpu;
 use super::desc::{USER_CS, USER_DS};
+use super::percpu::cpu;
 use super::{apic, irq, smp};
 use crate::sched;
 
@@ -384,9 +386,30 @@ extern "C" fn trap_entry(tf: &mut TrapFrame) {
     }
 }
 
+/// Handlers are not bound by rules for the task that they interrupt, but must not break them for it either.
+struct InInterrupt;
+
+impl InInterrupt {
+    fn enter() -> InInterrupt {
+        cpu().in_interrupt.store(true, Relaxed);
+        InInterrupt
+    }
+}
+
+impl Drop for InInterrupt {
+    fn drop(&mut self) {
+        cpu().in_interrupt.store(false, Relaxed);
+    }
+}
+
+pub fn in_interrupt() -> bool {
+    cpu().in_interrupt.load(Relaxed)
+}
+
 fn interrupt(vec: u8) {
     const FIRST: u8 = irq::BASE;
     const LAST: u8 = irq::BASE + 15;
+    let _inside = InInterrupt::enter();
     match vec {
         FIRST..=LAST => irq::handle(vec - irq::BASE),
         apic::TIMER => {

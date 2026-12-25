@@ -247,6 +247,12 @@ impl WaitQueue {
         WaitQueue { len: AtomicUsize::new(0), sleepers: KCell::new(VecDeque::new()) }
     }
 
+    /// Makes room for `n` sleepers. As long as there are not more of them, getting in line does not
+    /// take memory from the heap.
+    pub fn reserve(&self, n: usize) {
+        self.sleepers.with(|q| q.reserve(n));
+    }
+
     /// Sleeps until `cond` returns something. Signals have to wait. For things sure to happen
     /// soon, like disk I/O.
     ///

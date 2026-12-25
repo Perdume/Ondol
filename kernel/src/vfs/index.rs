@@ -8,7 +8,7 @@
 
 use super::inode::{Inode, next_inode};
 use super::runs::Runs;
-use super::{Ino, Node, disk};
+use super::{Ino, Node};
 use crate::errno::{Errno, Res};
 use crate::mm::frame::Frame;
 use crate::mm::reserve;
@@ -77,13 +77,13 @@ impl Drop for Index {
 /// Lets go of about `pages` pages that have not been used for a while, so that the file system can
 /// throw them out. Takes only spinlocks: the file system calls this when it runs out of frames.
 pub(super) fn release(pages: usize) -> usize {
-    static AT: KCell<Ino> = KCell::new(0);
+    static AT: KCell<(u32, Ino)> = KCell::new((0, 0));
     let mut gone = 0;
     let mut rounds = 0;
     // The first time round may only clear the marks of what has been used, and starts in the middle.
     while gone < pages && rounds < 4 && HELD.load(Ordering::Relaxed) > 0 {
         let Some(inode) = next_inode(AT.get()) else {
-            AT.set(0);
+            AT.set((0, 0));
             rounds += 1;
             continue;
         };
@@ -91,9 +91,9 @@ pub(super) fn release(pages: usize) -> usize {
         HELD.fetch_sub(n, Ordering::Relaxed);
         gone += n;
         if n == 0
-            && let Node::Disk(ino) = inode.node
+            && let Node::Disk(on, ino) = inode.node
         {
-            AT.set(ino);
+            AT.set((on, ino));
         }
     }
     gone
@@ -123,17 +123,16 @@ impl Inode {
         if let Some(f) = self.cached(page) {
             return Ok(Some(f));
         }
-        let ino = match self.node {
-            Node::Disk(ino) => ino,
-            Node::Tmp(..) => return Ok(None),
-            Node::Proc(_) => return Err(Errno::EINVAL),
-        };
+        if self.tmp().is_some() {
+            return Ok(None);
+        }
+        let (fs, ino) = self.disk()?;
         let epoch = self.epoch();
         // The next ones will be asked for soon.
         let mut near = [const { None }; 16];
-        let known = disk().pages(ino, page, &mut near);
+        let known = fs.pages(ino, page, &mut near);
         if known == 0 {
-            near[0] = disk().page(ino, page)?;
+            near[0] = fs.page(ino, page)?;
         }
         self.index.enter(page, &near[..known.max(1)], epoch);
         Ok(near[0].take())
@@ -144,16 +143,16 @@ impl Inode {
         if let Some(t) = self.tmp() {
             return t.own_page(page, || page < self.size().div_ceil(PAGE));
         }
-        let Node::Disk(ino) = self.node else { return Err(Errno::EINVAL) };
+        let (fs, ino) = self.disk()?;
         let epoch = self.epoch();
-        let f = disk().map_shared(ino, page)?;
+        let f = fs.map_shared(ino, page)?;
         self.index.enter(page, &[Some(f.clone())], epoch);
         Ok(f)
     }
 
     pub fn unmap_shared(&self, page: u64, frame: &Frame) {
-        if let Node::Disk(ino) = self.node {
-            disk().unmap_shared(ino, page, frame);
+        if let Ok((fs, ino)) = self.disk() {
+            fs.unmap_shared(ino, page, frame);
         }
     }
 }

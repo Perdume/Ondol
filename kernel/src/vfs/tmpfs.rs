@@ -7,7 +7,7 @@
 //! are for what others may look at meanwhile.
 
 use super::abi::*;
-use super::inode::{Inode, Node};
+use super::inode::{Data, Inode, Node};
 use super::runs::Runs;
 use super::{Entry, Ino, Stat};
 use crate::arch;
@@ -269,7 +269,7 @@ impl TmpFs {
             dir: KCell::new(Dir { parent, names: BTreeMap::new(), order: BTreeMap::new(), next: 3 }),
             link,
         });
-        let inode = Arc::new(Inode::new(Node::Tmp(self.number, ino), kind, rdev, size, Some(tmp)));
+        let inode = Arc::new(Inode::new(Node::Tmp(self.number, ino), kind, rdev, size, Data::Tmp(tmp))?);
         self.files.with(|f| f.by_number.insert(ino, Held::Named(inode)));
         Ok(())
     }

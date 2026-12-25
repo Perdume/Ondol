@@ -92,6 +92,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, parent_tid: u64, child_tid:
     drop(th.vfork.replace(gate.clone()));
 
     let child = if thread { parent.clone() } else { Arc::new(copy_process(parent, id.0, flags)?) };
+    let another = if thread { Some(parent.member.add_task()?) } else { None };
     let mut regs = tf.clone();
     regs.rax = 0;
     regs.orig_rax = u64::MAX;
@@ -141,6 +142,9 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, parent_tid: u64, child_tid:
         child.files.with(|f| f.clone()).leave();
     }
     let task = made?;
+    if let Some(t) = another {
+        t.keep();
+    }
     // Before the child can run: it may share this memory and count on finding the number there.
     if flags & CLONE_PARENT_SETTID != 0 {
         let _ = me.space().put(parent_tid, &id.0);
@@ -182,6 +186,7 @@ pub fn unshare(flags: u64) -> Res<()> {
 }
 
 fn copy_process(parent: &Arc<Process>, pid: u32, flags: u64) -> Res<Process> {
+    let member = parent.member.inherit()?;
     let files = if flags & CLONE_FILES != 0 {
         parent.files.with(|f| {
             f.enter();
@@ -198,7 +203,7 @@ fn copy_process(parent: &Arc<Process>, pid: u32, flags: u64) -> Res<Process> {
     };
     let acts = parent.sig.with(|s| s.acts.clone());
     let acts = if flags & CLONE_SIGHAND != 0 { acts } else { Arc::new(KCell::new(acts.get())) };
-    let p = Process::new(pid, Arc::downgrade(parent), files, fs, acts, parent.cred());
+    let p = Process::new(pid, Arc::downgrade(parent), files, fs, acts, parent.cred(), member);
     p.no_tty.store(parent.no_tty.load(Relaxed), Relaxed);
     p.oom_adj.store(parent.oom_adj.load(Relaxed), Relaxed);
     p.exit_signal.store((flags & 0xff) as u32, Relaxed);

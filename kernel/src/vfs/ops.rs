@@ -5,7 +5,7 @@
 
 use super::abi::*;
 use super::inode::renamed;
-use super::{Entry, Names, Node, disk, stat_node, tmpfs};
+use super::{Entry, Handle, Names, Node, stat_node, tmpfs, volume};
 use crate::errno::{Errno, Res};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -16,17 +16,17 @@ pub(crate) type Owner = (u32, u32);
 
 impl Names {
     /// The disk is about to change, and whoever has asked for it has to wait until that is permanent.
-    fn on_disk(&self) -> &'static super::DiskFs {
-        self.changed.store(true, Ordering::Relaxed);
-        disk()
+    fn on_disk(&self, on: u32) -> Res<Handle> {
+        self.changed.store(on, Ordering::Relaxed);
+        volume(on)
     }
 
     /// Looks up one name, which is not `.` or `..`. Returns the file and its `S_IFMT` bits.
     pub fn find(&self, dir: Node, name: &[u8]) -> Res<(Node, u32)> {
         Ok(match dir {
-            Node::Disk(d) => {
-                let (ino, dt) = disk().lookup(d, name)?;
-                (Node::Disk(ino), mode_of_dt(dt))
+            Node::Disk(on, d) => {
+                let (ino, dt) = volume(on)?.lookup(d, name)?;
+                (Node::Disk(on, ino), mode_of_dt(dt))
             }
             Node::Tmp(fs, d) => {
                 let (ino, kind) = tmpfs::of(fs)?.lookup(d, name)?;
@@ -42,7 +42,7 @@ impl Names {
     /// The directory that holds this one in the same file system. For its root that is itself.
     pub fn above(&self, dir: Node) -> Res<Node> {
         Ok(match dir {
-            Node::Disk(d) => Node::Disk(disk().lookup(d, b"..")?.0),
+            Node::Disk(on, d) => Node::Disk(on, volume(on)?.lookup(d, b"..")?.0),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.parent(d)?),
             Node::Proc(p) => Node::Proc(p.parent()),
         })
@@ -89,11 +89,11 @@ impl Names {
     /// Lists a directory from `cookie` on, 0 at first, until `each` has had enough.
     pub fn list(&self, dir: Node, cookie: u64, each: &mut Entry) -> Res<()> {
         match dir {
-            Node::Disk(d) => {
-                if disk().attr(d)?.nlink == 0 {
+            Node::Disk(on, d) => {
+                if volume(on)?.attr(d)?.nlink == 0 {
                     return Err(Errno::ENOENT);
                 }
-                disk().readdir(d, cookie, &mut |name, i, dt, next| each(name, i as u64, dt, next))?;
+                volume(on)?.readdir(d, cookie, &mut |name, i, dt, next| each(name, i as u64, dt, next))?;
             }
             Node::Tmp(fs, d) => tmpfs::of(fs)?.readdir(d, cookie, each)?,
             Node::Proc(p) => {
@@ -110,7 +110,7 @@ impl Names {
     /// The text of a symbolic link.
     pub fn readlink(&self, node: Node) -> Res<Vec<u8>> {
         match node {
-            Node::Disk(ino) => Ok(disk().readlink(ino)?),
+            Node::Disk(on, ino) => Ok(volume(on)?.readlink(ino)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.readlink(ino),
             Node::Proc(p) => p.readlink(),
         }
@@ -119,7 +119,7 @@ impl Names {
     /// Makes a file of any kind but a directory or a link. Nothing can be made in /proc.
     pub fn create(&self, dir: Node, name: &[u8], mode: u32, rdev: u32, owner: Owner) -> Res<Node> {
         Ok(match dir {
-            Node::Disk(d) => Node::Disk(self.on_disk().create(d, name, mode, rdev, owner.0, owner.1)?),
+            Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.create(d, name, mode, rdev, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, mode, rdev, owner, b"")?),
             Node::Proc(_) => return Err(Errno::ENOENT),
         })
@@ -127,7 +127,7 @@ impl Names {
 
     pub fn mkdir(&self, dir: Node, name: &[u8], mode: u32, owner: Owner) -> Res<Node> {
         Ok(match dir {
-            Node::Disk(d) => Node::Disk(self.on_disk().mkdir(d, name, mode, owner.0, owner.1)?),
+            Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.mkdir(d, name, mode, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFDIR | mode, 0, owner, b"")?),
             Node::Proc(_) => return Err(Errno::ENOENT),
         })
@@ -135,7 +135,7 @@ impl Names {
 
     pub fn symlink(&self, dir: Node, name: &[u8], target: &[u8], owner: Owner) -> Res<Node> {
         Ok(match dir {
-            Node::Disk(d) => Node::Disk(self.on_disk().symlink(d, name, target, owner.0, owner.1)?),
+            Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.symlink(d, name, target, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFLNK | 0o777, 0, owner, target)?),
             Node::Proc(_) => return Err(Errno::ENOENT),
         })
@@ -143,7 +143,7 @@ impl Names {
 
     pub fn link(&self, file: Node, dir: Node, name: &[u8]) -> Res<()> {
         match (file, dir) {
-            (Node::Disk(i), Node::Disk(d)) => Ok(self.on_disk().link(i, d, name)?),
+            (Node::Disk(a, i), Node::Disk(b, d)) if a == b => Ok(self.on_disk(a)?.link(i, d, name)?),
             (Node::Tmp(a, i), Node::Tmp(b, d)) if a == b => tmpfs::of(a)?.link(i, d, name),
             _ => Err(Errno::EXDEV),
         }
@@ -151,7 +151,7 @@ impl Names {
 
     pub fn unlink(&self, dir: Node, name: &[u8]) -> Res<()> {
         match dir {
-            Node::Disk(d) => Ok(self.on_disk().unlink(d, name)?),
+            Node::Disk(on, d) => Ok(self.on_disk(on)?.unlink(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.unlink(d, name),
             Node::Proc(_) => Err(Errno::EPERM),
         }
@@ -159,7 +159,7 @@ impl Names {
 
     pub fn rmdir(&self, dir: Node, name: &[u8]) -> Res<()> {
         match dir {
-            Node::Disk(d) => Ok(self.on_disk().rmdir(d, name)?),
+            Node::Disk(on, d) => Ok(self.on_disk(on)?.rmdir(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.rmdir(d, name),
             Node::Proc(_) => Err(Errno::EPERM),
         }
@@ -170,7 +170,7 @@ impl Names {
         let file = self.find(from.0, from.1)?.0;
         let other = self.find(to.0, to.1).ok().map(|f| f.0);
         match (from.0, to.0) {
-            (Node::Disk(a), Node::Disk(b)) => self.on_disk().rename(a, from.1, b, to.1, flags)?,
+            (Node::Disk(on, a), Node::Disk(o, b)) if on == o => self.on_disk(on)?.rename(a, from.1, b, to.1, flags)?,
             (Node::Tmp(a, d), Node::Tmp(b, e)) if a == b => tmpfs::of(a)?.rename((d, from.1), (e, to.1), flags)?,
             (Node::Proc(_), Node::Proc(_)) => return Err(Errno::EPERM),
             _ => return Err(Errno::EXDEV),
@@ -184,7 +184,7 @@ impl Names {
 
     pub fn set_attr(&self, node: Node, set: &SetAttr) -> Res<()> {
         match node {
-            Node::Disk(ino) => Ok(disk().set_attr(ino, set)?),
+            Node::Disk(on, ino) => Ok(volume(on)?.set_attr(ino, set)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.set_attr(ino, set),
             Node::Proc(_) => Err(Errno::EPERM),
         }
@@ -194,7 +194,7 @@ impl Names {
     pub fn statfs(&self, node: Node) -> Res<(u64, StatFs)> {
         const ONDOL: u64 = 0x4f4e_444c; // "ONDL"
         Ok(match node {
-            Node::Disk(_) => (ONDOL, disk().statfs()),
+            Node::Disk(on, _) => (ONDOL, volume(on)?.statfs()),
             Node::Tmp(fs, _) => (tmpfs::MAGIC, tmpfs::of(fs)?.statfs()),
             Node::Proc(p) => (p.fs().magic, StatFs::default()),
         })

@@ -673,6 +673,31 @@ fn after_unmount_only_reading_works() {
 }
 
 #[test]
+fn a_mount_for_reading_writes_nothing() {
+    let (disk, fs) = fresh(1024);
+    let f = fs.create(ROOT, b"f", 0, 0, 0, 0).unwrap();
+    fs.write(f, 0, b"abc").unwrap();
+    fs.sync().unwrap();
+    // What is only in the log so far would have to be brought home.
+    let unclean = SimDisk::from_image(disk.image());
+    assert_eq!(TestFs::mount_read_only(unclean, PLENTY).err(), Some(Errno::EROFS));
+    fs.unmount().unwrap();
+    let disk = SimDisk::from_image(disk.image());
+    disk.start_recording();
+    let (fs, _) = TestFs::mount_read_only(disk.clone(), PLENTY).unwrap();
+    assert_eq!(read_all(&fs, f), b"abc");
+    fs.open(f).unwrap();
+    assert_eq!(fs.write(f, 0, b"x"), Err(Errno::EROFS));
+    assert_eq!(fs.unlink(ROOT, b"f"), Err(Errno::EROFS));
+    assert_eq!(fs.create(ROOT, b"g", 0, 0, 0, 0), Err(Errno::EROFS));
+    fs.close(f).unwrap();
+    fs.maintain().unwrap();
+    fs.sync().unwrap();
+    fs.unmount().unwrap();
+    assert_eq!((disk.events(), disk.flushes()), (0, 0));
+}
+
+#[test]
 fn a_temporary_file_never_reaches_the_disk() {
     let (disk, fs) = fresh(2048);
     let f = fs.create(ROOT, b"tmp", 0, 0, 0, 0).unwrap();

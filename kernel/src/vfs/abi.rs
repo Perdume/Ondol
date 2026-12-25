@@ -91,7 +91,10 @@ pub const fn minor(dev: u32) -> u32 {
 }
 
 /// The root file system is the first partition of the only virtio disk.
-pub const DEV_ROOT: u32 = makedev(254, 1);
+/// The number of a disk or a part of it, whose low half this is.
+pub const fn disk_dev(minor: u32) -> u32 {
+    makedev(crate::drivers::MAJOR, minor)
+}
 pub const DEV_PROC: u32 = makedev(0, 4);
 pub const DEV_SYS: u32 = makedev(0, 6);
 pub const DEV_PTS: u32 = makedev(0, 7);

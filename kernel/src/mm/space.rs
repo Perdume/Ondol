@@ -7,15 +7,21 @@
 //! on other processors at the same time, so whatever takes a page or a right away shoots down
 //! their translations before `m` is unlocked. And a frame is let go only after that: until then
 //! somebody may still write to it. See docs/SMP_PROC.md, section 2.
+//!
+//! An entry that is not present may name a slot of the swap disk (`swap`, docs/SWAP.md). Such a
+//! page counts as `swapped` instead of `rss`, and the next fault brings it back.
 
 use crate::arch;
 use crate::errno::{Errno, Res};
-use crate::mm::frame::{self, Frame};
+use crate::mm::frame::{self, FAMILIES, Frame, Home};
+use crate::mm::memcg::{self, Kind};
 use crate::mm::paging::{self, PageTable, Pte};
 use crate::mm::reserve::{self, relieve, user_frame};
+use crate::mm::swap::{self, AROUND, Whereabouts, Wanted, Writer};
 use crate::mm::tlb;
 use crate::mm::vma::{Back, Map, Shm, Vma, VmaFlags};
 use crate::proc;
+use crate::sched;
 use crate::sync::KCell;
 use crate::vfs::{self, Inode, NOEXEC, Place};
 use alloc::collections::BTreeMap;
@@ -38,6 +44,11 @@ const STACK_TOP: u64 = 0x7fff_ffff_e000;
 const STACK_START_SIZE: u64 = 33 * PAGE;
 /// Pages of a file mapped together on one read fault.
 const FAULT_AROUND: u64 = 16;
+/// Pages swapped out together if none of them has been used lately. They share a shootdown, and
+/// lie next to each other on the disk.
+const TOGETHER: usize = 16;
+/// As much is taken from a killed process at a time.
+const REAP_BYTES: u64 = 2 << 20;
 
 // Page table entries. The low bits are the hardware's; bits 9 to 11 are ours.
 const P: u64 = 1;
@@ -82,6 +93,17 @@ fn peek(e: Pte) -> ManuallyDrop<Frame> {
 fn take(e: Pte) -> Frame {
     ManuallyDrop::into_inner(peek(e))
 }
+/// Let go of whatever an entry stood for that is no longer in any table.
+fn discard(e: Pte) {
+    match e.slot() {
+        Some(slot) => swap::release(slot),
+        None => swap::let_go(take(e)),
+    }
+}
+/// Does a present entry lead to this frame?
+fn leads_to(e: Pte, pfn: u32) -> bool {
+    e.0 & P != 0 && (e.0 & PA) >> 12 == pfn as u64
+}
 
 fn round_up(x: u64) -> Option<u64> {
     Some(x.checked_add(PAGE - 1)? & !(PAGE - 1))
@@ -113,15 +135,17 @@ impl Fault {
 }
 
 /// Resource limits in bytes, `u64::MAX` for none.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub stack: u64,
     pub data: u64,
     pub as_: u64,
+    /// Locked into memory. No limit for those who may lock as much as they like.
+    pub locked: u64,
 }
 
 impl Limits {
-    pub const DEFAULT: Limits = Limits { stack: 8 << 20, data: u64::MAX, as_: u64::MAX };
+    pub const DEFAULT: Limits = Limits { stack: 8 << 20, data: u64::MAX, as_: u64::MAX, locked: u64::MAX };
 }
 
 /// Sizes in pages, for /proc.
@@ -129,6 +153,8 @@ impl Limits {
 pub struct SpaceStats {
     pub size: u64,
     pub rss: u64,
+    pub swapped: u64,
+    pub locked: u64,
     pub shared: u64,
     pub text: u64,
     pub data: u64,
@@ -172,6 +198,8 @@ pub struct MapInfo {
 pub struct Space {
     /// Later spaces have higher numbers, and no number is used twice.
     id: usize,
+    /// Spaces that came from each other by fork have the same, see `kin`.
+    family: u32,
     /// Physical address of the page table. Never changes, so activation needs no lock.
     root: u64,
     presence: Arc<Presence>,
@@ -179,6 +207,8 @@ pub struct Space {
     used: AtomicBool,
     /// When it was chosen to die for its memory, 0 if it was not.
     condemned: AtomicU64,
+    /// What it had for itself has been taken away since then.
+    reaped: AtomicBool,
     /// For /proc. It is kept here and not with the process, so that whoever reads the arguments
     /// while the process starts another program never looks for the new ones in the old memory.
     args: KCell<ArgSpan>,
@@ -212,10 +242,16 @@ impl Presence {
 }
 
 struct Inner {
+    /// The numbers of the space and of its family, which go into the notes of its frames.
+    id: usize,
+    family: u32,
     pt: PageTable,
     presence: Arc<Presence>,
     /// Everybody has left. Nothing may be brought in any more.
     closed: bool,
+    /// Its memory is being taken away. Nobody gets any more, and nobody will miss what is gone:
+    /// all who run here have been killed.
+    doomed: bool,
     map: Map,
     /// Changes whenever `map` does.
     seq: u64,
@@ -228,6 +264,22 @@ struct Inner {
     pages: u64,
     data: u64,
     rss: u64,
+    /// Entries that name a slot of the swap disk.
+    swapped: u64,
+    /// New mappings are locked into memory (MCL_FUTURE).
+    lock_new: bool,
+}
+
+/// What has become of a page that was to be swapped out.
+pub(super) enum Evicted {
+    /// On its way or gone, with so many frames free already.
+    Away(usize),
+    /// Somebody needs it.
+    Stays,
+    /// It is not in use here, but others may have it, too.
+    Shared,
+    /// Not mapped where it should be.
+    Elsewhere,
 }
 
 /// Everything taken out of a space whose release may sleep. Declared before `m` is locked, so that
@@ -255,10 +307,14 @@ impl Drop for Trash {
 /// All live spaces, for truncation and for choosing whom to kill.
 struct Registry {
     next: usize,
+    next_family: u32,
     live: BTreeMap<usize, Weak<Space>>,
+    /// Those that somebody has entered, by family.
+    kin: BTreeMap<(u32, usize), Weak<Space>>,
 }
 
-static SPACES: KCell<Registry> = KCell::new(Registry { next: 1, live: BTreeMap::new() });
+static SPACES: KCell<Registry> =
+    KCell::new(Registry { next: 1, next_family: 0, live: BTreeMap::new(), kin: BTreeMap::new() });
 static KERNEL: KCell<Option<Arc<Space>>> = KCell::new(None);
 /// The number of the kernel's own space, which nobody ever leaves for good.
 const KERNEL_ID: usize = 0;
@@ -277,6 +333,29 @@ pub(super) fn each_space(mut f: impl FnMut(Arc<Space>)) {
     }
 }
 
+/// The next space of a family behind number `after`, with its number. None instead of the space if
+/// it is just going away.
+///
+/// A private page is made in one space, and only fork passes it on, at the same address. So whoever
+/// has it is found here, unless mremap has moved it since: then somebody keeps a reference that
+/// nobody accounts for, and the page stays in memory. Families whose numbers coincide do no harm,
+/// for the page table has the last word.
+///
+/// Spaces are listed only after somebody has entered them. Letting go of the last reference to one
+/// that has been left again frees memory and nothing else. One that was never entered may still
+/// have files, and the callers here must not close files.
+pub(super) fn kin(family: u32, after: usize) -> Option<(usize, Option<Arc<Space>>)> {
+    SPACES.with(|r| {
+        let (&(_, id), s) = r.kin.range((Bound::Excluded((family, after)), Bound::Included((family, usize::MAX)))).next()?;
+        Some((id, s.upgrade()))
+    })
+}
+
+/// The space with this number, if it is among those that `kin` knows.
+pub(super) fn member(family: u32, id: u32) -> Option<Arc<Space>> {
+    SPACES.with(|r| r.kin.get(&(family, id as usize)).and_then(Weak::upgrade))
+}
+
 /// What the page table work of a fault needs from outside the lock before it can go on.
 enum Step {
     Done,
@@ -287,6 +366,10 @@ enum Step {
     Zeros,
     Table,
     Page(Want),
+    /// A page has to come from the swap disk.
+    Swap(Wanted),
+    /// Somebody else is reading this slot already.
+    Coming(u32),
 }
 
 /// A frame that was fetched for a fault while `m` was not locked.
@@ -294,6 +377,8 @@ enum Step {
 struct Spare {
     frame: Option<Frame>,
     zeros: bool,
+    /// What has just come from the swap disk. Holding it keeps it in memory until it is mapped.
+    held: Option<Frame>,
 }
 
 impl Spare {
@@ -311,7 +396,7 @@ impl Spare {
         if zeros {
             wipe(&f);
         }
-        *self = Spare { frame: Some(f), zeros };
+        (self.frame, self.zeros) = (Some(f), zeros);
         Ok(())
     }
 }
@@ -348,27 +433,30 @@ impl Space {
     }
 
     fn build(lim: Limits, stack_top: u64, base: u64) -> Res<Arc<Space>> {
-        Ok(Space::register(Inner::new(lim, stack_top, base)?))
+        let (id, family) = SPACES.with(|r| {
+            r.next += 1;
+            r.next_family = (r.next_family + 1) % FAMILIES;
+            (r.next, r.next_family)
+        });
+        Ok(Space::register(Inner::new(id, family, lim, stack_top, base)?))
     }
 
     /// Makes a space of its contents and lets `each_space` see it.
     fn register(m: Inner) -> Arc<Space> {
-        let id = SPACES.with(|r| {
-            r.next += 1;
-            r.next
-        });
-        let s = Space::with_id(id, m);
-        SPACES.with(|r| r.live.insert(id, Arc::downgrade(&s)));
+        let s = Space::with(m);
+        SPACES.with(|r| r.live.insert(s.id, Arc::downgrade(&s)));
         s
     }
 
-    fn with_id(id: usize, m: Inner) -> Arc<Space> {
+    fn with(m: Inner) -> Arc<Space> {
         Arc::new(Space {
-            id,
+            id: m.id,
+            family: m.family,
             root: m.pt.root(),
             presence: m.presence.clone(),
             used: AtomicBool::new(false),
             condemned: AtomicU64::new(0),
+            reaped: AtomicBool::new(false),
             args: KCell::new(ArgSpan::default()),
             m: KCell::new(m),
         })
@@ -380,15 +468,21 @@ impl Space {
             return s;
         }
         // Not registered: there is nothing to cut and nobody to kill.
-        let m = Inner::new(Limits::DEFAULT, STACK_TOP, STACK_TOP).expect("no memory for the first page table");
-        let s = Space::with_id(KERNEL_ID, m);
+        let m = Inner::new(KERNEL_ID, 0, Limits::DEFAULT, STACK_TOP, STACK_TOP).expect("no memory for the first page table");
+        let s = Space::with(m);
         KERNEL.with(|k| k.get_or_insert(s).clone())
     }
 
     /// A task is going to run in this space.
     pub fn enter(&self) {
-        self.used.store(true, Relaxed);
         self.presence.users.fetch_add(1, AcqRel);
+        if !self.used.swap(true, Relaxed) && self.id != KERNEL_ID {
+            SPACES.with(|r| {
+                if let Some(s) = r.live.get(&self.id).cloned() {
+                    r.kin.insert((self.family, self.id), s);
+                }
+            });
+        }
     }
 
     /// A task has gone to another space. The last one to go gives all memory back before this
@@ -425,6 +519,7 @@ impl Space {
         }
         let map = self.m.with(|m| m.empty());
         drop(map); // may let go of files
+        SPACES.with(|r| r.kin.remove(&(self.family, self.id)));
         self.used.store(false, Release); // after its frames are free, see `reserve::sacrifice`
     }
 
@@ -445,12 +540,79 @@ impl Space {
     pub fn resident_pages(&self) -> u64 {
         self.m.with(|m| m.rss)
     }
+    /// Those on the swap disk included.
+    pub(super) fn all_pages(&self) -> u64 {
+        self.m.with(|m| m.rss + m.swapped)
+    }
+    pub(super) fn is_reaped(&self) -> bool {
+        self.reaped.load(Acquire)
+    }
     pub(super) fn condemned(&self) -> Option<u64> {
         Some(self.condemned.load(Relaxed)).filter(|t| *t != 0)
     }
     /// False if that has happened before.
     pub(super) fn condemn(&self, now: u64) -> bool {
         self.condemned.compare_exchange(0, now.max(1), Relaxed, Relaxed).is_ok()
+    }
+
+    /// Takes away the private pages of a space whose tasks have all been killed, whatever they are
+    /// doing. They may be asleep with a lock that somebody holds who waits for memory. What they
+    /// have pinned stays until they let go of it. Shared pages stay as well: those of files take
+    /// locks to give back, and the others belong to an object that is there all the same.
+    pub(super) fn reap(&self) {
+        self.m.with(|m| {
+            m.doomed = true;
+            m.seq += 1; // nor may anything come in that was fetched before
+        });
+        let mut at = 0;
+        while let Some(next) = self.m.with(|m| m.reap_from(at)) {
+            at = next;
+            sched::breathe();
+        }
+        self.reaped.store(true, Release);
+    }
+
+    // --- swapping out (see `reclaim`) ----------------------------------------------------------
+
+    /// Swaps out the page at `va`, if it is frame `pfn`, belongs to this space alone and has not
+    /// been used for a while. Its neighbours go with it if the same is true of them.
+    pub(super) fn evict(&self, va: u64, pfn: u32, writer: &mut Writer) -> Evicted {
+        self.m.with(|m| m.evict(va, pfn, writer))
+    }
+
+    /// Is frame `pfn` mapped at `va`, and if so, does it have to stay? Clears the mark that says
+    /// that it was used.
+    pub(super) fn look_at(&self, va: u64, pfn: u32) -> Option<bool> {
+        self.m.with(|m| {
+            if !leads_to(m.pt.get(va), pfn) {
+                return None;
+            }
+            Some(!m.may_swap(va) || m.pt.age(va))
+        })
+    }
+
+    /// Takes shared frame `pfn` away from `va` if it is there, leaving the number of its slot, which
+    /// goes to `slot`. False if that is not possible.
+    pub(super) fn put_away(&self, va: u64, pfn: u32, slot: &mut Option<u32>) -> bool {
+        self.m.with(|m| {
+            let e = m.pt.get(va);
+            if !leads_to(e, pfn) {
+                return true;
+            }
+            // Whoever has it alone now has written to it just now.
+            if state(e) != COW || !m.may_swap(va) {
+                return false;
+            }
+            *slot = swap::adopt(&peek(e));
+            slot.is_some_and(|slot| m.send_away(va, e, slot))
+        })
+    }
+
+    /// Unmaps some pages of files that have not been used for a while, from `at` on, so that the
+    /// page cache can let go of them. Returns how many, and where to go on. May sleep.
+    fn shed(&self, at: u64) -> (usize, Option<u64>) {
+        let mut trash = Trash::new();
+        self.m.with(|m| m.shed(at, &mut trash))
     }
 
     // --- mapping -------------------------------------------------------------------------------
@@ -478,9 +640,10 @@ impl Space {
             return Err(Errno::EINVAL);
         }
         let mut trash = Trash::new();
-        let va = self.m.with(|m| m.map(hint, len, prot, flags, back, &mut trash))?;
+        let (va, locked) =
+            self.m.with(|m| m.map(hint, len, prot, flags, back, &mut trash).map(|va| (va, m.lock_new)))?;
         drop(trash);
-        if flags.has(MapFlags::POPULATE) {
+        if flags.has(MapFlags::POPULATE) || locked {
             let _ = self.populate(va, len, None);
         }
         Ok(va)
@@ -564,6 +727,40 @@ impl Space {
         })
     }
 
+    /// Locks the range into memory or unlocks it. ENOMEM if there are holes in it or it would be more
+    /// than allowed. Pages that are not there yet come with `populate`.
+    pub fn lock(&self, va: u64, len: u64, on: bool) -> Res<()> {
+        self.m.with(|m| {
+            let r = va..va + len;
+            if r.is_empty() {
+                return Ok(());
+            }
+            if !m.map.covers(r.clone()) {
+                return Err(Errno::ENOMEM);
+            }
+            if on {
+                let new = m.map.overlapping(r.clone()).iter().filter(|v| !v.flags.locked);
+                let new = new.map(|v| (v.end.min(r.end) - v.start.max(r.start)) / PAGE).sum();
+                m.room_to_lock(new).map_err(|_| Errno::ENOMEM)?;
+            }
+            m.change(r, |v| v.flags.locked = on)
+        })
+    }
+
+    /// The same for all there is (`now`) and all that will be mapped (`later`).
+    pub fn lock_all(&self, now: Option<bool>, later: bool) -> Res<()> {
+        self.m.with(|m| {
+            if now == Some(true) {
+                m.room_to_lock(m.pages - m.locked_pages()).map_err(|_| Errno::ENOMEM)?;
+            }
+            if let Some(on) = now {
+                m.change(0..USER_END, |v| v.flags.locked = on)?;
+            }
+            m.lock_new = later;
+            Ok(())
+        })
+    }
+
     pub fn msync(&self, va: u64, len: u64, flags: u32) -> Res<()> {
         const ASYNC: u32 = 1;
         const SYNC: u32 = 4;
@@ -643,6 +840,30 @@ impl Space {
         })
     }
 
+    /// `populate` for everything, as far as it goes.
+    pub fn populate_all(&self) {
+        let _ = self.populate(0, USER_END, None);
+    }
+
+    /// Has every page that is on the swap disk brought back. EINTR after a signal.
+    pub(super) fn bring_back(&self) -> Res<()> {
+        let mut at = 0;
+        while let Some(va) = self.m.with(|m| m.next_swapped(at)) {
+            match self.fault(va, Access::Read) {
+                // Those who are being killed need nothing any more, and what they have goes with them.
+                Err(Fault::OOM) if self.condemned().is_none() => return Err(Errno::ENOMEM),
+                Err(Fault::OOM) => return Ok(()),
+                // Gone meanwhile, or not to be read by anybody: `fault` looks at rights, too.
+                Err(_) | Ok(()) => {}
+            }
+            at = va + PAGE;
+            if proc::breathe() {
+                return Err(Errno::EINTR);
+            }
+        }
+        Ok(())
+    }
+
     /// Where the heap starts: at the first page after the program.
     pub fn set_brk(&self, end: u64) {
         let base = end.next_multiple_of(PAGE);
@@ -652,13 +873,20 @@ impl Space {
     /// Returns the new break, or the old one if it could not be moved.
     pub fn brk(&self, new: u64) -> u64 {
         let mut trash = Trash::new();
-        self.m.with(|m| {
+        let (old, new, locked) = self.m.with(|m| {
+            let old = m.brk;
             let _ = m.move_brk(new, &mut trash);
-            m.brk
-        })
+            (old, m.brk, m.lock_new)
+        });
+        if locked && new > old {
+            let from = old & !(PAGE - 1);
+            let _ = self.populate(from, new.next_multiple_of(PAGE) - from, None);
+        }
+        new
     }
 
     /// Is every page of the range mapped?
+    #[cfg(any(test, feature = "selftest"))]
     pub fn covers(&self, va: u64, len: u64) -> bool {
         self.m.with(|m| m.map.covers(va..va + len))
     }
@@ -690,8 +918,14 @@ impl Space {
                 Step::Fail(f) => return Err(f),
                 Step::Frame => spare.fetch(false)?,
                 Step::Zeros => spare.fetch(true)?,
-                Step::Table => relieve(false)?,
+                Step::Table => reserve::room_for_tables()?,
                 Step::Page(w) => self.fetch(va, &w, &mut spare)?,
+                Step::Swap(w) => {
+                    let f = spare.take().map_or_else(user_frame, Ok)?;
+                    w.read(&f, self.id).map_err(|_| Fault::BUS)?;
+                    spare.held = Some(f);
+                }
+                Step::Coming(slot) => swap::wait_for(slot),
             }
         }
     }
@@ -725,7 +959,7 @@ impl Space {
             (How::Direct, _) => unreachable!("handled above"),
         };
         if self.m.with(|m| m.settle(va, w, f, state)).is_err() {
-            return relieve(false);
+            return reserve::room_for_tables();
         }
         if state != OWN {
             self.fetch_around(va, w, state);
@@ -743,7 +977,7 @@ impl Space {
         if !matches!(r, Ok(true)) {
             w.inode.unmap_shared(w.idx, &f);
         }
-        if r.is_err() { relieve(false) } else { Ok(()) }
+        if r.is_err() { reserve::room_for_tables() } else { Ok(()) }
     }
 
     /// Map the neighbours of a page that was just read.
@@ -784,7 +1018,11 @@ impl Space {
         for _ in 0..3 {
             let (lim, top, base, rss) = self.m.with(|m| (m.lim, m.stack_top, m.base, m.rss));
             reserve::make_room(rss as usize / 256)?;
-            let mut child = Some(Inner::new(lim, top, base)?);
+            let id = SPACES.with(|r| {
+                r.next += 1;
+                r.next
+            });
+            let mut child = Some(Inner::new(id, self.family, lim, top, base)?);
             // The child is registered before the parent is unlocked. So when a file is cut,
             // `truncated` finds the page in the parent before it was copied, or finds the child.
             let done = self.m.with(|p| {
@@ -858,7 +1096,8 @@ impl Space {
 
     pub fn stats(&self) -> SpaceStats {
         self.m.with(|m| {
-            let mut s = SpaceStats { size: m.pages, rss: m.rss, data: m.data, ..Default::default() };
+            let locked = m.locked_pages();
+            let mut s = SpaceStats { size: m.pages, rss: m.rss, swapped: m.swapped, locked, data: m.data, ..Default::default() };
             let Inner { pt, map, .. } = m;
             for v in map.iter() {
                 if !matches!(v.back, Back::Anon) {
@@ -918,11 +1157,14 @@ impl Drop for Inner {
 }
 
 impl Inner {
-    fn new(lim: Limits, stack_top: u64, base: u64) -> Res<Inner> {
+    fn new(id: usize, family: u32, lim: Limits, stack_top: u64, base: u64) -> Res<Inner> {
         Ok(Inner {
+            id,
+            family,
             pt: PageTable::new().ok_or(Errno::ENOMEM)?,
             presence: Arc::new(Presence { cpus: AtomicU64::new(0), users: AtomicUsize::new(0) }),
             closed: false,
+            doomed: false,
             map: Map::new(),
             seq: 0,
             brk_lo: 0,
@@ -933,15 +1175,17 @@ impl Inner {
             pages: 0,
             data: 0,
             rss: 0,
+            swapped: 0,
+            lock_new: false,
         })
     }
 
     /// Lets go of every page and hands out the mappings. Pages counted by `map_shared` must be
     /// gone already.
     fn empty(&mut self) -> Map {
-        self.pt.for_each(0, USER_END, |_, e| drop(take(core::mem::replace(e, Pte(0)))));
+        self.pt.for_each(0, USER_END, |_, e| discard(core::mem::replace(e, Pte(0))));
         self.pt.free_tables();
-        (self.pages, self.data, self.rss) = (0, 0, 0);
+        (self.pages, self.data, self.rss, self.swapped) = (0, 0, 0, 0);
         core::mem::replace(&mut self.map, Map::new())
     }
 
@@ -961,6 +1205,18 @@ impl Inner {
             return Err(Errno::ENOMEM);
         }
         Ok(())
+    }
+
+    fn locked_pages(&self) -> u64 {
+        self.map.iter().filter(|v| v.flags.locked).map(Vma::pages).sum()
+    }
+
+    /// May so many more pages be locked into memory?
+    fn room_to_lock(&self, more: u64) -> Res<()> {
+        let fits = self.lim.locked == u64::MAX
+            || more == 0
+            || (self.locked_pages() + more).saturating_mul(PAGE) <= self.lim.locked;
+        if fits { Ok(()) } else { Err(Errno::EAGAIN) }
     }
 
     /// A free place for `len` bytes: downwards from the base, or above it if all is full.
@@ -998,6 +1254,7 @@ impl Inner {
         let vflags = VmaFlags {
             grows_down: flags.has(MapFlags::GROWSDOWN),
             never_write: flags.has(MapFlags::RDONLY_FD) && back.is_shared(),
+            locked: flags.has(MapFlags::LOCKED) || self.lock_new,
             ..Default::default()
         };
         let v = Vma { start: r.start, end: r.end, prot, flags: vflags, back };
@@ -1010,8 +1267,11 @@ impl Inner {
         }
         let data = if v.is_data() { v.pages() } else { 0 };
         self.room(v.pages() - old, data.saturating_sub(old_data))?;
-        if data > frame::total_pages() as u64 && !flags.has(MapFlags::NORESERVE) {
+        if data > most_pages() && !flags.has(MapFlags::NORESERVE) {
             return Err(Errno::ENOMEM);
+        }
+        if v.flags.locked {
+            self.room_to_lock(v.pages())?;
         }
         self.map.reserve(3)?;
         // The page tables will be needed again in a moment.
@@ -1025,7 +1285,7 @@ impl Inner {
     /// Remove every page in the range from the page table, keeping the mappings.
     /// Fails before changing anything.
     fn zap(&mut self, r: Range<u64>, trash: &mut Trash) -> Res<()> {
-        let Inner { pt, map, rss, .. } = self;
+        let Inner { pt, map, rss, swapped, .. } = self;
         let clip = |v: &Vma| (v.start.max(r.start), v.end.min(r.end));
         let mut direct = 0;
         for v in map.overlapping(r.clone()) {
@@ -1039,31 +1299,35 @@ impl Inner {
         // entries remember them: an entry without P means nothing to the processor.
         let private = self.presence.is_private();
         if !private {
-            let mut any = false;
+            let (mut any, mut here) = (false, false);
             pt.for_each(r.start, r.end, |_, e| {
+                here |= e.0 & P != 0;
                 e.0 &= !P;
                 any = true;
             });
             if !any {
                 return Ok(());
             }
-            self.presence.shoot(r.clone());
+            if here {
+                self.presence.shoot(r.clone());
+            }
         }
-        let mut gone = 0;
+        let (mut gone, mut away) = (0, 0);
         for v in map.overlapping(r.clone()) {
             let (from, to) = clip(v);
             pt.for_each(from, to, |va, e| {
                 let old = core::mem::replace(e, Pte(0));
-                gone += 1;
+                *if old.slot().is_some() { &mut away } else { &mut gone } += 1;
                 match &v.back {
                     Back::File { file, off, .. } if old.0 & DIRECT != 0 => {
                         trash.direct.push((file.inode.clone(), (off + (va - v.start)) / PAGE, take(old)));
                     }
-                    _ => drop(take(old)),
+                    _ => discard(old),
                 }
             });
         }
         *rss -= gone;
+        *swapped -= away;
         if private && gone > 0 {
             self.presence.shoot(r); // just this processor, if any
         }
@@ -1145,6 +1409,9 @@ impl Inner {
         }
         self.change(part.clone(), |v| v.prot = prot)?;
         self.pt.for_each(part.start, part.end, |_, e| {
+            if e.0 & P == 0 {
+                return; // swapped out; it gets its rights when it comes back
+            }
             let new = entry(e.0 & PA, prot, state(*e));
             *less |= e.0 & !new.0 & (W | U) != 0 || new.0 & !e.0 & NX != 0;
             *e = new;
@@ -1185,6 +1452,9 @@ impl Inner {
         };
         let v = Vma { start: more.start, end: more.end, back: v.back.advance(end - v.start), ..v.clone() };
         self.room(v.pages(), if v.is_data() { v.pages() } else { 0 })?;
+        if v.flags.locked {
+            self.room_to_lock(v.pages())?;
+        }
         self.map.reserve(1)?;
         self.tally(&v, true);
         self.map.insert(v);
@@ -1201,6 +1471,9 @@ impl Inner {
         let size = if keep { 0 } else { from.end - from.start } / PAGE;
         let more = n.pages().saturating_sub(size);
         self.room(more, if n.is_data() { more } else { 0 })?;
+        if n.flags.locked {
+            self.room_to_lock(more)?;
+        }
         self.detach(to..to + len, trash)?;
         // With these in hand nothing after the move can fail.
         self.map.reserve(3)?;
@@ -1210,6 +1483,7 @@ impl Inner {
         }
         // Until here a store through the old address still reached the page, which is harmless.
         self.presence.shoot(from.clone());
+        self.rehome(to..to + (from.end - from.start).min(len));
         self.tally(&n, true);
         self.map.insert(n);
         self.seq += 1;
@@ -1217,6 +1491,17 @@ impl Inner {
             self.detach(from, trash)?;
         }
         Ok(())
+    }
+
+    /// Notes where pages are now that have been moved and belong to this space alone. What others
+    /// have, too, is still where it was for them.
+    fn rehome(&mut self, r: Range<u64>) {
+        let Inner { pt, id, family, .. } = self;
+        pt.for_each(r.start, r.end, |va, e| {
+            if e.0 & P != 0 && state(*e) == OWN {
+                peek(*e).set_home(Home { family: *family, va }, *id);
+            }
+        });
     }
 
     /// Move page table entries; on failure everything is back where it was.
@@ -1272,9 +1557,10 @@ impl Inner {
             if new_end + PAGE > USER_END || !self.map.is_free(old_end..new_end + PAGE) {
                 return no;
             }
-            let v = Vma { start: old_end, end: new_end, prot: Prot::RW, flags: VmaFlags::default(), back: Back::Anon };
+            let flags = VmaFlags { locked: self.lock_new, ..Default::default() };
+            let v = Vma { start: old_end, end: new_end, prot: Prot::RW, flags, back: Back::Anon };
             self.room(v.pages(), v.pages())?;
-            if v.pages() > frame::total_pages() as u64 {
+            if v.pages() > most_pages() || flags.locked && self.room_to_lock(v.pages()).is_err() {
                 return no;
             }
             self.map.reserve(1)?;
@@ -1289,13 +1575,16 @@ impl Inner {
     /// Let the stack above `va` grow down to it.
     fn grow_stack(&mut self, va: u64) -> Result<(), Fault> {
         let v = self.map.next(va).filter(|v| v.flags.grows_down).ok_or(Fault::MAPERR)?;
-        let (start, end) = (v.start, v.end);
+        let (start, end, locked) = (v.start, v.end, v.flags.locked);
         let near = |b: &Vma| b.prot != Prot::NONE && !b.flags.grows_down && va - b.end < STACK_GAP;
         if va < USER_MIN || end - va > self.lim.stack || self.map.below(va).is_some_and(near) {
             return Err(Fault::MAPERR);
         }
         let more = (start - va) / PAGE;
         self.room(more, 0).map_err(|_| Fault::MAPERR)?;
+        if locked {
+            self.room_to_lock(more).map_err(|_| Fault::MAPERR)?;
+        }
         self.map.grow_down(start, va);
         self.pages += more;
         self.seq += 1;
@@ -1306,6 +1595,9 @@ impl Inner {
     fn step(&mut self, va: u64, access: Access, spare: &mut Spare) -> Step {
         if self.closed {
             return Step::Fail(Fault::MAPERR);
+        }
+        if self.doomed {
+            return Step::Fail(Fault::OOM);
         }
         if self.map.find(va).is_none()
             && let Err(f) = self.grow_stack(va)
@@ -1327,6 +1619,9 @@ impl Inner {
                 return self.unshare(va, e, prot, spare);
             }
         }
+        if let Some(slot) = e.slot() {
+            return self.swap_in(va, slot, prot, write, spare);
+        }
         let (f, state) = match &v.back {
             Back::File { file, off, valid, shared } if *shared || pos < *valid => {
                 let keep = (valid - pos).min(PAGE);
@@ -1345,7 +1640,8 @@ impl Inner {
                 return self.step_file(va, prot, Want { inode, idx, how, seq: self.seq, epoch, around }, spare);
             }
             Back::Shm { obj, off } => {
-                match obj.page((off + pos) / PAGE, || spare.take_zeros()) {
+                let new = || spare.take_zeros().inspect(|f| memcg::recast(f, Kind::Shmem));
+                match obj.page((off + pos) / PAGE, new) {
                     Err(()) => return Step::Fail(Fault::BUS),
                     Ok(Some(f)) => (f, SHARED | DIRECT),
                     Ok(None) => return Step::Zeros,
@@ -1410,9 +1706,13 @@ impl Inner {
     /// A store to a frame that others may hold.
     fn unshare(&mut self, va: u64, e: Pte, prot: Prot, spare: &mut Spare) -> Step {
         let old = peek(e);
-        if old.refs() == 1 {
+        // A page that comes from a file and that nobody pays for is not to be had for nothing.
+        let paid = memcg::group_of(&old) != 0 || !memcg::is_grouped();
+        if paid && if swap::slot_of(&old).is_none() { old.refs() == 1 } else { swap::claim(&old, 1, false) } {
             // Everyone else has let go, so it is ours without a copy. Nobody can take hold of it
-            // again meanwhile: the way to it leads through this entry.
+            // again meanwhile: the way to it leads through this entry, or did through the swap
+            // cache until `claim` took it out.
+            old.set_home(Home { family: self.family, va }, self.id);
             let _ = self.pt.set(va, entry(e.0 & PA, prot, OWN));
             paging::flush(va);
             return Step::Done;
@@ -1425,11 +1725,79 @@ impl Inner {
         }
     }
 
+    /// A fault on a page that is on the swap disk, or was.
+    fn swap_in(&mut self, va: u64, slot: u32, prot: Prot, write: bool, spare: &mut Spare) -> Step {
+        let held = spare.held.take();
+        let f = match swap::look(slot) {
+            Whereabouts::Here(f) => f,
+            Whereabouts::Coming => return Step::Coming(slot),
+            Whereabouts::Away => {
+                return match self.wanted(va, slot) {
+                    Some(w) => Step::Swap(w),
+                    None => Step::Fail(Fault::OOM),
+                };
+            }
+        };
+        drop(held); // the cache has it, or it was not needed
+        let done = if (write || swap::is_tight()) && swap::claim(&f, 1, true) {
+            self.install(va, f, prot, OWN)
+        } else if !write {
+            // As long as nobody writes to it, the copy on the disk stays good, and the page can go
+            // again without being written.
+            self.install(va, f, prot, COW)
+        } else {
+            let Some(mine) = spare.take() else {
+                spare.held = Some(f);
+                return Step::Frame;
+            };
+            fill(&mine, &f, PAGE as usize);
+            drop(f);
+            self.install(va, mine, prot, OWN)
+        };
+        match done {
+            Ok(()) => Step::Done,
+            Err(paging::NoMem) => Step::Table,
+        }
+    }
+
+    /// What to read for a fault on a page in `slot`: it, and those next to it that went out together
+    /// with it.
+    fn wanted(&self, va: u64, slot: u32) -> Option<Wanted> {
+        let window = va & !(AROUND as u64 * PAGE - 1);
+        let (lo, hi) = self.map.find(va).map_or((va, va + PAGE), |v| {
+            (window.max(v.start), (window + AROUND as u64 * PAGE).min(v.end))
+        });
+        let (mut first, mut end) = (va, va + PAGE);
+        if reserve::has_room(AROUND) {
+            let goes_with = |at: u64| {
+                self.pt.get(at).slot().is_some_and(|s| s as u64 + va / PAGE == slot as u64 + at / PAGE)
+            };
+            while first > lo && goes_with(first - PAGE) {
+                first -= PAGE;
+            }
+            while end < hi && goes_with(end) {
+                end += PAGE;
+            }
+        }
+        let (main, len) = ((va - first) / PAGE, (end - first) / PAGE);
+        Wanted::new(slot - main as u32, len as usize, main as usize, Home { family: self.family, va })
+    }
+
     /// Put a frame in place, giving back what was there.
     fn install(&mut self, va: u64, f: Frame, prot: Prot, state: u64) -> Result<(), paging::NoMem> {
         let e = entry(f.pa(), prot, state);
+        if state == OWN {
+            f.set_home(Home { family: self.family, va }, self.id);
+        }
         let old = self.pt.get(va);
         debug_assert!(old.0 & DIRECT == 0, "a counted shared page was replaced");
+        if let Some(slot) = old.slot() {
+            self.pt.set(va, e)?; // cannot fail, for the table is there
+            let _ = f.into_pa();
+            (self.rss, self.swapped) = (self.rss + 1, self.swapped - 1);
+            swap::release(slot);
+            return Ok(());
+        }
         if old.0 != 0 && old.0 & PA != f.pa() {
             // Another frame. One thread must not see what is written to the new one while another
             // still reads the old one, so there is a moment without any.
@@ -1442,7 +1810,7 @@ impl Inner {
             self.rss += 1;
         } else {
             paging::flush(va);
-            drop(take(old));
+            swap::let_go(take(old));
         }
         Ok(())
     }
@@ -1478,7 +1846,8 @@ impl Inner {
         let (mut r, mut less) = (Ok(()), false);
         for v in map.iter().filter(|v| !v.flags.dont_fork) {
             c.tally(v, true);
-            c.map.insert(v.clone());
+            // Locks are not inherited.
+            c.map.insert(Vma { flags: VmaFlags { locked: false, ..v.flags }, ..v.clone() });
             // Shared pages come back from their object when the child touches them.
             if v.flags.wipe_on_fork || v.back.is_shared() {
                 continue;
@@ -1487,12 +1856,23 @@ impl Inner {
                 if r.is_err() {
                     return;
                 }
+                if let Some(slot) = e.slot() {
+                    if !swap::hold(slot) {
+                        r = Err(Errno::ENOMEM);
+                    } else if c.pt.set(va, *e).is_err() {
+                        swap::release(slot);
+                        r = Err(Errno::ENOMEM);
+                    } else {
+                        c.swapped += 1;
+                    }
+                    return;
+                }
                 let old = peek(*e);
                 let (f, st) = if state(*e) == OWN && old.refs() > 1 {
                     // Pinned: a system call of another thread is about to store into it. Sharing
                     // it would let the parent's next write move the parent to a new frame and
                     // leave the system call's data with the child only.
-                    match Frame::alloc() {
+                    match reserve::copy_frame() {
                         Some(f) => {
                             fill(&f, &old, PAGE as usize);
                             (f, OWN)
@@ -1538,6 +1918,138 @@ impl Inner {
         Ok(())
     }
 
+    /// The first page from `at` on that is on the swap disk.
+    fn next_swapped(&self, mut at: u64) -> Option<u64> {
+        while let Some(va) = self.pt.next_used(at, USER_END).filter(|_| !self.closed) {
+            if self.pt.get(va).slot().is_some() {
+                return Some(va);
+            }
+            at = va + PAGE;
+        }
+        None
+    }
+
+    /// May the page at `va` be swapped out, as far as its mapping goes?
+    fn may_swap(&self, va: u64) -> bool {
+        self.map.find(va).is_some_and(|v| !v.flags.locked && !v.back.is_shared())
+    }
+
+    /// Puts the number of its slot in the place of a page that is in the swap cache. False if the
+    /// slot cannot be counted.
+    fn send_away(&mut self, va: u64, e: Pte, slot: u32) -> bool {
+        if !swap::hold(slot) {
+            return false;
+        }
+        let _ = self.pt.set(va, Pte::swapped(slot)); // the table is there
+        self.presence.shoot(va..va + PAGE);
+        (self.rss, self.swapped) = (self.rss - 1, self.swapped + 1);
+        drop(take(e)); // not the last one: that is the cache's
+        true
+    }
+
+    fn evict(&mut self, va: u64, pfn: u32, writer: &mut Writer) -> Evicted {
+        let e = self.pt.get(va);
+        if !leads_to(e, pfn) {
+            return Evicted::Elsewhere;
+        }
+        if !self.may_swap(va) || self.pt.age(va) {
+            return Evicted::Stays;
+        }
+        let f = peek(e);
+        let alone = f.refs() == 1 + swap::slot_of(&f).is_some() as u32;
+        match swap::slot_of(&f) {
+            _ if !alone && state(e) == OWN => Evicted::Stays, // pinned
+            _ if !alone => Evicted::Shared,
+            Some(slot) if self.send_away(va, e, slot) => Evicted::Away(writer.finish_off(slot)),
+            Some(_) => Evicted::Stays,
+            None => self.evict_window(va, memcg::group_of(&f), writer),
+        }
+    }
+
+    /// Swaps out the page at `va`, which only its entry refers to, and those around it of which the
+    /// same is true.
+    fn evict_window(&mut self, va: u64, group: u32, writer: &mut Writer) -> Evicted {
+        let window = va & !(TOGETHER as u64 * PAGE - 1);
+        let Some((lo, hi)) = self.map.find(va).map(|v| (v.start, v.end)) else { return Evicted::Stays };
+        let range = window.max(lo)..(window + TOGETHER as u64 * PAGE).min(hi);
+        let mut pages = [(0, Pte(0)); TOGETHER];
+        let mut n = 0;
+        self.pt.for_each(range.start, range.end, |at, e| {
+            // Room for the one that this is about must be left.
+            if n + (at < va) as usize >= writer.room() || e.0 & (P | A) != P || e.0 & (SHARED | DIRECT) != 0 {
+                return;
+            }
+            let f = peek(*e);
+            if f.refs() == 1 && memcg::group_of(&f) == group {
+                pages[n] = (at, *e);
+                n += 1;
+            }
+        });
+        let mut slots = [0; TOGETHER];
+        let n = swap::assign(group, &mut slots[..n]);
+        if n == 0 {
+            return Evicted::Stays;
+        }
+        for ((at, _), slot) in pages[..n].iter().zip(slots) {
+            let _ = self.pt.set(*at, Pte::swapped(slot)); // the table is there
+        }
+        // Until here programs could write to them. From here on the content stands still.
+        self.presence.shoot(range);
+        for ((at, e), slot) in pages[..n].iter().zip(slots) {
+            let f = take(*e);
+            f.set_home(Home { family: self.family, va: *at }, self.id); // some came from a file
+            writer.take_over(f, slot);
+        }
+        (self.rss, self.swapped) = (self.rss - n as u64, self.swapped + n as u64);
+        Evicted::Away(0)
+    }
+
+    /// The part of `reap` that is done in one go. Returns where to go on.
+    fn reap_from(&mut self, at: u64) -> Option<u64> {
+        let v = self.map.next(at).filter(|_| !self.closed)?;
+        let (from, end, shared) = (v.start.max(at), v.end, v.back.is_shared());
+        let Some(from) = self.pt.next_used(from, end).filter(|_| !shared) else { return Some(end) };
+        let to = end.min(from + REAP_BYTES);
+        // Private pages leave nothing behind that has to be given back outside, so this needs no
+        // memory and cannot fail.
+        let _ = self.zap(from..to, &mut Trash::new());
+        Some(to)
+    }
+
+    /// See `Space::shed`.
+    fn shed(&mut self, mut at: u64, trash: &mut Trash) -> (usize, Option<u64>) {
+        let mut idle = [0; 64];
+        let mut n = 0;
+        while let Some(v) = self.map.next(at).filter(|_| !self.closed) {
+            let (from, end) = (v.start.max(at), v.end);
+            let files = matches!(v.back, Back::File { .. }) && !v.flags.locked;
+            let Some(from) = self.pt.next_used(from, end).filter(|_| files) else {
+                at = end;
+                continue;
+            };
+            // One last-level table at a time, so that this ends soon.
+            at = end.min((from & !(REAP_BYTES - 1)) + REAP_BYTES);
+            self.pt.for_each(from, at, |va, e| {
+                // Its own pages are for the swap disk. The rest is in the page cache, too.
+                if e.0 & P == 0 || state(*e) == OWN || n == idle.len() || peek(*e).has_home() {
+                    return;
+                }
+                if e.0 & A == 0 {
+                    idle[n] = va;
+                    n += 1;
+                } else {
+                    e.0 &= !A;
+                }
+            });
+            break;
+        }
+        let mut done = 0;
+        for va in idle.into_iter().take(n) {
+            done += self.zap(va..va + PAGE, trash).is_ok() as usize;
+        }
+        (done, self.map.next(at).map(|_| at))
+    }
+
     /// The next stretch of up to 64 pages of a shared file mapping at or above `at`.
     fn next_direct(&self, mut at: u64) -> Option<(Range<u64>, Arc<Inode>, u64)> {
         loop {
@@ -1571,6 +2083,38 @@ fn fill(to: &Frame, from: &Frame, keep: usize) {
 fn wipe(f: &Frame) {
     // SAFETY: only called on frames fresh from the allocator, before anyone else sees them.
     unsafe { f.bytes_mut() }.fill(0);
+}
+
+/// Unmaps about `want` pages of files that nobody has used for a while. The page cache still has
+/// them, but it can let go of them now. Goes on where it stopped the last time. May sleep, and close
+/// files, so the caller must not hold any lock.
+pub(super) fn shed_files(want: usize) -> usize {
+    static AT: KCell<(usize, u64)> = KCell::new((0, 0));
+    let (mut id, mut at) = AT.get();
+    // The first time round may only find marks to clear, and starts in the middle.
+    let (mut done, mut rounds) = (0, 0);
+    while done < want && rounds < 3 {
+        let next = SPACES.with(|r| r.live.range(id..).next().map(|(i, s)| (*i, s.upgrade())));
+        let Some((i, s)) = next else {
+            (id, at) = (0, 0);
+            rounds += 1;
+            continue;
+        };
+        if i != id {
+            (id, at) = (i, 0);
+        }
+        let (n, more) = s.map_or((0, None), |s| s.shed(at));
+        done += n;
+        (id, at) = more.map_or((id + 1, 0), |at| (id, at));
+        sched::breathe();
+    }
+    AT.set((id, at));
+    done
+}
+
+/// More private data than this can never be in use at the same time.
+fn most_pages() -> u64 {
+    (frame::total_pages() + swap::total()) as u64
 }
 
 /// A file became shorter: whoever maps the lost part gets SIGBUS from now on. To be called after

@@ -32,30 +32,44 @@ pub fn place(image: &File, bytes: u64, mbr: &[u8], stage2: &[u8], kernel: &[u8])
     if stage2.len() as u64 > (HEADER_LBA - STAGE2_LBA) * SECTOR {
         return Err(bad(format!("stage2 is {} bytes and does not fit before the kernel", stage2.len())));
     }
+    let start = (HEADER_LBA + (kernel.len() as u64).div_ceil(SECTOR)).next_multiple_of(ALIGN);
+    let mut first = [0; 512];
+    first.copy_from_slice(mbr);
+    let part = divide(&mut first, bytes, start, true)?;
+
+    image.write_all_at(&first, 0)?;
+    image.write_all_at(stage2, STAGE2_LBA * SECTOR)?;
+    image.write_all_at(kernel, HEADER_LBA * SECTOR)?;
+    Ok(part)
+}
+
+/// Write the partition table of a disk that does not boot and has one partition for data.
+pub fn place_data(image: &File, bytes: u64) -> io::Result<Partition> {
+    let mut first = [0; 512];
+    first[510..].copy_from_slice(&[0x55, 0xaa]);
+    let part = divide(&mut first, bytes, ALIGN, false)?;
+    image.write_all_at(&first, 0)?;
+    Ok(part)
+}
+
+/// Enters partition 1 in the table: everything from sector `start` on.
+fn divide(first: &mut [u8; 512], bytes: u64, start: u64, active: bool) -> io::Result<Partition> {
     let total = bytes / SECTOR;
     if total > u64::from(u32::MAX) {
         return Err(bad("an MBR partition table cannot describe more than 2 TiB"));
     }
-    let start = (HEADER_LBA + (kernel.len() as u64).div_ceil(SECTOR)).next_multiple_of(ALIGN);
     let sectors = total.saturating_sub(start) / 8 * 8;
     if sectors == 0 {
-        return Err(bad(format!("the kernel alone needs more than {} MiB", (start * SECTOR) >> 20)));
+        return Err(bad(format!("what comes before the partition alone needs {} MiB", (start * SECTOR) >> 20)));
     }
-
-    let mut first = [0; 512];
-    first.copy_from_slice(mbr);
     first[440..444].copy_from_slice(b"ONDL");
     let entry = &mut first[TABLE..TABLE + 16];
-    entry[0] = 0x80; // active
+    entry[0] = if active { 0x80 } else { 0 };
     entry[1..4].copy_from_slice(&[0xfe, 0xff, 0xff]); // no CHS address, use the LBA
     entry[4] = PARTITION_TYPE;
     entry[5..8].copy_from_slice(&[0xfe, 0xff, 0xff]);
     entry[8..12].copy_from_slice(&(start as u32).to_le_bytes());
     entry[12..16].copy_from_slice(&(sectors as u32).to_le_bytes());
-
-    image.write_all_at(&first, 0)?;
-    image.write_all_at(stage2, STAGE2_LBA * SECTOR)?;
-    image.write_all_at(kernel, HEADER_LBA * SECTOR)?;
     Ok(Partition { first_block: start / 8, blocks: sectors / 8 })
 }
 

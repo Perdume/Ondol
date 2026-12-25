@@ -93,6 +93,8 @@ impl MapFlags {
     pub const NORESERVE: MapFlags = MapFlags(64);
     /// The file was opened read-only, so a shared mapping may never become writable.
     pub const RDONLY_FD: MapFlags = MapFlags(128);
+    /// Stays in memory.
+    pub const LOCKED: MapFlags = MapFlags(256);
 
     pub const fn has(self, f: MapFlags) -> bool {
         self.0 & f.0 != 0
@@ -192,6 +194,8 @@ pub struct VmaFlags {
     pub wipe_on_fork: bool,
     /// Shared mapping of a file that was opened read-only.
     pub never_write: bool,
+    /// Its pages stay in memory once they are there (mlock).
+    pub locked: bool,
 }
 
 #[derive(Clone)]

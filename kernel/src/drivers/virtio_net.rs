@@ -126,7 +126,7 @@ static CARD: Once<Arc<Card>> = Once::new();
 
 /// Starts the first network card, if there is one.
 pub fn network_card() -> Option<Arc<dyn Nic>> {
-    let transport = Transport::open(&virtio::find(DEVICES)?).inspect_err(complain).ok()?;
+    let transport = Transport::open(&virtio::find(DEVICES, 0)?).inspect_err(complain).ok()?;
     let card = start(transport).inspect_err(|_| transport.give_up()).inspect_err(complain).ok()?;
     let m = card.mac;
     kprintln!("network: virtio, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]);

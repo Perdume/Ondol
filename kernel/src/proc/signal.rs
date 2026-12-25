@@ -16,6 +16,7 @@ use crate::arch::TrapFrame;
 use crate::arch::cpu::Fpu;
 use crate::arch::desc::USER_CS;
 use crate::errno::{Errno, Res};
+use crate::mm::memcg;
 use crate::mm::space::{Access, Space};
 use crate::sched::{self, Task};
 use crate::sync::KCell;
@@ -757,6 +758,9 @@ fn settle(tf: &mut TrapFrame) -> bool {
     let (p, th) = (t.proc(), t.th());
     if p.pid == 1 && !p.has(EXECED) {
         super::become_init(p, tf);
+    }
+    if p.member.id() != 0 {
+        memcg::throttle();
     }
     loop {
         if is_doomed(&t) {

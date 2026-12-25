@@ -3,15 +3,16 @@
 //! Numbers this kernel does not keep are printed as 0, never made up.
 
 use super::abi::*;
-use super::disk::{Traffic, traffic};
+use super::disk::Traffic;
 use super::path::Target;
 use super::place::Place;
 use super::tree::{self, What};
-use super::{MountNs, Stat, disk, mount};
+use super::{MountNs, Stat, Handle, cached_pages, mount, volumes};
 use crate::arch::{self, percpu};
+use crate::drivers::{MAJOR, Partition, all_disks};
 use crate::errno::{Errno, Res};
 use crate::mm::space::{MapInfo, MapKind};
-use crate::mm::{frame, reserve};
+use crate::mm::{frame, reclaim, reserve, swap};
 use crate::net::{self, NetFile};
 use crate::proc::{self, Process};
 use crate::sched::{self, Counters};
@@ -22,6 +23,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::Ordering::Relaxed;
+use ondol_fs::Disk;
 
 /// Files that describe the whole system.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -201,7 +203,8 @@ impl PNode {
             PNode::Tree(e) => match tree::what(e) {
                 What::Dir => S_IFDIR | 0o555,
                 What::Value(_) => S_IFREG | 0o444,
-                What::Knob(..) => S_IFREG | 0o644,
+                What::Knob(..) | What::Report(..) => S_IFREG | 0o644,
+                What::Secret(_) => S_IFREG | 0o400,
             },
             PNode::Pts => S_IFDIR | 0o755,
             PNode::Pty(_) => S_IFCHR | 0o620,
@@ -266,7 +269,7 @@ impl PNode {
         };
         let mode = self.mode();
         let nlink = match self {
-            PNode::Root => 3 + proc::pid_list().len() as u32,
+            PNode::Root => 4 + proc::pid_list().len() as u32,
             PNode::Pid(_) => 5,
             PNode::Tasks(_) => 3,
             PNode::Tree(e) if mode & S_IFMT == S_IFDIR => 2 + tree::list(e).filter(|&e| matches!(tree::what(e), What::Dir)).count() as u32,
@@ -285,6 +288,7 @@ impl PNode {
                 b"thread-self" => Some(PNode::MyThread),
                 b"net" => Some(PNode::Net),
                 b"sys" => tree::entry("proc/sys").map(PNode::Tree),
+                b"ondol" => tree::entry("proc/ondol").map(PNode::Tree),
                 _ => match number(name) {
                     Some(pid) => proc::find(pid).map(|_| PNode::Pid(pid)),
                     None => pick(TOP, name).map(PNode::Top),
@@ -358,7 +362,7 @@ impl PNode {
             PNode::Root => {
                 nodes.extend(TOP.iter().map(|t| PNode::Top(t.1)));
                 nodes.extend([PNode::Me, PNode::MyThread, PNode::Net]);
-                nodes.extend(tree::entry("proc/sys").map(PNode::Tree));
+                nodes.extend(["proc/ondol", "proc/sys"].into_iter().filter_map(tree::entry).map(PNode::Tree));
             }
             PNode::Tree(e) if matches!(tree::what(e), What::Dir) => nodes.extend(tree::list(e).map(PNode::Tree)),
             PNode::Pid(p) => {
@@ -516,17 +520,17 @@ fn mounted(p: &Process, how: fn(&MountNs, &Place) -> String) -> String {
 }
 
 fn meminfo() -> String {
-    let (cached, dirty) = (disk().cached_pages(), disk().dirty_pages());
-    let (total, free) = (frame::total_pages(), frame::free_pages());
+    let (cached, dirty) = (cached_pages(), volumes().map(|v| v.dirty_pages()).sum::<usize>());
+    let (total, free, on_disk) = (frame::total_pages(), frame::free_pages(), swap::stats());
     let rows = [
         ("MemTotal", total),
         ("MemFree", free),
         ("MemAvailable", free + cached.saturating_sub(dirty)),
         ("Buffers", 0),
         ("Cached", cached),
-        ("SwapCached", 0),
-        ("SwapTotal", 0),
-        ("SwapFree", 0),
+        ("SwapCached", on_disk.cached),
+        ("SwapTotal", on_disk.total),
+        ("SwapFree", on_disk.total.saturating_sub(on_disk.used)),
         ("Dirty", dirty),
         ("Shmem", 0),
         ("SReclaimable", 0),
@@ -603,11 +607,14 @@ fn top(t: Top) -> String {
         Top::Cpuinfo => cpuinfo(),
         Top::Devices => "Character devices:\n  1 mem\n  4 ttyS\n  5 tty\n136 pts\n\nBlock devices:\n254 virtblk\n".into(),
         Top::Diskstats => {
-            let (r, w) = traffic();
             // Requests, merged requests, sectors and milliseconds, for reads and then for writes.
             let part = |t: Traffic| format!("{} 0 {} {}", t.calls, t.blocks * 8, t.ns / 1_000_000);
-            let busy = (r.ns + w.ns) / 1_000_000;
-            format!(" 254       1 vda1 {} {} 0 {busy} {busy}\n", part(r), part(w))
+            let line = |v: Handle| {
+                let (r, w) = v.disk().traffic();
+                let busy = (r.ns + w.ns) / 1_000_000;
+                format!("{MAJOR:>4} {:>7} {} {} {} 0 {busy} {busy}\n", v.part.minor, v.part, part(r), part(w))
+            };
+            volumes().map(line).collect()
         }
         Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\nnodev\ttmpfs\n\tondolfs\n".into(),
         Top::Loadavg => {
@@ -620,8 +627,8 @@ fn top(t: Top) -> String {
         Top::Meminfo => meminfo(),
         Top::Mounts => mounted(&proc::current(), mount::mounts),
         Top::Partitions => {
-            let k = disk().statfs().blocks * 4;
-            format!("major minor  #blocks  name\n\n 254        1 {k:>10} vda1\n")
+            let line = |p: Partition| format!("{MAJOR:>4} {:>8} {:>10} {p}\n", p.minor, p.blocks() * 4);
+            format!("major minor  #blocks  name\n\n{}", all_disks().map(line).collect::<String>())
         }
         Top::Stat => {
             let row = |c: &Counters| format!("{} 0 {} {} 0 0 0 0 0 0\n", ticks(c.user_ns), ticks(c.system_ns), ticks(c.idle_ns));
@@ -635,7 +642,14 @@ fn top(t: Top) -> String {
             let _ = write!(s, "processes {}\nprocs_running {}\nprocs_blocked 0\n", c.forks, sched::running().max(1));
             s
         }
-        Top::Swaps => "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n".into(),
+        Top::Swaps => {
+            let mut s = String::from("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
+            if let Some((name, pages, used)) = swap::area() {
+                let name = String::from_utf8_lossy(&name);
+                let _ = writeln!(s, "{name:<40}partition\t{}\t\t{}\t\t-2", pages * 4, used * 4);
+            }
+            s
+        }
         Top::Uptime => {
             let part = |ns: u64| format!("{}.{:02}", ns / 1_000_000_000, ns / 10_000_000 % 100);
             format!("{} {}\n", part(arch::now_ns()), part(sched::counters().idle_ns))
@@ -645,9 +659,17 @@ fn top(t: Top) -> String {
             format!("{} version {} (ondol) {}\n", u.sysname, u.release, u.version)
         }
         Top::Vmstat => {
-            let (r, w) = traffic();
-            let free = frame::free_pages();
-            format!("nr_free_pages {free}\npgpgin {}\npgpgout {}\npswpin 0\npswpout 0\n", r.blocks * 4, w.blocks * 4)
+            let (r, w) = volumes().map(|v| v.disk().traffic()).fold((0, 0), |a, (r, w)| (a.0 + r.blocks, a.1 + w.blocks));
+            let (free, on_disk, [ahead, late]) = (frame::free_pages(), swap::stats(), reclaim::stolen());
+            format!(
+                "nr_free_pages {free}\npgpgin {}\npgpgout {}\npswpin {}\npswpout {}\npgsteal_kswapd {ahead}\n\
+                 pgsteal_direct {late}\noom_kill {}\n",
+                r * 4,
+                w * 4,
+                on_disk.pages_in,
+                on_disk.pages_out,
+                proc::oom_kills()
+            )
         }
     }
 }
@@ -768,7 +790,7 @@ fn of_process(p: &Process, tid: u32, f: Pf) -> Res<String> {
             }
             s.push('\n');
             if p.space().is_some() && state != 'Z' {
-                let rows = [("VmSize", mem.size), ("VmRSS", mem.rss), ("VmData", mem.data), ("VmStk", mem.stack), ("VmExe", mem.text)];
+                let rows = [("VmSize", mem.size), ("VmLck", mem.locked), ("VmRSS", mem.rss), ("VmData", mem.data), ("VmStk", mem.stack), ("VmExe", mem.text), ("VmSwap", mem.swapped)];
                 for (name, pages) in rows {
                     let _ = writeln!(s, "{name}:\t{:>8} kB", pages * 4);
                 }

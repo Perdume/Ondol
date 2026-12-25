@@ -4,6 +4,7 @@
 use super::pci::{self, Function};
 use crate::mm::frame::alloc_contig;
 use crate::mm::phys_to_virt;
+use core::cell::Cell;
 use core::sync::atomic::{Ordering, fence};
 
 const VENDOR: u16 = 0x1af4;
@@ -27,10 +28,16 @@ pub const DEVICE_WRITES: u16 = 2;
 pub const MAX_QUEUE: u16 = 256;
 const PAGE: usize = 4096;
 
-/// The first device with one of these numbers: the transitional and the modern one. Both speak the modern
-/// interface.
-pub fn find(devices: [u16; 2]) -> Option<Function> {
-    pci::find(&|vendor, device| vendor == VENDOR && devices.contains(&device))
+/// The device with one of these numbers, the transitional and the modern one, that has `before` others in
+/// front of it on the bus. Both speak the modern interface.
+pub fn find(devices: [u16; 2], before: usize) -> Option<Function> {
+    let left = Cell::new(before);
+    pci::find(&|vendor, device| {
+        if vendor != VENDOR || !devices.contains(&device) {
+            return false;
+        }
+        left.replace(left.get().saturating_sub(1)) == 0
+    })
 }
 
 /// A mapped group of device registers.

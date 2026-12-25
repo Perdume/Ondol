@@ -441,8 +441,9 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
     }
 }
 
-/// Brings home blocks up to date from the log and starts the log afresh.
-pub(crate) fn recover<P: Page, D: Disk<P>>(disk: &D, g: &Geometry) -> Res<(Log, Recovery)> {
+/// Brings home blocks up to date from the log and starts the log afresh. With `look` nothing is written,
+/// and EROFS says that something would have to be.
+pub(crate) fn recover<P: Page, D: Disk<P>>(disk: &D, g: &Geometry, look: bool) -> Res<(Log, Recovery)> {
     let page = || P::zeroed().ok_or(Errno::ENOMEM);
     let head = {
         let two = [page()?, page()?];
@@ -492,6 +493,10 @@ pub(crate) fn recover<P: Page, D: Disk<P>>(disk: &D, g: &Geometry) -> Res<(Log, 
         report.transactions += 1;
     }
     report.blocks = newest.len() as u32;
+    if look {
+        let log = Log { tail: head.tail, used, seq, turn: head.turn };
+        return if newest.is_empty() { Ok((log, report)) } else { Err(Errno::EROFS) };
+    }
     let mut out = Vec::with_capacity(BATCH.min(newest.len()));
     while let Some((b, p)) = newest.pop_first() {
         out.push((b as u64, p));

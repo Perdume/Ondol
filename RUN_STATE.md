@@ -8,7 +8,8 @@
 
 - 2026-12-26 01:08 KST에 다시 시작함. 사용자가 올린 번들은 "기존 v3에 골라 합치기"로 정해짐(아래 "번들").
 - 마일스톤: **2 (v4), 구현.** 검증기는 잠갔다(`v4-phase1-locked`). 규약은 [docs/CONTRACT_V4.md](docs/CONTRACT_V4.md), 감사는 [REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md).
-- 차례: 메모리(번들의 스왑, 회수, memcg) → 디스크 여러 개와 `--data` → 들머리의 `clac`, KASLR, PVH → 네임스페이스, cgroup2, overlay → A/B 디스크와 `ondol-boot` → G13, G14, G15 → v1~v3 회귀.
+- 끝난 것: 메모리(번들의 스왑, 회수, memcg)와 디스크 여러 개, `mkimage --data` ([docs/SWAP.md](docs/SWAP.md)). `verify_os_v4.py --gates G13` 42개 통과.
+- 차례: `tests/mm/host`에 스왑 넣기 → 들머리의 `clac`, KASLR, PVH → 네임스페이스, cgroup2, overlay → A/B 디스크와 `ondol-boot` → G13, G14, G15 → v1~v3 회귀.
 - v4가 통과하기 전에는 v5를 한 줄도 쓰지 않는다.
 
 ## 표식
@@ -17,7 +18,7 @@
 |---|---|---|
 | `v3-phase1-locked` | 08a7e06 | [REDTEAM_AUDIT_v3.md](REDTEAM_AUDIT_v3.md)의 3절. 옛 기준의 잠금은 963da91 |
 | `v3-pass` | 9684be0의 코드 | 2026-12-26 KST. `verify_os_v3.py` PASS(G10 121개, G11 59개, G12 46개, 812초), `verify_os.py` PASS(28초), `verify_os_v2.py` PASS(163초, G6 배율 2.01) |
-| `v4-phase1-locked` | 이 줄을 더한 커밋 | 기준 리눅스 G13·G14·G15 통과, 고장 낸 구현 50가지가 모두 떨어짐([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 3절) |
+| `v4-phase1-locked` | 5f38943 | 기준 리눅스 G13·G14·G15 통과, 고장 낸 구현 50가지가 모두 떨어짐([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 3절) |
 | `v4-pass` | 아직 | |
 | `v5-phase1-locked` | 아직 | |
 | `v5-pass` | 아직 | |

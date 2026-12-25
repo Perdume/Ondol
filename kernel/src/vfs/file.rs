@@ -5,7 +5,7 @@ use super::mount::{self, NODEV};
 use super::path::{may, may_add};
 use super::place::{Place, Spot};
 use super::proc::PNode;
-use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, dev, names};
+use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, block, dev, names};
 use crate::errno::{Errno, Res};
 use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
@@ -99,6 +99,10 @@ pub trait File: Send + Sync {
     fn seek(&self, off: i64, whence: u32) -> Res<u64> {
         Err(Errno::ESPIPE)
     }
+    /// Makes it survive a power cut.
+    fn sync(&self) -> Res<()> {
+        self.inode().filter(|i| i.is_reg() || i.is_dir()).ok_or(Errno::EINVAL)?.fsync()
+    }
     /// Everything that is true right now, as POLL* bits.
     fn poll(&self) -> u32 {
         POLLIN | POLLOUT | POLLRDNORM | POLLWRNORM
@@ -146,7 +150,7 @@ pub trait File: Send + Sync {
 }
 
 /// New position for a seek in something of the given size.
-fn seek_to(pos: u64, size: u64, off: i64, whence: u32) -> Res<u64> {
+pub(super) fn seek_to(pos: u64, size: u64, off: i64, whence: u32) -> Res<u64> {
     let base = match whence {
         SEEK_SET => 0,
         SEEK_CUR => pos as i64,
@@ -350,6 +354,9 @@ impl File for NodeFile {
     fn seek(&self, off: i64, whence: u32) -> Res<u64> {
         self.inner.seek(off, whence)
     }
+    fn sync(&self) -> Res<()> {
+        self.inner.sync()
+    }
     fn poll(&self) -> u32 {
         self.inner.poll()
     }
@@ -484,6 +491,7 @@ pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
             4 | 5 | tty::pty::MAJOR => wrap(tty::open(major(inode.rdev()), minor(inode.rdev()), flags)?),
             _ => Err(Errno::ENXIO),
         },
+        (S_IFBLK, _) => wrap(block::open(inode.rdev(), st)?),
         (S_IFIFO, _) => wrap(pipe::open_fifo(&inode.fifo, flags)?),
         (S_IFLNK, _) => Err(Errno::ELOOP),
         _ => Err(Errno::ENXIO),
