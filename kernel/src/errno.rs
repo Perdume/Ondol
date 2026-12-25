@@ -76,6 +76,7 @@ impl Errno {
     pub const ENOTCONN: Errno = Errno(107);
     pub const ETIMEDOUT: Errno = Errno(110);
     pub const ECONNREFUSED: Errno = Errno(111);
+    pub const EHOSTUNREACH: Errno = Errno(113);
     pub const EALREADY: Errno = Errno(114);
     pub const EINPROGRESS: Errno = Errno(115);
     pub const ESTALE: Errno = Errno(116);
@@ -161,6 +162,7 @@ impl Errno {
             Errno::ENOTCONN => "ENOTCONN",
             Errno::ETIMEDOUT => "ETIMEDOUT",
             Errno::ECONNREFUSED => "ECONNREFUSED",
+            Errno::EHOSTUNREACH => "EHOSTUNREACH",
             Errno::EALREADY => "EALREADY",
             Errno::EINPROGRESS => "EINPROGRESS",
             Errno::ESTALE => "ESTALE",
