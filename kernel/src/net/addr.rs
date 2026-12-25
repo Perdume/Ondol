@@ -26,6 +26,8 @@ impl Ip {
     /// The last one of all.
     pub const HIGHEST: Ip = Ip(u128::MAX);
     pub const LOOPBACK6: Ip = Ip(1);
+    /// ff02::1, all IPv6 machines on a wire.
+    pub const EVERYBODY6: Ip = Ip(0xff02 << 112 | 1);
     pub const BROADCAST: Ip = Ip(V4 | 0xffff_ffff);
 
     pub const fn v4(a: u32) -> Ip {
@@ -43,6 +45,37 @@ impl Ip {
     /// The number of an IPv4 address.
     pub fn as_v4(self) -> u32 {
         self.0 as u32
+    }
+
+    /// How many bits an address of this kind has.
+    pub fn width(self) -> u8 {
+        if self.is_v4() { 32 } else { 128 }
+    }
+
+    /// The address of the network that its first `bits` bits stand for.
+    pub fn net(self, bits: u8) -> Ip {
+        let rest = self.width() - bits;
+        if rest == 128 { Ip(0) } else { Ip(self.0 >> rest << rest) }
+    }
+
+    /// How many leading bits two addresses of one kind have in common.
+    pub fn common(self, other: Ip) -> u8 {
+        ((self.0 ^ other.0).leading_zeros() as u8).saturating_sub(128 - self.width())
+    }
+
+    /// Is it in the network of the first `bits` bits of `net`?
+    pub fn is_in(self, net: Ip, bits: u8) -> bool {
+        self.is_v4() == net.is_v4() && self.common(net) >= bits
+    }
+
+    /// fe80::/10: it means something on one wire only.
+    pub fn is_link_local(self) -> bool {
+        self.0 >> 118 == 0xfe80 >> 6
+    }
+
+    /// Where an IPv6 machine with this address listens for the question who has it (RFC 4291).
+    pub fn solicited(self) -> Ip {
+        Ip(0xff02 << 112 | 0x1_ff00_0000 | self.0 & 0xff_ffff)
     }
 
     pub fn octets(self) -> [u8; 16] {
@@ -88,6 +121,13 @@ impl fmt::Debug for Ip {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self}")
     }
+}
+
+/// The address that a card gives itself (RFC 4291).
+pub fn link_local(mac: [u8; 6]) -> Ip {
+    let [a, b, c, d, e, f] = mac;
+    let id = u64::from_be_bytes([a ^ 2, b, c, 0xff, 0xfe, d, e, f]);
+    Ip(0xfe80 << 112 | id as u128)
 }
 
 /// An address and a port.

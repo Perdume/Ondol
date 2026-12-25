@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::addr::{AF_INET, AF_INET6, AF_UNIX};
 use super::options::{self, Common};
-use super::{current_ns, tcp, udp, unix};
+use super::{NetNs, tcp, udp, unix};
 use crate::errno::{Errno, Res};
 use crate::mm::user::Uio;
 use crate::proc::{self, signal};
@@ -85,12 +85,16 @@ pub struct Message {
     pub flags: u32,
     pub files: Vec<Arc<dyn File>>,
     pub credentials: Option<Credentials>,
+    /// The TTL of a packet that has come.
+    pub ttl: Option<u8>,
 }
 
 /// What the kinds of sockets do in their own way.
 #[allow(unused_variables)]
 pub trait Socket: Send + Sync {
     fn common(&self) -> &Common;
+    /// The namespace in which it was made.
+    fn ns(&self) -> &Arc<NetNs>;
     fn family(&self) -> u16;
     fn kind(&self) -> u32;
     fn protocol(&self) -> u32;
@@ -161,7 +165,7 @@ impl SockFile {
     pub fn send(&self, u: &mut Uio, m: Message) -> Res {
         let flags = m.flags;
         let r = self.socket.send(u, m, self.wait_to_send(flags));
-        super::run();
+        super::run(self.socket.ns());
         if r == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 && self.socket.kind() != SOCK_DGRAM {
             proc::raise(signal::SIGPIPE);
         }
@@ -170,7 +174,7 @@ impl SockFile {
 
     pub fn receive(&self, u: &mut Uio, flags: u32) -> Res<(usize, Message)> {
         let r = self.socket.receive(u, flags, self.wait_to_receive(flags));
-        super::run();
+        super::run(self.socket.ns());
         r
     }
 }
@@ -198,7 +202,7 @@ impl Drop for SockFile {
     fn drop(&mut self) {
         self.socket.common().ino.store(0, Ordering::Relaxed);
         self.socket.close();
-        super::run();
+        super::run(self.socket.ns());
     }
 }
 
@@ -236,7 +240,7 @@ impl File for SockFile {
             FIONREAD => word(self.socket.waiting()?),
             TIOCOUTQ => word(self.socket.unsent()),
             SIOCATMARK | SIOCGPGRP => word(0),
-            _ => super::iface::ioctl(&current_ns(), cmd, arg).unwrap_or(Err(Errno::ENOTTY)),
+            _ => super::iface::ioctl(self.socket.ns(), self.socket.family() == AF_INET6, cmd, arg).unwrap_or(Err(Errno::ENOTTY)),
         }
     }
 

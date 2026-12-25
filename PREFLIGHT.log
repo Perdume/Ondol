@@ -1,8 +1,8 @@
-Ondol preflight, 2026-12-25 13:35:28 UTC
+Ondol preflight, 2026-12-25 13:48:19 UTC
 -- machine
 info      cpus                               4
 info      memory                             16087 MiB
-info      disk                               56G free
+info      disk                               55G free
 ok        accelerator                        no /dev/kvm here, so -accel tcg,thread=multi
 ok        network namespaces                 
 ok        /dev/net/tun                       
@@ -43,6 +43,11 @@ ok        redis                              redis-8.8.1-r0.apk
 ok        curl                               curl-8.24.0-r0.apk
 ok        openssl                            openssl-3.5.10-r0.apk
 ok        ca-certificates-bundle             ca-certificates-bundle-20261020-r0.apk
+-- decoders for Ondol Drop (v5), from the same release of Alpine
+ok        signatures                         29 packages with what they need, 12M
+ok        mupdf-tools                        mupdf-tools-1.28.5-r1.apk
+ok        mupdf-libs                         mupdf-libs-1.28.5-r1.apk
+ok        libwebp-tools                      libwebp-tools-1.6.0-r0.apk
 -- older gates
 ok        LOCKFILE.sha256                    5 files unchanged
 ok        LOCKFILE_V2.sha256                 328 files unchanged

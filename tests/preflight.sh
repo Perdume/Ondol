@@ -50,6 +50,13 @@ if python3 targets_v3/assets.py --verify > "$tmp/apk" 2>&1; then
 else
     say MISSING "signatures" "$(tail -1 "$tmp/apk")"
 fi
+echo "-- decoders for Ondol Drop (v5), from the same release of Alpine"
+if python3 tests/cdr_packages.py "$tmp/cdr" > "$tmp/apk" 2>&1; then
+    say ok "signatures" "$(grep -c '^signature ok' "$tmp/apk") packages with what they need, $(du -ch "$tmp"/cdr/*.apk | tail -1 | cut -f1)"
+    for p in mupdf-tools mupdf-libs libwebp-tools; do say ok "$p" "$(cd "$tmp/cdr" && ls | grep -E "^$p-[0-9]")"; done
+else
+    say MISSING "mupdf-tools, libwebp-tools" "$(tail -1 "$tmp/apk")"
+fi
 echo "-- older gates"
 for f in LOCKFILE.sha256 LOCKFILE_V2.sha256 LOCKFILE_V3.sha256; do
     if sha256sum --quiet -c $f > "$tmp/lock" 2>&1; then say ok "$f" "$(grep -c . $f) files unchanged"; else say MISSING "$f" "$(head -1 "$tmp/lock")"; fi

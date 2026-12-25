@@ -1,9 +1,10 @@
 #!/bin/bash
 # Build a bootable Ondol disk image (docs/CONTRACT.md section 2, docs/BOOT.md section 7).
 #
-#   ./mkimage [--no-fs] [--kernel ELF] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+#   ./mkimage [--no-fs] [--system] [--kernel ELF] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
 #
 # --no-fs        leave the root partition empty
+# --system       add Ondol's own programs: /sbin/ondol-store (docs/STORE.md)
 # --kernel ELF   use this kernel instead of building ./kernel
 #
 # ONDOL_FEATURES=lockcheck (or jitter) in the environment builds the kernel with that feature.
@@ -12,17 +13,19 @@ set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 export PATH="$PATH:$HOME/.cargo/bin"
 target=x86_64-unknown-none
-kernel= options=()
+user=x86_64-unknown-linux-musl
+kernel= system= options=()
 
 while [[ ${1-} == --* ]]; do
     case $1 in
         --no-fs) options+=("$1"); shift ;;
+        --system) system=1; shift ;;
         --kernel) kernel=${2:?--kernel needs a path}; shift 2 ;;
         *) echo "mkimage: unknown option $1" >&2; exit 2 ;;
     esac
 done
 if (($# < 2)); then
-    sed -n '4,7s/^# \{0,3\}//p' "$0" >&2
+    sed -n '4,8s/^# \{0,3\}//p' "$0" >&2
     exit 2
 fi
 
@@ -34,14 +37,23 @@ command -v cargo >/dev/null || missing cargo "install Rust with rustup"
 target_dir=$here/target
 cargo_build() {
     (cd "$here" && env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
-        -u CARGO_BUILD_TARGET -u CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS \
+        -u CARGO_BUILD_TARGET -u CARGO_TARGET_X86_64_UNKNOWN_NONE_RUSTFLAGS -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS \
         CARGO_TARGET_DIR="$target_dir" cargo build --release --offline "$@") >&2
 }
 
+need_target() {
+    (cd "$here" && [[ -d $(rustc --print target-libdir --target "$1") ]]) ||
+        missing "the Rust target $1" "rustup target add $1"
+}
+
 cargo_build -p ondol-tools
+if [[ $system ]]; then
+    need_target $user
+    cargo_build -p ondol-store --target $user
+    set -- "$@" "/sbin/ondol-store=$target_dir/$user/release/ondol-store"
+fi
 if [[ -z $kernel ]]; then
-    (cd "$here" && [[ -d $(rustc --print target-libdir --target $target) ]]) ||
-        missing "the Rust target $target" "rustup target add $target"
+    need_target $target
     if [[ ${ONDOL_FEATURES-} ]]; then
         target_dir=$here/target/$ONDOL_FEATURES
         cargo_build -p ondol-kernel --target $target --features "$ONDOL_FEATURES"

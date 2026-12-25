@@ -56,6 +56,7 @@ pub fn run() -> ! {
         ("user preemption", user::preemption),
         ("user quick deaths", user::quick_deaths),
         ("address spaces", address_spaces),
+        ("network", crate::net::selftest),
         ("disk", crate::drivers::selftest),
     ];
     let everywhere: &[(&str, fn())] = &[

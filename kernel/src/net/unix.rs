@@ -404,6 +404,10 @@ impl Socket for UnixSock {
         &self.common
     }
 
+    fn ns(&self) -> &Arc<NetNs> {
+        &self.ns
+    }
+
     fn family(&self) -> u16 {
         AF_UNIX
     }

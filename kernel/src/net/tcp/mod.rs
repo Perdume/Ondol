@@ -3,27 +3,29 @@
 //! The table and a connection are never locked together. Segments come one after the other, since the
 //! lane is worked on by one CPU at a time; programs and timers run at the same time as that.
 
-mod cubic;
+mod conn;
+mod half;
 mod loss;
 mod segment;
 mod sock;
-mod tcb;
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 
+use self::conn::{Agreed, MS, NEVER, SECOND, Tcb, Verdict, WAIT};
+#[cfg(feature = "selftest")]
+pub use self::half::selftest;
+pub use self::half::{Halves, MOST as MOST_HALF};
 use self::segment::*;
 use self::sock::TcpSock;
 pub use self::sock::{MOST_WAITING, listeners, new, orphans, show};
-use self::tcb::{MS, NEVER, SECOND, State, Tcb, Verdict, WAIT};
 use super::ip::{self, Head, Trouble, count};
 use super::packet::{be32, checksum_with};
 use super::udp::overlap;
 use super::{End, Ip, NetNs, Packet};
 use crate::arch::now_ns;
-use crate::sync::KCell;
 use crate::vfs::abi::NEWS_IN;
 
 /// Our port, both addresses, their port.
@@ -72,11 +74,8 @@ pub struct Table {
 /// More than this many ends of connections are not remembered.
 const MOST_WAITS: usize = 16384;
 
-/// When the first of `waits` is over.
-static NEXT_WAIT: AtomicU64 = AtomicU64::new(NEVER);
-
 /// Connections by the time at which they want to be looked at, and their number.
-static TIMERS: KCell<BTreeMap<(u64, u64), Weak<TcpSock>>> = KCell::new(BTreeMap::new());
+pub type Timers = BTreeMap<(u64, u64), Weak<TcpSock>>;
 
 impl Table {
     fn on_port(&self, port: u16) -> impl Iterator<Item = (&Key, &Entry)> {
@@ -140,7 +139,6 @@ impl Table {
         if let Some(Entry::Wait(w)) = self.conns.get_mut(&k) {
             w.until = now + WAIT;
             self.waits.push_back((w.until, k));
-            NEXT_WAIT.fetch_min(w.until, Ordering::SeqCst);
         }
     }
 
@@ -152,7 +150,7 @@ impl Table {
 
 /// Lets the ends of connections go whose time is over.
 fn end_waits(ns: &NetNs, now: u64) {
-    if now < NEXT_WAIT.load(Ordering::SeqCst) {
+    if now < ns.next_wait.load(Ordering::SeqCst) {
         return;
     }
     ns.tcp.with(|t| {
@@ -165,19 +163,16 @@ fn end_waits(ns: &NetNs, now: u64) {
                 t.waiting -= 1;
             }
         }
-        NEXT_WAIT.store(t.waits.front().map_or(NEVER, |w| w.0), Ordering::SeqCst);
+        ns.next_wait.store(t.waits.front().map_or(NEVER, |w| w.0), Ordering::SeqCst);
     });
 }
 
-pub fn next_timer() -> u64 {
-    TIMERS.with(|t| t.first_key_value().map_or(NEVER, |e| e.0.0)).min(NEXT_WAIT.load(Ordering::SeqCst))
-}
-
 /// Does what is due. Says when to come back.
-pub fn timers(now: u64) -> u64 {
-    end_waits(&super::HOST, now);
+pub fn timers(ns: &Arc<NetNs>, now: u64) -> u64 {
+    end_waits(ns, now);
+    half::timers(ns, now);
     loop {
-        let due = TIMERS.with(|t| {
+        let due = ns.timers.with(|t| {
             let first = t.first_entry().filter(|e| e.key().0 <= now)?;
             let sock = first.remove().upgrade();
             // From here on it may set a new one.
@@ -187,9 +182,11 @@ pub fn timers(now: u64) -> u64 {
         match due {
             Some(Some(sock)) => sock.with(|t| t.on_timer(now_ns())),
             Some(None) => {}
-            None => return next_timer(),
+            None => break,
         }
     }
+    let first = ns.timers.with(|t| t.first_key_value().map_or(NEVER, |e| e.0.0));
+    first.min(ns.next_wait.load(Ordering::SeqCst)).min(ns.next_half.load(Ordering::SeqCst))
 }
 
 /// Answers a segment that belongs to nothing here.
@@ -199,25 +196,30 @@ fn refuse(ns: &Arc<NetNs>, h: &Head, s: &Segment) {
     }
     let (seq, ack, flags) = if s.has(ACK) { (s.ack, 0, RST) } else { (0, s.end(), RST | ACK) };
     count(&ns.counts.tcp_rst_out);
-    reply(ns, h, s, seq, ack, flags, 0, None);
+    let (local, remote) = ends(h, s);
+    reply(ns, local, remote, seq, ack, flags, 0, &Options::default());
+}
+
+/// Our end and the other one, for a segment that has come in.
+fn ends(h: &Head, s: &Segment) -> (End, End) {
+    (End { ip: h.dst, port: s.to }, End { ip: h.src, port: s.from })
 }
 
 /// Sends a segment that no connection sends.
 #[allow(clippy::too_many_arguments)]
-fn reply(ns: &Arc<NetNs>, h: &Head, s: &Segment, seq: u32, ack: u32, flags: u8, window: u16, stamps: Option<(u32, u32)>) {
-    let Ok(path) = ns.path(h.src, Some(h.dst)) else { return };
-    let o = Options { stamps, ..Options::default() };
+fn reply(ns: &Arc<NetNs>, local: End, remote: End, seq: u32, ack: u32, flags: u8, window: u16, o: &Options) {
+    let Ok(path) = ns.path(remote.ip, Some(local.ip)) else { return };
     let len = HEADER + o.len();
     let Some(mut p) = Packet::new(0) else { return };
     let b = p.push(len);
-    write_header(b, (s.to, s.from), seq, ack, flags, window, len);
+    write_header(b, (local.port, remote.port), seq, ack, flags, window, len);
     o.write(&mut b[HEADER..]);
     if !path.local {
-        let sum = checksum_with(h.dst, h.src, ip::TCP, p.data());
+        let sum = checksum_with(local.ip, remote.ip, ip::TCP, p.data());
         p.data_mut()[16..18].copy_from_slice(&sum.to_ne_bytes());
     }
     count(&ns.counts.tcp_out);
-    let _ = ns.send(&path, &ip::Send { dst: h.src, protocol: ip::TCP, ttl: ip::TTL, tos: 0, whole: true }, p);
+    let _ = ns.send(&path, &ip::Send { dst: remote.ip, protocol: ip::TCP, ttl: ip::TTL, tos: 0, whole: true }, p);
 }
 
 /// To whom a segment goes.
@@ -231,7 +233,8 @@ enum Found {
 }
 
 fn find(ns: &NetNs, h: &Head, s: &Segment, now: u64) -> Found {
-    let k = (s.to, h.dst, h.src, s.from);
+    let (local, remote) = ends(h, s);
+    let k = key(local, remote);
     ns.tcp.with(|t| {
         match t.conns.get_mut(&k) {
             Some(Entry::Live(c)) => return Found::Connection(c.clone()),
@@ -275,77 +278,66 @@ pub fn input(ns: &Arc<NetNs>, h: &Head, p: Packet) {
     };
     let now = now_ns();
     match find(ns, h, &s, now) {
-        Found::Connection(c) => to_connection(ns, c, h, &s, now),
+        Found::Connection(c) => {
+            if c.with(|t| t.input(&s, p, now)) == Verdict::Reset {
+                refuse(ns, h, &s);
+            }
+        }
         Found::Listener(l) if s.flags & (SYN | ACK | RST) == SYN => begin(ns, &l, h, &s, now),
-        Found::Listener(_) | Found::Nobody => refuse(ns, h, &s),
+        Found::Listener(l) => match half::check(ns, h, &s, now) {
+            half::Answer::Good(a) => complete(ns, &l, h, &s, p, &a, now),
+            half::Answer::Stranger => refuse(ns, h, &s),
+            half::Answer::Dealt => {}
+        },
+        Found::Nobody => refuse(ns, h, &s),
         Found::Over(w) => {
             let stamps = w.stamps.map(|(offset, recent)| (((now / MS) as u32).wrapping_add(offset), recent));
-            reply(ns, h, &s, w.snd_nxt, w.rcv_nxt, ACK, w.window, stamps);
+            let (local, remote) = ends(h, &s);
+            reply(ns, local, remote, w.snd_nxt, w.rcv_nxt, ACK, w.window, &Options { stamps, ..Options::default() });
         }
         Found::Dealt => {}
     }
 }
 
-/// Somebody wants a connection.
-fn begin(ns: &Arc<NetNs>, l: &Arc<TcpSock>, h: &Head, s: &Segment, now: u64) {
-    /// Handshakes that a socket has under way at the same time.
-    const MOST_HALF: usize = 1024;
-    let config = l.t.with(|t| {
-        let config = t.config;
-        let room = t.listen.as_mut().filter(|w| w.ready.len() <= w.backlog && w.half < MOST_HALF)?;
-        room.half += 1;
-        Some(config)
-    });
-    let Some(config) = config else { return }; // it will ask again
-    let mut t = Tcb::new(ns.clone(), l.v6, config, now);
-    (t.local, t.remote) = (End { ip: h.dst, port: s.to }, End { ip: h.src, port: s.from });
-    t.parent = Some(Arc::downgrade(l));
-    t.state = State::SynRcvd;
-    t.negotiate(s, now);
-    let ok = t.find_path().is_ok();
-    let k = key(t.local, t.remote);
-    let child = TcpSock::make(ns.clone(), l.v6, l.common.heir(), t);
-    if !ok {
-        return l.t.with(|t| t.listen.iter_mut().for_each(|w| w.half -= 1));
-    }
-    let old = ns.tcp.with(|t| t.enter(k, child.clone()));
-    drop(old);
-    child.with(|t| t.send_syn(now));
+/// Is there a place in the line in front of `accept`? With what the socket wants for its connections.
+fn has_place(l: &TcpSock) -> Option<conn::Config> {
+    l.t.with(|t| t.listen.as_ref().is_some_and(|w| w.ready.len() <= w.backlog).then_some(t.config))
 }
 
-fn to_connection(ns: &Arc<NetNs>, c: Arc<TcpSock>, h: &Head, s: &Segment, now: u64) {
-    // The last step of the handshake has to wait until there is a place in the line.
-    if s.has(ACK) && !s.has(RST) {
-        let parent = c.t.with(|t| if t.state == State::SynRcvd { t.parent.clone() } else { None });
-        if let Some(l) = parent.and_then(|p| p.upgrade())
-            && l.t.with(|t| t.listen.as_ref().is_some_and(|w| w.ready.len() > w.backlog))
-        {
-            return;
-        }
+/// Somebody wants a connection.
+fn begin(ns: &Arc<NetNs>, l: &Arc<TcpSock>, h: &Head, s: &Segment, now: u64) {
+    let Some(config) = has_place(l) else { return }; // it will ask again
+    let Some((room, _)) = config.buffers() else { return };
+    half::ask(ns, l.id, l.common.uid, room.min(65535) as u16, config.max_segment, h, s, now);
+}
+
+/// The handshake is complete: only now is there a connection.
+fn complete(ns: &Arc<NetNs>, l: &Arc<TcpSock>, h: &Head, s: &Segment, p: Packet, a: &Agreed, now: u64) {
+    let Some(config) = has_place(l) else { return }; // it will be reminded
+    let mut t = Tcb::new(ns.clone(), l.v6, config, now);
+    (t.local, t.remote) = ends(h, s);
+    if t.adopt(a, now).is_err() {
+        return; // no memory. The record is still there
     }
-    let (verdict, parent) = c.with(|t| {
-        let v = t.input(s, now);
-        let done = !matches!(t.state, State::SynRcvd | State::Closed);
-        (v, if done { t.parent.take() } else { None })
-    });
-    if verdict == Verdict::Reset {
-        refuse(ns, h, s);
-    }
-    let Some(parent) = parent else { return };
-    // The handshake is complete.
+    half::done(ns, h, s);
+    let k = key(t.local, t.remote);
+    let child = TcpSock::make(ns.clone(), l.v6, l.common.heir(), t);
+    let old = ns.tcp.with(|t| t.enter(k, child.clone()));
+    drop(old);
     count(&ns.counts.tcp_passive);
-    let entered = parent.upgrade().is_some_and(|l| {
-        l.with(|t| {
-            let Some(w) = &mut t.listen else { return false };
-            w.half -= 1;
-            w.ready.push_back(c.clone());
-            t.after.read = true;
-            t.after.news += NEWS_IN;
-            true
-        })
+    child.with(|t| {
+        t.arm_keep(now);
+        t.input(s, p, now)
+    });
+    let entered = l.with(|t| {
+        let Some(w) = &mut t.listen else { return false };
+        w.ready.push_back(child.clone());
+        t.after.read = true;
+        t.after.news += NEWS_IN;
+        true
     });
     if !entered {
-        c.abort();
+        child.abort();
     }
 }
 

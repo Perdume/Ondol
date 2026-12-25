@@ -2,6 +2,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,6 +19,7 @@ pub enum NetFile {
     Arp,
     Dev,
     IfInet6,
+    Ipv6Route,
     Raw,
     Raw6,
     Route,
@@ -35,6 +37,7 @@ impl NetFile {
         ("arp", NetFile::Arp),
         ("dev", NetFile::Dev),
         ("if_inet6", NetFile::IfInet6),
+        ("ipv6_route", NetFile::Ipv6Route),
         ("raw", NetFile::Raw),
         ("raw6", NetFile::Raw6),
         ("route", NetFile::Route),
@@ -54,6 +57,7 @@ pub fn text(f: NetFile) -> String {
         NetFile::Arp => arp(&ns),
         NetFile::Dev => dev(&ns),
         NetFile::IfInet6 => if_inet6(&ns),
+        NetFile::Ipv6Route => route6(&ns),
         NetFile::Raw => dgrams(&ns, true, false),
         NetFile::Raw6 => dgrams(&ns, true, true),
         NetFile::Route => route(&ns),
@@ -74,10 +78,10 @@ fn name_of(ns: &NetNs, index: u32) -> String {
 
 fn arp(ns: &NetNs) -> String {
     let mut out = String::from("IP address       HW type     Flags       HW address            Mask     Device\n");
-    for (a, iface, mac) in ns.neighbours() {
+    for (a, iface, mac) in ns.neighbours().into_iter().filter(|n| n.0.is_v4()) {
         let m = mac.unwrap_or_default().map(|b| format!("{b:02x}")).join(":");
         let flags = if mac.is_some() { 2 } else { 0 };
-        let _ = writeln!(out, "{:<16} 0x1         {flags:#x}         {m}     *        {}", format!("{}", Ip::v4(a)), name_of(ns, iface));
+        let _ = writeln!(out, "{:<16} 0x1         {flags:#x}         {m}     *        {}", format!("{a}"), name_of(ns, iface));
     }
     out
 }
@@ -101,10 +105,49 @@ fn dev(ns: &NetNs) -> String {
 }
 
 fn if_inet6(ns: &NetNs) -> String {
-    ns.ifaces.with(|l| match l.list.first() {
-        Some(lo) if lo.up => format!("00000000000000000000000000000001 {:02x} 80 10 80 {:>8}\n", lo.index, lo.name),
-        _ => String::new(),
-    })
+    const FOR_GOOD: u32 = 0x80;
+    let mut out = String::new();
+    ns.ifaces.with(|l| {
+        for i in &l.list {
+            for (ip, bits) in &i.wide {
+                let scope = if ip.is_loopback() { 0x10 } else if ip.is_link_local() { 0x20 } else { 0 };
+                let _ = writeln!(out, "{} {:02x} {bits:02x} {scope:02x} {FOR_GOOD:02x} {:>8}", plain(*ip), i.index, i.name);
+            }
+        }
+    });
+    out
+}
+
+/// An IPv6 address without colons.
+fn plain(ip: Ip) -> String {
+    ip.octets().map(|b| format!("{b:02x}")).concat()
+}
+
+/// Addresses of ours are listed as routes to them over the loopback interface, as Linux does.
+fn route6(ns: &NetNs) -> String {
+    const UP: u32 = 1;
+    const GATEWAY: u32 = 2;
+    const LOCAL: u32 = 0x8000_0000;
+    let mut out = String::new();
+    let mut line = |net: Ip, bits: u8, via: Ip, metric: u32, flags: u32, name: &str| {
+        let (net, via, none) = (plain(net), plain(via), plain(Ip::ANY6));
+        let _ = writeln!(out, "{net} {bits:02x} {none} 00 {via} {metric:08x} 00000001 00000000 {flags:08x} {name:>8}");
+    };
+    let (mut routes, own) = ns.ifaces.with(|l| {
+        let own: Vec<(Ip, String)> = l.list.iter().flat_map(|i| i.wide.iter().map(|w| (w.0, i.name.clone()))).collect();
+        (l.routes.clone(), own)
+    });
+    routes.retain(|r| !r.net.is_v4());
+    routes.sort_by_key(|r| (core::cmp::Reverse(r.bits), r.metric));
+    for r in routes {
+        let via = r.gateway.unwrap_or(Ip::ANY6);
+        let flags = UP | if r.gateway.is_some() { GATEWAY } else { 0 };
+        line(r.net, r.bits, via, r.metric, flags, &name_of(ns, r.iface));
+    }
+    for (ip, name) in own {
+        line(ip, 128, Ip::ANY6, 0, LOCAL | UP, &name);
+    }
+    out
 }
 
 fn route(ns: &NetNs) -> String {
@@ -115,13 +158,14 @@ fn route(ns: &NetNs) -> String {
     let mut out = line("Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT".into());
     let routes = ns.ifaces.with(|l| {
         let mut r = l.routes.clone();
+        r.retain(|r| r.net.is_v4());
         r.sort_by_key(|r| (core::cmp::Reverse(r.metric), r.bits));
         r
     });
     for r in routes {
         let mask = if r.bits == 0 { 0 } else { u32::MAX << (32 - r.bits as u32) };
-        let flags = UP | if r.gateway != 0 { GATEWAY } else { 0 } | if r.bits == 32 { HOST } else { 0 };
-        let (net, via, mask) = (Ip::v4(r.net).hex(false), Ip::v4(r.gateway).hex(false), Ip::v4(mask).hex(false));
+        let flags = UP | if r.gateway.is_some() { GATEWAY } else { 0 } | if r.bits == 32 { HOST } else { 0 };
+        let (net, via, mask) = (r.net.hex(false), r.gateway.unwrap_or(Ip::ANY4).hex(false), Ip::v4(mask).hex(false));
         out += &line(format!("{}\t{net}\t{via}\t{flags:04X}\t0\t0\t{}\t{mask}\t0\t0\t0", name_of(ns, r.iface), r.metric));
     }
     out

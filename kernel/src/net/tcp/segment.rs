@@ -6,7 +6,6 @@ use crate::net::packet::{be16, be32, put16, put32};
 pub const FIN: u8 = 1;
 pub const SYN: u8 = 2;
 pub const RST: u8 = 4;
-pub const PSH: u8 = 8;
 pub const ACK: u8 = 16;
 
 pub const HEADER: usize = 20;
@@ -31,6 +30,8 @@ pub struct Options {
     pub stamps: Option<(u32, u32)>,
     pub sacks: [Range; 4],
     pub sack_count: usize,
+    /// They make no sense.
+    pub broken: bool,
 }
 
 impl Options {
@@ -50,6 +51,7 @@ impl Options {
             }
             let len = b.get(1).copied().unwrap_or(0) as usize;
             if len < 2 || len > b.len() {
+                o.broken = true;
                 break;
             }
             let v = &b[2..len];
@@ -64,6 +66,7 @@ impl Options {
                     }
                 }
                 (8, 8) => o.stamps = Some((be32(v, 0), be32(v, 4))),
+                (2 | 3 | 4 | 5 | 8, _) => o.broken = true,
                 _ => {}
             }
             b = &b[len..];
@@ -124,8 +127,9 @@ impl Options {
     }
 }
 
-/// A segment that has come in.
-pub struct Segment<'a> {
+/// What the header of a segment says.
+#[derive(Clone, Copy, Debug)]
+pub struct Segment {
     pub from: u16,
     pub to: u16,
     pub seq: u32,
@@ -133,16 +137,18 @@ pub struct Segment<'a> {
     pub flags: u8,
     pub window: u16,
     pub options: Options,
-    pub data: &'a [u8],
+    /// The bytes of the header with its options, and those behind it.
+    pub header: usize,
+    pub len: usize,
 }
 
-impl Segment<'_> {
-    pub fn parse(b: &[u8]) -> Option<Segment<'_>> {
+impl Segment {
+    pub fn parse(b: &[u8]) -> Option<Segment> {
         if b.len() < HEADER {
             return None;
         }
-        let len = (b[12] >> 4) as usize * 4;
-        if len < HEADER || len > b.len() {
+        let header = (b[12] >> 4) as usize * 4;
+        if header < HEADER || header > b.len() {
             return None;
         }
         Some(Segment {
@@ -152,8 +158,9 @@ impl Segment<'_> {
             ack: be32(b, 8),
             flags: b[13],
             window: be16(b, 14),
-            options: Options::parse(&b[HEADER..len]),
-            data: &b[len..],
+            options: Options::parse(&b[HEADER..header]),
+            header,
+            len: b.len() - header,
         })
     }
 
@@ -164,7 +171,7 @@ impl Segment<'_> {
     /// The number behind its last byte. SYN and FIN count as one.
     pub fn end(&self) -> u32 {
         let extra = self.has(SYN) as u32 + self.has(FIN) as u32;
-        self.seq.wrapping_add(self.data.len() as u32 + extra)
+        self.seq.wrapping_add(self.len as u32 + extra)
     }
 }
 

@@ -139,7 +139,7 @@ fn connect(fd: i32, at: u64, len: u64) -> Res<u64> {
     let s = Sock::get(fd)?;
     let address = address_in(at, len)?;
     let r = s.socket.connect(&address, s.wait_to_send(0));
-    net::run();
+    net::run(s.socket.ns());
     r.map(|()| 0)
 }
 
@@ -167,7 +167,7 @@ fn shutdown(fd: i32, how: u64) -> Res<u64> {
         _ => return Err(Errno::EINVAL),
     };
     let r = s.socket.shutdown(reading, writing);
-    net::run();
+    net::run(s.socket.ns());
     r.map(|()| 0)
 }
 
@@ -320,7 +320,10 @@ fn recvmsg(s: &SockFile, at: u64, flags: u32) -> Res {
     let mut out = Control { at: h.control, room: if h.control == 0 { 0 } else { h.control_len }, used: 0, cut: false };
     if let Some(c) = m.credentials.filter(|_| s.socket.common().get().pass_credentials) {
         let b = [c.pid, c.uid, c.gid].map(u32::to_le_bytes);
-        out.put(SCM_CREDENTIALS, b.as_flattened())?;
+        out.put(SOL_SOCKET, SCM_CREDENTIALS, b.as_flattened())?;
+    }
+    if let (Some(ttl), Some((level, kind))) = (m.ttl, s.socket.common().get().tell_ttl) {
+        out.put(level, kind, &(ttl as u32).to_le_bytes())?;
     }
     if !m.files.is_empty() {
         let files = files();
@@ -334,7 +337,7 @@ fn recvmsg(s: &SockFile, at: u64, flags: u32) -> Res {
         }
         out.cut |= numbers.len() < 4 * m.files.len();
         if !numbers.is_empty() {
-            out.put(SCM_RIGHTS, &numbers)?;
+            out.put(SOL_SOCKET, SCM_RIGHTS, &numbers)?;
         }
     }
     let flags = m.flags | flags & MSG_CMSG_CLOEXEC | if out.cut { MSG_CTRUNC } else { 0 };
@@ -353,7 +356,7 @@ struct Control {
 }
 
 impl Control {
-    fn put(&mut self, kind: u32, data: &[u8]) -> Res<()> {
+    fn put(&mut self, level: u32, kind: u32, data: &[u8]) -> Res<()> {
         let left = self.room - self.used;
         if left < CMSGHDR {
             self.cut = true;
@@ -363,7 +366,7 @@ impl Control {
         self.cut |= len < CMSGHDR + data.len();
         let mut b = Vec::with_capacity(len);
         b.extend((len as u64).to_le_bytes());
-        b.extend(SOL_SOCKET.to_le_bytes());
+        b.extend(level.to_le_bytes());
         b.extend(kind.to_le_bytes());
         b.extend(&data[..len - CMSGHDR]);
         store(self.at + self.used as u64, &b)?;

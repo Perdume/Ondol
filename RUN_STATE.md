@@ -1,7 +1,8 @@
 # 진행 상태
 
 작업을 이어받거나 대화가 압축된 뒤에는 이 파일과 `KERNEL_INVARIANTS.md`를 먼저 읽는다. 큰 단계가 끝날 때마다 고친다.
-과제는 **Revision 3.0**(헤드리스 상용 마이크로 OS, v3 → v4 → v5)이다. 처음의 마스터 과제와 다르면 3.0이 맞다.
+과제는 **Revision 3.1**(포터블 방폭 샌드박스와 파일 검역·무해화 `Ondol Drop`, v3 → v4 → v5)이다. 앞의 과제와 다르면 3.1이 맞다.
+3.0과 견주면 G10~G15의 기준은 같고, 사전 점검(CDR 도구), `virtio-console` 3채널, `ondol snap`/`rewind`, `Ondol Drop`, G16·G17과 보고 규약이 달라졌다. 그래서 v3 검증기의 잠금은 그대로 둔다.
 
 ## 지금
 
@@ -13,7 +14,7 @@
 
 | 표식 | 상태 | 확인한 것 |
 |---|---|---|
-| `v3-phase1-locked` | @@LOCK@@ | [REDTEAM_AUDIT_v3.md](REDTEAM_AUDIT_v3.md)의 3절. 옛 기준의 잠금은 963da91 |
+| `v3-phase1-locked` | 08a7e06 | [REDTEAM_AUDIT_v3.md](REDTEAM_AUDIT_v3.md)의 3절. 옛 기준의 잠금은 963da91 |
 | `v3-pass` | 아직 | `verify_os_v3.py` PASS + `verify_os.py` PASS + `verify_os_v2.py` PASS |
 | `v4-phase1-locked` | 아직 | |
 | `v4-pass` | 아직 | |
@@ -41,6 +42,14 @@
 - [ ] `ondol-store`, `mkimage --system`
 - [ ] `verify_os_v3.py` G10, G11, G12
 - [ ] 회귀: `verify_os.py`, `verify_os_v2.py`, 저장소의 다른 시험(`tests/`, `tools`, `fs`)
+
+## v4, v5에서 잊지 말 것 (Revision 3.1에서 새로 온 것)
+
+- `KERNEL_INVARIANTS.md`에 채널 규약(CH0 제어·PTY, CH1 `--mount`를 줄 때만 HostFS, CH2 검역 전용)을 적는다.
+- 검역 인스턴스: 네트워크 장치 없음, CH1 없음, `/quarantine` 64 MiB, `memory.max=96M`, 호스트 시한 10초. 게스트는 RGBA 픽셀과 정제한 JSON만 내보내고, PNG와 PDF는 호스트가 만든다.
+- `ondol snap`/`rewind`는 v4의 epoch 스냅샷을 다시 쓴다. v4에서 epoch를 만들 때 이름 붙인 스냅샷과 1초 안의 되돌리기를 생각해 둔다.
+- 디코더는 Alpine v3.25의 `mupdf-tools`(PDF, JPEG, PNG)와 `libwebp-tools`. 받을 수 있고 서명이 맞는 것은 `tests/cdr_packages.py`로 확인했다.
+- 보고: `verification_report_commercial_rev3_1.log`, 마지막 답에 Windows에서 칠 명령 3줄.
 
 ## 풀리지 않은 문제와 가설
 

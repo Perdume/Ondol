@@ -40,6 +40,8 @@ pub struct Options {
     /// Programs that send raw packets bring the IP header themselves.
     pub own_header: bool,
     pub free_bind: bool,
+    /// Whoever receives a packet also wants to know its TTL, in a control message of this level and kind.
+    pub tell_ttl: Option<(u32, u32)>,
 }
 
 /// What every socket has.
@@ -84,6 +86,7 @@ impl Common {
                 mtu_discover: 1,
                 own_header: false,
                 free_bind: false,
+                tell_ttl: None,
             }),
             error: AtomicI32::new(0),
             uid: proc::current().cred().euid,
@@ -206,6 +209,9 @@ pub fn set(s: &dyn Socket, level: u32, name: u32, b: &[u8]) -> Option<Res<()>> {
             }
             o.with(|o| o.mtu_discover = v as u32)
         }
+        (SOL_IP, 12) => o.with(|o| o.tell_ttl = on.then_some((SOL_IP, 2))),
+        // The number of the option is that of the message, except in the newer way to ask.
+        (SOL_IPV6, 8 | 51) => o.with(|o| o.tell_ttl = on.then_some((SOL_IPV6, if name == 51 { 52 } else { name }))),
         (SOL_IP, 15) => o.with(|o| o.free_bind = on),
         (SOL_IP, 24) => (), // ports are found late anyway
         (SOL_IP, 33) | (SOL_IPV6, 18) => o.with(|o| o.multicast_ttl = v as u8),
@@ -259,6 +265,7 @@ pub fn get(s: &dyn Socket, level: u32, name: u32) -> Option<Vec<u8>> {
         (SOL_IP, 2) | (SOL_IPV6, 16) => o.ttl.unwrap_or(super::ip::TTL) as u32,
         (SOL_IP, 3) => o.own_header as u32,
         (SOL_IP, 10) | (SOL_IPV6, 23) => o.mtu_discover,
+        (SOL_IP, 12) | (SOL_IPV6, 8 | 51) => o.tell_ttl.is_some() as u32,
         (SOL_IP, 15) => o.free_bind as u32,
         (SOL_IP, 33) | (SOL_IPV6, 18) => o.multicast_ttl as u32,
         (SOL_IP, 34) | (SOL_IPV6, 19) => o.multicast_loop as u32,

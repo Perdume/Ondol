@@ -13,7 +13,7 @@ use super::packet::{be16, checksum, checksum_with, put16, put32};
 use super::queue::{self, Queue};
 use super::socket::*;
 use super::{End, Ip, NetNs, Packet, current_ns};
-use crate::arch::rand_u64;
+use crate::arch::{now_ns, rand_u64};
 use crate::errno::{Errno, Res};
 use crate::mm::pieces::Pieces;
 use crate::mm::user::Uio;
@@ -51,6 +51,7 @@ pub fn card_moved(backlog: usize) {
 struct Got {
     len: usize,
     from: End,
+    ttl: u8,
     number: u64,
 }
 
@@ -65,7 +66,7 @@ struct State {
     no_more_in: bool,
     no_more_out: bool,
     /// ICMP types that a raw socket does not want to hear of.
-    filter: u32,
+    filter: [u32; 8],
 }
 
 pub struct Dgram {
@@ -113,7 +114,7 @@ pub fn new(kind: Kind, v6: bool) -> Arc<Dgram> {
             next: 0,
             no_more_in: false,
             no_more_out: false,
-            filter: 0,
+            filter: [0; 8],
         }),
         readers: WaitQueue::new(),
         news: AtomicU64::new(0),
@@ -243,7 +244,7 @@ impl Dgram {
     }
 
     /// Leaves a message with the socket. False if it has no room.
-    fn put(&self, from: End, data: &[u8]) -> bool {
+    fn put(&self, from: End, ttl: u8, data: &[u8]) -> bool {
         let limit = self.receive_buffer();
         let ok = self.s.with(|s| {
             if s.no_more_in || s.rx.len() + s.got.len() * OVERHEAD + data.len() > limit || s.got.try_reserve(1).is_err() {
@@ -252,7 +253,7 @@ impl Dgram {
             if !s.rx.append_bytes(data) {
                 return false;
             }
-            s.got.push_back(Got { len: data.len(), from, number: s.next });
+            s.got.push_back(Got { len: data.len(), from, ttl, number: s.next });
             s.next += 1;
             true
         });
@@ -363,6 +364,10 @@ impl NetNs {
 impl Socket for Dgram {
     fn common(&self) -> &Common {
         &self.common
+    }
+
+    fn ns(&self) -> &Arc<NetNs> {
+        &self.ns
     }
 
     fn family(&self) -> u16 {
@@ -495,12 +500,12 @@ impl Socket for Dgram {
                     return Some(Err(e));
                 }
                 self.s.with(|s| match s.got.front() {
-                    Some(g) => Some(Ok(Some((g.len, g.from, g.number)))),
+                    Some(g) => Some(Ok(Some((g.len, g.from, g.ttl, g.number)))),
                     None if s.no_more_in => Some(Ok(None)),
                     None => None,
                 })
             };
-            let Some((len, from, number)) = w.until(&self.readers, Errno::EAGAIN, look)?? else {
+            let Some((len, from, ttl, number)) = w.until(&self.readers, Errno::EAGAIN, look)?? else {
                 return Ok((0, Message::default()));
             };
             // First a place for the bytes, then the bytes. Meanwhile somebody else may take them.
@@ -522,7 +527,7 @@ impl Socket for Dgram {
                 continue;
             }
             let cut = if n < len { MSG_TRUNC } else { 0 };
-            let m = Message { address: Some(from.bytes(self.v6)), flags: cut, ..Message::default() };
+            let m = Message { address: Some(from.bytes(self.v6)), flags: cut, ttl: Some(ttl), ..Message::default() };
             return Ok((if flags & MSG_TRUNC != 0 { len } else { n }, m));
         }
     }
@@ -542,10 +547,18 @@ impl Socket for Dgram {
     fn set_option(&self, level: u32, name: u32, value: &[u8]) -> Option<Res<()>> {
         const SOL_RAW: u32 = 255;
         const SOL_UDP: u32 = 17;
+        const SOL_ICMP6: u32 = 58;
         match (level, name) {
             (SOL_RAW, 1) if self.kind == Kind::Raw(ICMP) => Some(super::options::number(value).map(|v| {
-                self.s.with(|s| s.filter = v as u32);
+                self.s.with(|s| s.filter[0] = v as u32);
             })),
+            (SOL_ICMP6, 1) if self.kind == Kind::Raw(ICMP6) => {
+                let given = value.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
+                self.s.with(|s| s.filter.iter_mut().zip(given).for_each(|(f, w)| *f = w));
+                Some(Ok(()))
+            }
+            // Where the checksum is, which the kernel puts into every ICMPv6 message anyway.
+            (SOL_RAW | super::options::SOL_IPV6, 7) if self.kind == Kind::Raw(ICMP6) => Some(Ok(())),
             (SOL_UDP, 1) => Some(Ok(())), // UDP_CORK, which only puts writes together
             _ => None,
         }
@@ -633,7 +646,7 @@ pub fn input(ns: &Arc<NetNs>, h: &Head, p: Packet, to_all: bool) -> Option<Packe
     }
     count(&ns.counts.udp_in);
     for s in list.iter().take(if to_all { usize::MAX } else { 1 }) {
-        s.put(End { ip: h.src, port: from }, &b[HEADER..len]);
+        s.put(End { ip: h.src, port: from }, h.ttl, &b[HEADER..len]);
     }
     None
 }
@@ -641,7 +654,7 @@ pub fn input(ns: &Arc<NetNs>, h: &Head, p: Packet, to_all: bool) -> Option<Packe
 /// The answer to a ping has come.
 pub fn ping_in(ns: &Arc<NetNs>, h: &Head, p: &Packet) {
     for s in candidates(ns, Kind::Ping, be16(p.data(), 4), h, 0) {
-        s.put(End { ip: h.src, port: 0 }, p.data());
+        s.put(End { ip: h.src, port: 0 }, h.ttl, p.data());
     }
 }
 
@@ -653,14 +666,15 @@ pub fn raw_in(ns: &Arc<NetNs>, h: &Head, p: &mut Packet, len: usize) -> bool {
     });
     let mut known = false;
     for s in list {
-        let unwanted = |s: &Dgram| s.s.with(|s| s.filter) >> (p.data().first().copied().unwrap_or(0) & 31) & 1 != 0;
-        if s.fits(h, 0) == 0 || h.protocol == ICMP && unwanted(&s) {
+        let kind = p.data().first().copied().unwrap_or(0) as usize;
+        let unwanted = |s: &Dgram| s.s.with(|s| s.filter)[kind / 32] >> (kind % 32) & 1 != 0;
+        if s.fits(h, 0) == 0 || matches!(h.protocol, ICMP | ICMP6) && unwanted(&s) {
             continue;
         }
         known = true;
         let back = if h.dst.is_v4() { len } else { 0 };
         p.unpull(back);
-        s.put(End { ip: h.src, port: 0 }, p.data());
+        s.put(End { ip: h.src, port: 0 }, h.ttl, p.data());
         p.pull(back);
     }
     known
@@ -671,10 +685,19 @@ pub fn trouble(ns: &Arc<NetNs>, src: Ip, dst: Ip, b: &[u8], t: Trouble) {
     let (from, to) = (be16(b, 0), be16(b, 2));
     let h = Head { src: dst, dst: src, protocol: UDP, ttl: 0, tos: 0 };
     if let Some(s) = candidates(ns, Kind::Udp, from, &h, to).first()
-        && s.s.with(|s| s.peer.is_some())
-        && !matches!(t, Trouble::Other)
     {
-        s.common.fail(t.errno());
-        s.tell(NEWS_IN | NEWS_OUT);
+        if let Trouble::TooBig(mtu) = t {
+            ns.narrow(dst, mtu, now_ns());
+        }
+        let asked = !matches!(t, Trouble::TooBig(_)) || matches!(s.common.get().mtu_discover, 2 | 3);
+        if s.s.with(|s| s.peer.is_some()) && !matches!(t, Trouble::Other) && asked {
+            s.common.fail(t.errno());
+            s.tell(NEWS_IN | NEWS_OUT);
+        }
     }
+}
+
+/// Is there a socket for ICMP?
+pub fn anybody_pings(ns: &NetNs) -> bool {
+    ns.udp.with(|t| !t.ping.is_empty() || !t.raw.is_empty())
 }
