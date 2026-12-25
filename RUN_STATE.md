@@ -7,18 +7,16 @@
 ## 지금
 
 - 2026-12-26 01:08 KST에 다시 시작함. 사용자가 올린 번들은 "기존 v3에 골라 합치기"로 정해짐(아래 "번들").
-- 마일스톤: **1 (v3), 구현은 다 있고 확인하는 중.** 새 기준의 검증기는 잠갔다(Phase 1C). 이 단계의 끝이 `v3-pass`.
-- 확인한 것: G10 PASS(521초, 03204c7에서 RTC 초 맞추기만 빠진 커널), G11 PASS(275초)와 G12 PASS(164초)는 03204c7. `verify_os.py` PASS, `verify_os_v2.py` PASS(G6 배율 2.39)도 03204c7. 게이트를 따로 돌린 것이라 v3의 판정은 아니다.
-- 커널 자체 시험(`tests/kernel/run.py`): 25개 모두 통과. `tests/abi` 231개가 리눅스와 같음.
-- 차례: 저장소의 다른 시험 → `verify_os_v3.py` 전체 한 번 → `v3-pass` → v4의 Phase 1A.
-- v3가 통과해 표식을 찍기 전에는 v4, v5의 검증기도 구현도 한 줄 쓰지 않는다.
+- 마일스톤: **2 (v4), Phase 1A.** v3는 끝났다(`v3-pass`). v4의 규약은 [docs/CONTRACT_V4.md](docs/CONTRACT_V4.md).
+- 차례: 기준 리눅스를 v4 규약에 맞춤 → `verify_os_v4.py`와 게스트 공격 프로그램 → 고장 낸 구현으로 감사 → 잠금 → 구현.
+- v4를 잠그기 전에는 v4 구현을, v4가 통과하기 전에는 v5를 한 줄도 쓰지 않는다.
 
 ## 표식
 
 | 표식 | 상태 | 확인한 것 |
 |---|---|---|
 | `v3-phase1-locked` | 08a7e06 | [REDTEAM_AUDIT_v3.md](REDTEAM_AUDIT_v3.md)의 3절. 옛 기준의 잠금은 963da91 |
-| `v3-pass` | 아직 | `verify_os_v3.py` PASS + `verify_os.py` PASS + `verify_os_v2.py` PASS |
+| `v3-pass` | 9684be0의 코드 | 2026-12-26 KST. `verify_os_v3.py` PASS(G10 121개, G11 59개, G12 46개, 812초), `verify_os.py` PASS(28초), `verify_os_v2.py` PASS(163초, G6 배율 2.01) |
 | `v4-phase1-locked` | 아직 | |
 | `v4-pass` | 아직 | |
 | `v5-phase1-locked` | 아직 | |
@@ -45,9 +43,9 @@
 - [x] AVX 레지스터 (XSAVE). 파이썬의 BLAKE2가 AVX2를 운영체제에 묻지 않고 씀
 - [x] `ondol-store`, `mkimage --system`
 - [x] `verify_os_v3.py`의 G10, G11, G12를 하나씩
-- [ ] `verify_os_v3.py` 전체를 한 번에
+- [x] `verify_os_v3.py` 전체를 한 번에
 - [x] 회귀: `verify_os.py`, `verify_os_v2.py`
-- [ ] 저장소의 다른 시험. 통과한 것: `fs`, `tests/vfs-smp`, `tests/vfs-host`, `tests/mm/host`, `tests/v3/{mounts,avx}.sh`, `tests/kernel`의 24개. 안 돌린 것: `tests/{abi,disk,smp,crash,stress,sync,tcc}`
+- [x] 저장소의 다른 시험: `fs`, `tests/{kernel,abi,disk,smp,stress,sync,crash,tcc,vfs-smp,vfs-host,mm/host}`, `tests/v3/{mounts,avx}.sh`
 
 ## v4, v5에서 잊지 말 것 (Revision 3.1에서 새로 온 것)
 
