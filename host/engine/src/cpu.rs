@@ -157,6 +157,8 @@ pub struct Cpu {
     pub waits_for_start: bool,
     /// No interrupt before the next instruction is done.
     pub shadow: bool,
+    /// Somebody outside has stopped it.
+    pub paused: bool,
     /// An exception comes after the instruction, unless that leads into the kernel.
     pub traced: bool,
     in_nmi: bool,
@@ -223,6 +225,7 @@ impl Cpu {
             halted: false,
             waits_for_start: id != 0,
             shadow: false,
+            paused: false,
             traced: false,
             in_nmi: false,
             apic: crate::apic::Apic::new(id),
@@ -737,6 +740,26 @@ impl Cpu {
 
     // --- between blocks -----------------------------------------------------------------------
 
+    pub fn registers(&self, s: &State) -> Registers {
+        Registers {
+            rip: s.rip,
+            rsp: s.regs[4],
+            rflags: self.rflags(s),
+            cr0: self.cr0,
+            cr3: self.cr3,
+            cr4: self.cr4,
+            efer: self.efer,
+            idt: (self.idt.base, self.idt.limit as u16),
+            user: self.user,
+            halted: self.halted || self.waits_for_start,
+        }
+    }
+
+    /// Reads what the kernel would find at `va`, on one page. False if there is nothing.
+    pub fn inspect(&self, va: u64, to: &mut [u8]) -> bool {
+        canonical(va) && self.walk(va, Want::Read, false, true).is_ok_and(|(pa, _)| self.vm.memory.read(pa, to))
+    }
+
     /// Somebody wants something of this processor.
     fn open_mail(&mut self, s: &mut State) {
         let vm = self.vm.clone();
@@ -746,17 +769,14 @@ impl Cpu {
         for frame in stale {
             self.drop_page(s, frame);
         }
-        if let Some(to) = mail.look.lock().unwrap().take() {
-            let _ = to.send(Registers {
-                rip: s.rip,
-                rsp: s.regs[4],
-                cr0: self.cr0,
-                cr3: self.cr3,
-                cr4: self.cr4,
-                efer: self.efer,
-                user: self.user,
-                halted: self.halted || self.waits_for_start,
-            });
+        loop {
+            for call in core::mem::take(&mut *mail.calls.lock().unwrap()) {
+                call(self, s);
+            }
+            if !self.paused || vm.stopping.load(SeqCst) {
+                break;
+            }
+            std::thread::park_timeout(os::LONG);
         }
         if mail.init.swap(false, SeqCst) {
             self.waits_for_start = true;

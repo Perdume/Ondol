@@ -1,12 +1,12 @@
 //! What the processors of the guest share: memory, the board, and how they reach each other.
 
-use crate::{End, Registers};
+use crate::End;
+use crate::cpu::Cpu;
 use crate::board::Board;
 use crate::os::Pages;
-use crate::state::PAGE;
+use crate::state::{PAGE, State};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64};
-use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::thread::Thread;
 
@@ -65,6 +65,8 @@ impl Memory {
 pub const LOOK: u32 = 1;
 pub const MAIL: u32 = 2;
 
+pub type Request = Box<dyn FnOnce(&mut Cpu, &mut State) + Send>;
+
 /// What the others may do to a processor. Two of them do not share what a cache moves.
 #[repr(align(128))]
 pub struct Mailbox {
@@ -78,8 +80,8 @@ pub struct Mailbox {
     pub init: AtomicBool,
     /// The page to start at, plus one byte that says that there is one.
     pub start: AtomicU32,
-    /// Somebody wants to know what it is doing.
-    pub look: Mutex<Option<Sender<Registers>>>,
+    /// What somebody outside wants it to do.
+    pub calls: Mutex<Vec<Request>>,
     /// Pages whose code has changed.
     pub stale: Mutex<Vec<u64>>,
     /// How often others have asked it to forget where it may write, and how often it has done so.
@@ -97,7 +99,7 @@ impl Mailbox {
             nmi: AtomicBool::new(false),
             init: AtomicBool::new(false),
             start: AtomicU32::new(0),
-            look: Mutex::new(None),
+            calls: Mutex::default(),
             stale: Mutex::new(Vec::new()),
             forget: AtomicU64::new(0),
             forgotten: AtomicU64::new(0),

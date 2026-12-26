@@ -17,10 +17,57 @@ mod unix {
     use ondol_engine::{Disk, End, Machine, Port, Registers, Remote, Store, run};
     use std::collections::HashMap;
     use std::fs::File;
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{self, BufRead, BufReader, Read, Write};
+    use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::process::ExitCode;
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
     use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// The processor that the monitor speaks about.
+    static CPU: AtomicUsize = AtomicUsize::new(0);
+    /// The disks, in their order.
+    static THROTTLES: Mutex<Vec<Arc<Counted>>> = Mutex::new(Vec::new());
+
+    /// A disk that counts, and is slow when it is told to be.
+    struct Counted {
+        name: String,
+        store: Arc<dyn Store>,
+        read: AtomicU64,
+        written: AtomicU64,
+        /// Bytes per second that may be written, or 0.
+        rate: AtomicU64,
+    }
+
+    impl Store for Counted {
+        fn size(&self) -> io::Result<u64> {
+            self.store.size()
+        }
+
+        fn read_at(&self, to: &mut [u8], at: u64) -> io::Result<()> {
+            self.read.fetch_add(to.len() as u64, Relaxed);
+            self.store.read_at(to, at)
+        }
+
+        fn write_at(&self, from: &[u8], at: u64) -> io::Result<()> {
+            let began = Instant::now();
+            self.written.fetch_add(from.len() as u64, Relaxed);
+            let r = self.store.write_at(from, at);
+            loop {
+                let rate = self.rate.load(Relaxed);
+                if rate == 0 || began.elapsed().as_secs_f64() >= from.len() as f64 / rate as f64 {
+                    return r;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn flush(&self) -> io::Result<()> {
+            self.store.flush()
+        }
+    }
 
     /// `a=b,c=d,e` with `,,` for a comma.
     fn parts(v: &str) -> HashMap<String, String> {
@@ -114,6 +161,7 @@ mod unix {
             m.serial_out = Some(Box::new(std::io::stdout()));
             m.serial_in = Some(Box::new(std::io::stdin()));
         }
+        THROTTLES.lock().unwrap().clear();
         for d in &o.disks {
             let p = &o.drives[d];
             let mut path: std::path::PathBuf = p["file"].clone().into();
@@ -124,12 +172,26 @@ mod unix {
                 path = copy;
             }
             let store = path.to_str().and_then(|p| p.strip_prefix("nbd+unix:///?socket="));
-            let store = store.map(|s| Arc::new(Nbd::connect(s).expect("a disk server")) as Arc<dyn Store>);
-            m.disks.push(Disk { path, store, read_only: p.get("readonly").is_some_and(|s| s == "on") });
+            let read_only = p.get("readonly").is_some_and(|s| s == "on");
+            let store: Arc<dyn Store> = match store {
+                Some(s) => Arc::new(Nbd::connect(s).expect("a disk server")),
+                None => {
+                    let file = File::options().read(true).write(!read_only).open(&path);
+                    Arc::new(file.unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+                }
+            };
+            let store = Arc::new(Counted { name: d.clone(), store, read: 0.into(), written: 0.into(), rate: 0.into() });
+            THROTTLES.lock().unwrap().push(store.clone());
+            m.disks.push(Disk { path, store: Some(store), read_only });
         }
         o.ports = consoles;
         for (name, character) in &o.ports {
-            let stream = UnixStream::connect(&o.characters[character]["path"]).expect("the other end of a port");
+            let c = &o.characters[character];
+            let stream = match c.get("fd") {
+                // SAFETY: whoever has started us gives us this one for nothing else.
+                Some(fd) => unsafe { OwnedFd::from_raw_fd(fd.parse().expect("a number")) }.into(),
+                None => UnixStream::connect(&c["path"]).expect("the other end of a port"),
+            };
             m.ports.push(Port { name: name.clone(), stream: Arc::new(stream) });
         }
         let kernel = o.kernel.clone().or_else(|| std::env::var("ONDOL_KERNEL").ok()).expect("ONDOL_KERNEL");
@@ -139,11 +201,12 @@ mod unix {
 
     /// The text of the monitor's `info registers`, as far as anybody reads it.
     fn describe(n: usize, r: &Registers) -> String {
-        let Registers { rip, rsp, cr0, cr3, cr4, efer, .. } = r;
+        let Registers { rip, rsp, rflags, idt, cr0, cr3, cr4, efer, .. } = r;
         let (cpl, hlt) = (if r.user { 3 } else { 0 }, r.halted as u8);
         format!(
-            "\\r\\nCPU#{n}\\r\\nRSP={rsp:016x}\\r\\nRIP={rip:016x} RFL=00000202 [-------] CPL={cpl} II=0 A20=1 SMM=0 HLT={hlt}\\r\\n\
-             CR0={cr0:08x} CR2=0000000000000000 CR3={cr3:016x} CR4={cr4:08x}\\r\\nEFER={efer:016x}\\r\\n"
+            "\\r\\nCPU#{n}\\r\\nRSP={rsp:016x}\\r\\nRIP={rip:016x} RFL={rflags:08x} [-------] CPL={cpl} II=0 A20=1 SMM=0 HLT={hlt}\\r\\n\
+             CR0={cr0:08x} CR2=0000000000000000 CR3={cr3:016x} CR4={cr4:08x}\\r\\nIDT= {:016x} {:08x}\\r\\nEFER={efer:016x}\\r\\n",
+            idt.0, idt.1
         )
     }
 
@@ -163,13 +226,36 @@ mod unix {
     fn answer(line: &str, remote: &Remote) -> String {
         let asks = |name: &str| line.contains(&format!("\"{name}\""));
         if asks("human-monitor-command") {
+            let words: Vec<&str> = line.split("command-line").nth(1).unwrap_or("").split(['"', ' ', ':', '}']).filter(|w| !w.is_empty()).collect();
+            let address = |s: &str| u64::from_str_radix(s.trim_start_matches("0x"), 16).unwrap_or(0);
+            match words[..] {
+                ["cpu", n] => {
+                    CPU.store(n.parse().unwrap(), Relaxed);
+                    return "\"\"".into();
+                }
+                ["gva2gpa", a] => {
+                    let there = remote.read(CPU.load(Relaxed), address(a), 1).is_some();
+                    return if there { "\"gpa: 0\\r\\n\"" } else { "\"Unmapped\\r\\n\"" }.into();
+                }
+                ["x", how, a] => {
+                    let n: usize = how.trim_matches(|c: char| !c.is_ascii_digit()).parse().unwrap();
+                    let b = remote.read(CPU.load(Relaxed), address(a), 8 * n).unwrap_or_default();
+                    let line = |w: &[u8]| format!("0: 0x{:016x}\\r\\n", u64::from_le_bytes(w.try_into().unwrap()));
+                    return format!("\"{}\"", b.chunks_exact(8).map(line).collect::<String>());
+                }
+                _ => {}
+            }
             let all = remote.look();
             let many = if line.contains("registers -a") { all.len() } else { 1 };
             return format!("\"{}\"", all.iter().take(many).enumerate().filter_map(|(n, r)| r.map(|r| describe(n, &r))).collect::<String>());
         }
         if asks("query-blockstats") {
-            let one = |f: u64| format!("{{\"stats\": {{\"flush_operations\": {f}}}}}");
-            return format!("[{}]", remote.flushes().into_iter().map(one).collect::<Vec<_>>().join(", "));
+            let disks = THROTTLES.lock().unwrap();
+            let one = |(f, d): (u64, &Arc<Counted>)| {
+                let (name, r, w) = (&d.name, d.read.load(Relaxed), d.written.load(Relaxed));
+                format!("{{\"device\": \"{name}\", \"stats\": {{\"flush_operations\": {f}, \"rd_bytes\": {r}, \"wr_bytes\": {w}}}}}")
+            };
+            return format!("[{}]", remote.flushes().into_iter().zip(&*disks).map(one).collect::<Vec<_>>().join(", "));
         }
         if asks("query-block") {
             return "[{\"inserted\": {\"cache\": {\"writeback\": true}}}]".into();
@@ -180,6 +266,17 @@ mod unix {
         }
         if asks("inject-nmi") {
             remote.nmi();
+        }
+        if asks("stop") || asks("cont") {
+            remote.pause(asks("stop"));
+        }
+        if asks("block_set_io_throttle") {
+            let after = |key: &str| line.split(key).nth(1).unwrap_or("").trim_start_matches(|c: char| !c.is_ascii_digit());
+            let number = |s: &str| s.split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let disk = number(after("/disk"));
+            if let Some(t) = THROTTLES.lock().unwrap().get(disk) {
+                t.rate.store(number(after("bps_wr")) as u64, Relaxed);
+            }
         }
         if asks("quit") {
             remote.stop();

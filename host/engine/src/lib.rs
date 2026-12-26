@@ -66,10 +66,13 @@ pub struct Port {
 pub struct Registers {
     pub rip: u64,
     pub rsp: u64,
+    pub rflags: u64,
     pub cr0: u64,
     pub cr3: u64,
     pub cr4: u64,
     pub efer: u64,
+    /// Where the interrupt table is, and its last byte.
+    pub idt: (u64, u16),
     pub user: bool,
     pub halted: bool,
 }
@@ -99,17 +102,52 @@ impl Remote {
         }
     }
 
-    /// What each processor is doing now. Nothing about one that does not answer.
-    pub fn look(&self) -> Vec<Option<Registers>> {
+    /// Has something done by processors, each on its own thread, and waits for the answers. Nothing from one that
+    /// does not give any.
+    fn ask<T: Send + 'static>(
+        &self,
+        which: Option<usize>,
+        f: impl Fn(&mut cpu::Cpu, &mut state::State) -> T + Clone + Send + 'static,
+    ) -> Vec<Option<T>> {
         let Some(vm) = self.vm() else { return Vec::new() };
         let ask = |mail: &vm::Mailbox| {
-            let (to, from) = channel();
-            *virtio::lock(&mail.look) = Some(to);
+            let ((to, from), f) = (channel(), f.clone());
+            virtio::lock(&mail.calls).push(Box::new(move |c, s| _ = to.send(f(c, s))));
             mail.kick();
             from
         };
-        let asked: Vec<_> = vm.cpus.iter().map(ask).collect();
+        let asked: Vec<_> = vm.cpus.iter().enumerate().filter(|(i, _)| which.is_none_or(|w| w == *i)).map(|(_, m)| ask(m)).collect();
         asked.iter().map(|from| from.recv_timeout(Duration::from_secs(1)).ok()).collect()
+    }
+
+    /// What each processor is doing now.
+    pub fn look(&self) -> Vec<Option<Registers>> {
+        self.ask(None, |c, s| c.registers(s))
+    }
+
+    /// Lets no processor do anything until it is called with `false`. True if all have listened. The clock of the
+    /// machine goes on.
+    pub fn pause(&self, on: bool) -> bool {
+        self.ask(None, move |c, _| c.paused = on).iter().all(Option::is_some)
+    }
+
+    /// Reads memory as the kernel on that processor sees it. None if a page of it is not there.
+    pub fn read(&self, cpu: usize, address: u64, len: usize) -> Option<Vec<u8>> {
+        let read = move |c: &mut cpu::Cpu, _: &mut state::State| {
+            let mut b = vec![0; len];
+            let mut at = address;
+            let mut left = &mut b[..];
+            while !left.is_empty() {
+                let n = left.len().min((state::PAGE - at % state::PAGE) as usize);
+                let (now, later) = left.split_at_mut(n);
+                if !c.inspect(at, now) {
+                    return None;
+                }
+                (at, left) = (at.wrapping_add(n as u64), later);
+            }
+            Some(b)
+        };
+        self.ask(Some(cpu), read).pop()??
     }
 
     /// How often the guest has asked to have what it wrote on each disk for good, and got that.
