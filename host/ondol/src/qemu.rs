@@ -63,11 +63,11 @@ impl io::Read for Reader {
     }
 }
 
-/// The best that there is, and why it is not a better one.
+/// The best that QEMU can use here, and why.
 pub fn accel() -> (Accel, String) {
     match std::fs::File::options().read(true).write(true).open("/dev/kvm") {
-        Ok(_) => (Accel::Kvm, "/dev/kvm을 쓸 수 있어서 프로세서의 가상화로 돕니다.".into()),
-        Err(e) => (Accel::Tcg, format!("/dev/kvm을 쓸 수 없어서({e}) 명령어를 번역해서 돕니다. 느리지만 어디서나 됩니다.")),
+        Ok(_) => (Accel::Kvm, "/dev/kvm을 쓸 수 있습니다.".into()),
+        Err(e) => (Accel::Tcg, format!("/dev/kvm을 쓸 수 없습니다({e}).")),
     }
 }
 

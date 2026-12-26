@@ -12,6 +12,7 @@ unsafe_code = "forbid"
 
 [dependencies]
 miniz_oxide = "0.8"
+ondol-engine = { path = "../engine" }
 ondol-hostfs = { path = "../hostfs" }
 ondol-image = { path = "../../image" }
 ondol-proto = { path = "../../proto" }

@@ -1,0 +1,7 @@
+#!/bin/bash
+# The engine in place of QEMU, for the tests of this repository: put this directory in front of PATH
+# (host/engine/examples/as-qemu.rs).
+here=$(dirname "$(readlink -f "$0")")
+target=$here/../../../../target
+export ONDOL_KERNEL=${ONDOL_KERNEL-$target/x86_64-unknown-none/release/ondol-kernel}
+exec "$target/release/examples/as-qemu" "$@"

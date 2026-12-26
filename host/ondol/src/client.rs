@@ -5,7 +5,7 @@ use crate::daemon::{STARTED, TAKEN};
 use crate::folder::Folder;
 use crate::json::Json;
 use crate::link::{self, Hello, TROUBLE, WAIT};
-use crate::machine::{Accel, Net};
+use crate::machine::{Accel, CHOICE, Net};
 use crate::say;
 use ondol_proto::commands::{ask, tell};
 use ondol_proto::{Dec, Enc, Header};
@@ -54,7 +54,7 @@ impl Connection {
         }
         let failed = |e: io::Error| format!("기계를 맡을 프로세스를 띄울 수 없습니다: {e}");
         let mut answer = String::new();
-        ondol_sys::start_background(&args).map_err(failed)?.read_to_string(&mut answer).map_err(failed)?;
+        ondol_sys::start_background(&args, &["PATH", CHOICE]).map_err(failed)?.read_to_string(&mut answer).map_err(failed)?;
         match &*answer {
             STARTED | TAKEN => {}
             "" => return Err("기계를 맡을 프로세스가 말없이 끝났습니다.".into()),

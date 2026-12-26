@@ -4,6 +4,7 @@
 //! which talks to `ondold` in it. All commands talk to that process, and to nobody else.
 
 mod args;
+mod builtin;
 mod cell;
 mod client;
 mod daemon;
@@ -45,7 +46,11 @@ pub fn say(text: &str) {
 }
 
 fn main() -> ExitCode {
-    match args::parse(std::env::args_os().skip(1)).and_then(run) {
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == builtin::MACHINE).is_some() {
+        return ExitCode::from(builtin::be_a_machine(args));
+    }
+    match args::parse(args).and_then(run) {
         Ok(code) => ExitCode::from(code),
         Err(Fail::Usage(why)) => {
             say(&why);

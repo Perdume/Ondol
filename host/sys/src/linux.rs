@@ -5,7 +5,7 @@ use std::ffi::{CString, OsStr, c_char, c_int, c_ulong, c_void};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -22,6 +22,7 @@ const AT_SYMLINK_FOLLOW: c_int = 0x400;
 const SOL_SOCKET: c_int = 1;
 const SO_PEERCRED: c_int = 17;
 const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
 const LOCK_EX: c_int = 2;
 const LOCK_NB: c_int = 4;
 const PR_SET_PDEATHSIG: c_int = 1;
@@ -199,6 +200,11 @@ impl Channel {
         Ok(Channel { ours, theirs })
     }
 
+    /// How this very program is told of its end, if it is the one that is started. For `inherited`.
+    pub fn name(&self) -> String {
+        self.theirs.as_raw_fd().to_string()
+    }
+
     /// How QEMU is told of its end, in the words of `-chardev`.
     pub fn chardev(&self, id: &str) -> String {
         format!("socket,id={id},fd={}", self.theirs.as_raw_fd())
@@ -208,6 +214,18 @@ impl Channel {
     pub fn open(self, _: &Child) -> io::Result<Stream> {
         Ok(Stream(self.ours))
     }
+}
+
+/// The end of a channel that this program was started with.
+pub fn inherited(name: &str) -> io::Result<Stream> {
+    let fd = name.parse().ok().filter(|fd| *fd > 2).ok_or(io::ErrorKind::InvalidInput)?;
+    // Nobody else may get it, and it has to be open.
+    // SAFETY: changes nothing but the descriptor.
+    check(unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) })?;
+    // SAFETY: open, and named only once by whoever has started us.
+    let s = Stream(UnixStream::from(unsafe { OwnedFd::from_raw_fd(fd) }));
+    // An error if it is no socket.
+    s.0.peer_addr().map(|_| s)
 }
 
 /// A program that ends when this one does, however that happens.
@@ -259,12 +277,12 @@ pub fn start(program: &Path, args: &[impl AsRef<OsStr>], folder: &Path, channels
     c.spawn().map(Child)
 }
 
-/// Starts this very program once more, in the background, where it outlives us and our terminal. Gives what it writes
-/// to its standard output.
-pub fn start_background(args: &[impl AsRef<OsStr>]) -> io::Result<PipeReader> {
+/// Starts this very program once more, in the background, where it outlives us and our terminal. Of our environment it
+/// has only those that are named. Gives what it writes to its standard output.
+pub fn start_background(args: &[impl AsRef<OsStr>], environment: &[&str]) -> io::Result<PipeReader> {
     let (ours, theirs) = io::pipe()?;
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(args).env_clear().envs(std::env::var_os("PATH").map(|p| ("PATH", p)));
+    c.args(args).env_clear().envs(environment.iter().filter_map(|n| Some((n, std::env::var_os(n)?))));
     c.stdin(Stdio::null()).stdout(theirs).stderr(Stdio::null()).current_dir("/");
     let prepare = || {
         // SAFETY: as in `start`. The first child ends at once, so that nobody has to wait for the second one.

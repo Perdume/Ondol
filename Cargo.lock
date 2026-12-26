@@ -466,6 +466,7 @@ name = "ondol"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide 0.8.9",
+ "ondol-engine",
  "ondol-hostfs",
  "ondol-image",
  "ondol-proto",
@@ -498,6 +499,10 @@ dependencies = [
  "zune-core",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "ondol-engine"
+version = "0.1.0"
 
 [[package]]
 name = "ondol-fs"
