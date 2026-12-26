@@ -74,3 +74,4 @@ Windows 11(빌드 22000 이상)이 아니거나 못 한 시험이 있으면 `PAS
   ```
 - `python3 tests/v5/sabotage.py`: 모형을 한 군데씩 고장 내면 저마다 노린 검사에서 떨어진다. `engine:…`은 Ondol 자신의 내장 엔진에 구멍을 낸 것이다.
 - `tests/v5/wine.sh`: 공격 도구를 Wine에서 돌려 본다. `model/win/ondol.c`가 `ondol.exe`의 자리에 있다. Wine에는 무결성 수준, 정션, 심볼릭 링크, 콘솔 크기 바꾸기가 없어서 그 부분은 실제 Windows에서만 확인된다.
+- `python3 tests/v5/look/build.py OUT.zip`: 실제 Windows에서 `G17-W`가 떨어졌을 때 까닭을 찾는 사본을 만든다. 잠근 `g17w_attack.c`를 읽어서 일기와 설명을 더할 뿐이고, 검사를 없애거나 느슨하게 하지 않는다. 자체 점검에서 떨어져도 끝까지 가며, 판정은 하지 않는다(종료 코드는 늘 3).

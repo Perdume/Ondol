@@ -10,6 +10,8 @@
 - 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
 - **사용자의 새 요구(2026-12-26): QEMU도 가상화도 없이 실행돼야 한다.** Revision 3.1의 QEMU 기반보다 우선한다. 엔진은 `host/engine`([docs/ENGINE.md](docs/ENGINE.md)), 실행기에는 `host/ondol/src/builtin.rs`로 끼웠다. QEMU는 가상화까지 쓸 수 있을 때만 저절로 고르고, `ONDOL_ENGINE=qemu|builtin`이 이긴다.
 - 남은 것: 실제 Windows 11에서 G17-W. 사용자가 묶음 안의 `verify_windows_g17w.ps1`을 돌려야 하고, `G17-W PASS`가 나와야 `COMMERCIAL_PASS`다. Windows 쪽은 지금까지 Wine에서만 돌았다.
+- **첫 실제 Windows 실행(2026-12-26 20:17 KST에 받음, 빌드 26300)은 `G17-W FAIL (1)`이다. Ondol은 아직 하나도 시험되지 않았다.** 도구가 스스로를 점검하는 단계에서 멈췄다. 아래 "G17-W의 첫 실행"에 적었다.
+- PR #1은 main에 병합했다(3b90f51). 새 작업은 main에서 갈라져 나온다.
 - 첫 연속 실행(5b01f17)은 G11의 검사 하나로 떨어졌다. 아래 "G18의 첫 시도"에 적었다.
 - `tests/v5/devlock.sh`는 이제 돌리지 않는다. 잠근 파일을 바꾸게 된다.
 - v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).
@@ -27,6 +29,16 @@
 
 표식을 원격에 올리는 것은 이 작업 환경의 git 통로가 막는다(HTTP 403, 정해진 브랜치에만 밀 수 있음). 표식은 로컬에 찍고, 이 표에 커밋을 적는다.
 원격에도 필요하면 사용자가 `git push origin v3-phase1-locked`처럼 직접 밀면 된다. 새로 받은 저장소에서는 `git tag -a 이름 커밋`으로 다시 만든다.
+
+### G17-W의 첫 실행 (2026-12-26)
+
+0단계(도구의 자체 점검)의 13개 가운데 하나가 떨어졌다. 연습용 창에 `WM_DROPFILES`를 보낸 뒤 제목을 물으니 `(it does not answer)`였다. 자체 점검이 떨어지면 나머지를 하지 않으므로 Ondol에 관해서는 아무것도 알 수 없다.
+
+- 찾은 결함: `targets_v5/windows/g17w_attack.c`의 `simple_window()`는 `WM_TIMER`라면 누구의 것이든 받는 즉시 끝난다. 자기 타이머(60초)만 생각한 것인데, 같은 스레드에 다른 창(입력기 따위)이나 모듈이 건 타이머도 같은 줄로 온다. 옳은 조건은 `m.hwnd == h && m.wParam == 1`이다.
+- Wine에서 같은 스레드에 남의 타이머를 하나 넣으면 보고서와 똑같이 떨어지고, 조건을 고친 창은 견딘다. **실제 Windows에서도 이것이 까닭인지는 아직 모르는 가설이다.**
+- `ondol.exe`의 창(`host/window`)은 타이머로 끝나지 않아서 이 결함이 없다.
+- 확인하는 법: `python3 tests/v5/look/build.py OUT.zip`이 잠근 도구의 사본에 일기를 붙여 `g17w_look.exe`와 `look_windows.ps1`을 만든다. 자체 점검에서 떨어져도 끝까지 가고, 판정은 하지 않는다. 사용자가 돌린 `g17w-look.txt`를 기다린다.
+- 잠근 도구는 아직 그대로다. 고치려면 v5를 다시 잠가야 하고(1A → 1B → 1C, 다시 `verify_commercial.py` 2회), 그것은 사용자가 정한다.
 
 ### G18의 첫 시도 (2026-12-26)
 
