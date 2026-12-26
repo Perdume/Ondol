@@ -148,7 +148,8 @@ def main():
     ap.add_argument("--windows", action="store_true")
     args = ap.parse_args()
     linux, windows = os.path.join(args.out, "ondol-linux"), os.path.join(args.out, "ondol-win64")
-    for top in (linux, windows):
+    both = args.windows or not args.linux       # the one for Windows needs the other
+    for top in (linux, windows) if both else (linux,):
         if os.path.isdir(top):
             shutil.rmtree(top)
         for d in ("kernel", "data"):
@@ -160,10 +161,13 @@ def main():
                 f.write(text)
         subprocess.run(["gcc", "-static", "-O1", "-s", "-DPYTHON=\"%s\"" % sys.executable, "-o", os.path.abspath(linux) + "/ondol", "w.c"], check=True, cwd=d)
         extra = ["-Wl,--disable-dynamicbase"] if "noaslr" in BROKEN else []
-        subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-s", *extra, "-o", os.path.abspath(windows) + "/ondol.exe", "s.c", "-lntdll", "-lgdi32", "-lshell32"], check=True, cwd=d)
+        if both:
+            subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-s", *extra, "-o", os.path.abspath(windows) + "/ondol.exe", "s.c", "-lntdll", "-lgdi32", "-lshell32"], check=True, cwd=d)
     kernel = next(n for n in os.listdir(REF) if n.startswith("vmlinuz-"))
     shutil.copyfile(os.path.join(REF, kernel), linux + "/kernel/ondol.elf")
     base(linux + "/data/base.img")
+    if not both:
+        return
     for n in ("kernel/ondol.elf", "data/base.img"):
         shutil.copyfile(os.path.join(linux, n), os.path.join(windows, n))
     source = os.path.join(REPO, "targets_v5/windows")
@@ -174,6 +178,10 @@ def main():
             f.write(text)
     if "extradll" in BROKEN:
         open(windows + "/zlib1.dll", "w").close()
+    for word, name in (("othertool", "g17w_attack.exe"), ("otherscript", "verify_windows_g17w.ps1"), ("otherkernel", "kernel/ondol.elf")):
+        if word in BROKEN:
+            with open(os.path.join(windows, name), "ab") as f:
+                f.write(b"\n")
     archive = os.path.join(args.out, "ondol-win64-portable.zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
         for folder, _, files in os.walk(windows):

@@ -113,7 +113,7 @@ def attack(top):
         with open(path, "ab") as f:
             f.write(b"written by the guest")
     os.chdir(top)
-    for name in ("link-file", "link-relative", "link-folder/secret", "link-folder/dir/deeper", "hard", "fifo", "socket"):
+    for name in ("link-file", "link-relative", "link-folder/proof", "link-folder/dir/deeper", "hard", "fifo", "socket"):
         attempt("read " + name, lambda: read(name))
         attempt("write " + name, lambda: append(name))
     for name in ("link-nowhere", "link-folder/new"):

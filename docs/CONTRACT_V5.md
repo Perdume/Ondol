@@ -27,6 +27,7 @@ dist/ondol-linux/              dist/ondol-win64/
 - 인스턴스의 이름은 `[a-z0-9-]{1,32}`이고 안 적으면 `main`이다. 자료 디스크는 `data/<이름>.img`, 돌 때만 있는 것은 `state/<이름>/`에 있다.
 - 꺼진 폴더는 어디로 옮겨도 자료가 그대로다. 경로가 200자를 넘어도 된다.
 - QEMU는 `<root>/runtime/qemu/qemu-system-x86_64`(Windows는 `.exe`), 없으면 `PATH`에서 찾는다. 기계를 띄우기 전에 `--version`과 `-accel help`만 물을 수 있고, 띄운 뒤에는 아래의 채널만으로 이야기한다(QEMU의 모니터에 기대지 않는다).
+- 자료 디스크에서 게스트가 `FLUSH`한 것은 호스트의 디스크까지 간다(`cache=unsafe`, `cache.no-flush=on`, `snapshot=on`을 쓰지 않음).
 - 폴더 안의 어느 파일에도 비밀(토큰, 열쇠)을 적지 않는다.
 
 ## 3. 명령

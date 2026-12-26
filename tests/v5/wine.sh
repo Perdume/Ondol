@@ -22,6 +22,8 @@ for a, b in (("if (integrity(GetCurrentProcess()) > SECURITY_MANDATORY_MEDIUM_RI
              # A hard link stands for a symbolic link to a file.
              ("    return CreateSymbolicLinkW(path, target, (folder ? SYMBOLIC_LINK_FLAG_DIRECTORY : 0) | 2 /* ..._ALLOW_UNPRIVILEGED_CREATE */);",
               "    return folder || CreateHardLinkW(path, W(L\"\\\\\\\\?\\\\%ls\", target), NULL);"),
+             # wine does not keep FILE_ATTRIBUTE_OFFLINE.
+             (" huge, cloud + 4,\n", " huge,\n"),
              # For looking at one part alone.
              ("        consoles();\n        shared();\n        pipes();\n        drop();\n        installs();\n",
               "".join("        if (!getenv(\"PARTS\") || strstr(getenv(\"PARTS\"), \"%s\")) %s();\n" % (n, n) for n in ("consoles", "shared", "pipes", "drop", "installs"))),
@@ -40,4 +42,6 @@ unset TMPDIR TEMP TMP XDG_RUNTIME_DIR
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES="mscoree,mshtml="
 cd "$top"
+# The user of a new prefix has no Path of their own.
+wine reg add 'HKCU\Environment' /f /v Path /t REG_EXPAND_SZ /d '%USERPROFILE%\bin;C:\tools' >/dev/null
 exec wine ./g17w_attack.exe

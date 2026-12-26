@@ -352,12 +352,11 @@ class Worker:
                 e["danger"] = "실행 파일"
             if not first.startswith((b"%PDF-", b"\x89PNG", b"\xff\xd8\xff", b"RIFF")):
                 continue
-            if "nobomb" not in BROKEN:
-                if size > EACH:
-                    raise Bad(3)
-                total += size
-                if total > self.limit:
-                    raise Bad(3)
+            if size > EACH:
+                raise Bad(3)
+            total += size
+            if total > self.limit:
+                raise Bad(3)
             e["page"] = len(self.plan)
             path = "/quarantine/e%d" % n
             try:

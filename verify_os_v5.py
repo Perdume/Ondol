@@ -15,7 +15,9 @@ Gates:
            ipc       the socket belongs to one user
            pty       terminals          run       single commands
            mount     a shared folder    escape    the ways out of it, also for a guest that was taken over
-           cdr       documents, pictures and archives; bombs
+           cdr       documents, pictures and archives
+           odd       what cannot be shown, and what is not taken
+           bombs     files that never end, or swell
            frames    a quarantine guest that was taken over
            inside    what the process that opens the file may do
            dist      the Windows bundle, read from its bytes
@@ -32,6 +34,7 @@ import base64
 import collections
 import concurrent.futures
 import contextlib
+import ctypes
 import datetime
 import fcntl
 import hashlib
@@ -42,6 +45,7 @@ import pty
 import random
 import re
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -69,7 +73,7 @@ from verify_os import Failure, log, read_file, sha256  # noqa: E402
 
 MIB = 1 << 20
 PARTS = {"G16": ("boot", "four", "rewind", "warm"),
-         "G17-L": ("portable", "ipc", "pty", "run", "mount", "escape", "cdr", "frames", "inside", "dist", "install", "doctor")}
+         "G17-L": ("portable", "ipc", "pty", "run", "mount", "escape", "cdr", "odd", "bombs", "frames", "inside", "dist", "install", "doctor")}
 GUEST = ("tree.py", "term.py", "share.py", "look.sh")
 WINDOWS = ("verify_windows_g17w.ps1", "g17w_attack.c", "build.sh", "samples/script.pdf", "samples/endless.pdf", "samples/photo.jpg", "samples/bomb.zip", "samples/points.h")
 
@@ -144,6 +148,28 @@ def fields(pid):
 def gone(pid):
     f = fields(pid)
     return not f or f["State"].strip()[0] in "ZX"
+
+
+def first_line(p, timeout=120):
+    """What a command that goes on says first."""
+    out, end = b"", time.monotonic() + timeout
+    while not out.endswith(b"\n"):
+        if not select.select([p.stdout], [], [], max(0, end - time.monotonic()))[0]:
+            raise Failure("a command that should say something is silent: %r" % out)
+        data = os.read(p.stdout.fileno(), 1)
+        if not data:
+            break
+        out += data
+    return out
+
+
+def finish(p, timeout=30):
+    """Waits for a command that has been told to end."""
+    try:
+        return p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        raise Failure("a command does not end, or something that it has started still holds its output") from None
 
 
 def started(pid):
@@ -456,8 +482,13 @@ class Verifier(v4.Verifier):
         self.linux, self.windows = os.path.join(dist, "ondol-linux"), os.path.join(dist, "ondol-win64")
         self.boxes = {}
         self.watch = None
+        self.quarantines = 0
         self.accel = "tcg"
         self.table = collections.OrderedDict()      # what the final report wants to know
+
+    def same(self, got, want, what):
+        """The one of v1 puts texts into files as Latin-1; this way the bytes are right."""
+        return super().same(*(x.encode("utf-8", "surrogateescape").decode("latin-1") for x in (got, want)), what)
 
     def run(self, gates):
         results = {}
@@ -537,6 +568,12 @@ class Verifier(v4.Verifier):
         self.watch.look()
         self.watch.fresh()
 
+    def slay(self, pid):
+        """Ends a process that Ondol has named, if it is one of Ondol at all."""
+        if fields(pid).get("Uid", "").split()[:1] != [str(self.uid)]:
+            raise Failure("process %s is none of Ondol's" % pid)
+        os.kill(pid, signal.SIGKILL)
+
     def kill_all(self):
         for pid in os.listdir("/proc"):
             if pid.isdigit() and fields(pid).get("Uid", "").split()[:1] == [str(self.uid)]:
@@ -565,6 +602,8 @@ class Verifier(v4.Verifier):
         if self.accel == "tcg":
             self.check("thread=multi" in options(argv, "-accel")[0].split(","), "TCG with a thread for every processor")
         self.check(any(os.path.basename(a) == "ondol.elf" for a in options(argv, "-kernel")), "QEMU gets the kernel directly", str(options(argv, "-kernel"))[-80:])
+        loose = [a for a in argv if re.search(r"cache=unsafe|no-flush\"?[=:] ?(on|true)|snapshot=on|^-snapshot$", a)]
+        self.check(not loose, "what the guest makes permanent is made permanent by QEMU", str(loose))
         b.down()
         times, whole = [], []
         for _ in range(BOOTS):
@@ -615,14 +654,14 @@ class Verifier(v4.Verifier):
         self.check(len(set(pids.values())) == 4 and max(rss.values()) <= RSS_MAX, "each needs at most %d MiB" % (RSS_MAX >> 10),
                    ", ".join("%s %d MiB" % (n, r >> 10) for n, r in rss.items()))
         self.report("G16 four instances", " / ".join("%d MiB" % (r >> 10) for r in rss.values()))
-        os.kill(pids["two"], signal.SIGKILL)
+        self.slay(pids["two"])
         self.check(wait_for(lambda: b.status("two")["state"] == "down", 5 * self.scale), "`status` notices that a machine was killed")
         ok = [b.sh("cat /root/mine", instance=n) == "%d\n" % seeds[n] for n in names if n != "two"]
         self.check(all(ok), "the other three do not care")
         self.check(b.sh("cat /root/mine; ls /tmp/mine 2>&1 | grep -c '^/tmp/mine$' || :", instance="two") == "%d\n0\n" % seeds["two"], "it comes back with what had reached its disk")
         # The launcher dies: its machine must not stay.
         s = b.status("three")
-        os.kill(s["daemon_pid"], signal.SIGKILL)
+        self.slay(s["daemon_pid"])
         self.check(wait_for(lambda: gone(s["qemu_pid"]), 5), "no machine without the process that owns it")
         self.check(b.sh("cat /root/mine", instance="three") == "%d\n" % seeds["three"], "and the instance starts again")
         for n in names:
@@ -653,7 +692,7 @@ class Verifier(v4.Verifier):
         self.check(b.ondol("rewind", "nothing").code == 1 and b.sh("python3 /root/tree.py sum") == second, "a name that does not exist changes nothing")
         # Programs of the time that is to be forgotten.
         sleeper = b.popen(["run", "--", "sh", "-c", "echo running; while :; do echo x >> /root/tree/late; sleep 0.01; done"])
-        if sleeper.stdout.readline() != b"running\n":
+        if first_line(sleeper) != b"running\n":
             raise Failure("a program that keeps writing does not start")
         term = Term(b, ["shell"])
         try:
@@ -666,7 +705,7 @@ class Verifier(v4.Verifier):
         finally:
             term.close()
             sleeper.kill()
-            sleeper.communicate()
+            finish(sleeper)
         self.same(b.sh("python3 /root/tree.py sum"), first, "everything is as it was at the first snapshot")
         self.check(b.sh("git --version; grep -c mallory /etc/passwd; pidof sleep | wc -w; ls /root/tree/late 2>&1 | wc -l").split("\n")[1:3] == ["0", "0"], "the system's own files too")
         took.append(b.good("rewind", "second").seconds)
@@ -675,23 +714,26 @@ class Verifier(v4.Verifier):
         for name, want in (("first", first), ("second", second)):
             pid = b.qemu()
             took.append(b.good("rewind", name).seconds)
-            os.kill(pid, signal.SIGKILL)
+            self.slay(pid)
             wait_for(lambda: b.status()["state"] == "down", 5)
             self.same(b.sh("python3 /root/tree.py sum"), want, "a power cut right after `rewind %s`" % name)
         b.sh("echo third > /root/third")
         pid = b.qemu()
         b.good("snap", "third")
-        os.kill(pid, signal.SIGKILL)
+        self.slay(pid)
         wait_for(lambda: b.status()["state"] == "down", 5)
         b.sh("rm -r /root/third /root/tree")
         took.append(b.good("rewind", "third").seconds)
         self.check(b.sh("cat /root/third; python3 /root/tree.py sum | grep -c /root/tree/") == "third\n%d\n" % second.count("/root/tree/"), "a power cut right after `snap`")
-        # While somebody is writing: a snapshot is one moment.
+        # While somebody is writing: a snapshot is one moment.  Money goes from one end of a file of 12 MB to the other.
         writer = b.popen(["run", "--", "python3", "-c", "import sqlite3\nd = sqlite3.connect('/root/bank.db')\nd.execute('CREATE TABLE a(id INTEGER PRIMARY KEY, n INT)')\n"
-                          "d.executemany('INSERT INTO a VALUES(?, 100)', [(i,) for i in range(50)]); d.commit(); print('ready', flush=True)\ni = 0\nwhile True:\n"
-                          "    i += 1; d.execute('UPDATE a SET n = n - 1 WHERE id = ?', (i % 50,)); d.execute('UPDATE a SET n = n + 1 WHERE id = ?', (i * 7 % 50,)); d.commit()"])
-        writer.stdout.readline()
-        bank = "import sqlite3; d = sqlite3.connect('/root/bank.db'); print(*d.execute('PRAGMA integrity_check').fetchone(), *d.execute('SELECT sum(n), count(*) FROM a').fetchone())"
+                          "d.executemany('INSERT INTO a VALUES(?, 100)', [(i,) for i in range(50)])\nd.execute('CREATE TABLE pad(x BLOB)')\n"
+                          "d.executemany('INSERT INTO pad VALUES(randomblob(1000000))', [()] * 12)\nd.execute('CREATE TABLE z(id INTEGER PRIMARY KEY, n INT)')\n"
+                          "d.executemany('INSERT INTO z VALUES(?, 100)', [(i,) for i in range(50)]); d.commit(); print('ready', flush=True)\ni = 0\nwhile True:\n"
+                          "    i += 1; d.execute('UPDATE a SET n = n - 1 WHERE id = ?', (i % 50,)); d.execute('UPDATE z SET n = n + 1 WHERE id = ?', (i * 7 % 50,)); d.commit()"])
+        first_line(writer)
+        bank = ("import sqlite3; d = sqlite3.connect('/root/bank.db'); print(*d.execute('PRAGMA integrity_check').fetchone(), "
+                "*d.execute('SELECT (SELECT sum(n) FROM a) + (SELECT sum(n) FROM z), (SELECT count(*) FROM z), (SELECT sum(length(x)) FROM pad)').fetchone())")
         for i in range(4):
             b.good("snap", "busy-%d" % i)
             time.sleep(0.2)
@@ -700,8 +742,8 @@ class Verifier(v4.Verifier):
             took.append(b.good("rewind", "busy-%d" % i).seconds)
             good.append(b.sh('python3 -c "$1"', bank))
         writer.kill()
-        writer.communicate()
-        self.check(good == ["ok 5000 50\n"] * 4, "snapshots while a database is being written", repr(good))
+        finish(writer)
+        self.check(good == ["ok 10000 50 12000000\n"] * 4, "snapshots while a database is being written", repr(good))
         b.down()
         self.check(b.sh("cat /root/third") == "third\n" and [x["name"] for x in b.json("snaps")] == ["first", "second", "third"] + ["busy-%d" % i for i in range(4)],
                    "snapshots are still there after the machine was off")
@@ -726,6 +768,14 @@ class Verifier(v4.Verifier):
                 if not s:
                     raise Failure("no warm machine within %d s: %s" % (READY_SECONDS, status()))
                 return s["qemu_pid"]
+            ready()
+            doors = [os.path.join(d, n) for d, _, fs in os.walk(b.root) for n in fs if stat.S_ISSOCK(os.lstat(os.path.join(d, n)).st_mode)]
+            modes = [(stat.S_IMODE(os.lstat(p).st_mode), os.lstat(p).st_uid) for p in doors]
+            with contextlib.ExitStack() as stack:
+                for p in doors:
+                    stack.enter_context(self.unlocked(b, p))
+                got = [self.connect(p, self.uid + 1) for p in doors]
+            self.check(doors and set(modes) == {(0o600, self.uid)} and set(got) == {"b''"}, "nobody else can have the warm machine", "%s, %s" % (modes, got))
             pids, firsts, totals = [], [], []
             for i in range(5):
                 pid = ready(pids)
@@ -758,7 +808,7 @@ class Verifier(v4.Verifier):
                        str([(j["warm"], j["qemu_pid"]) for j in js]))
             # The warm machine dies by itself: another one takes its place.
             pid = ready(pids + [j["qemu_pid"] for j in js])
-            os.kill(pid, signal.SIGKILL)
+            self.slay(pid)
             self.check(ready(pids + [pid]) != pid, "a warm machine that dies is replaced")
             again = b.ondol("drop", "--serve", timeout=10)
             self.check(again.code == 1, "there is one of them, not two", str(again.code))
@@ -767,11 +817,11 @@ class Verifier(v4.Verifier):
             self.check(wait_for(lambda: server.poll() is not None, 5) and gone(pid) and status()["state"] == "off", "SIGTERM: everything is cleaned up")
         finally:
             server.kill()
-            server.communicate()
+            finish(server)
         server = b.popen(["drop", "--serve"])
         pid = wait_for(lambda: b.json("drop", "--status")["state"] == "ready" and b.json("drop", "--status")["qemu_pid"], READY_SECONDS * self.scale)
         server.kill()
-        server.communicate()
+        finish(server)
         self.check(pid and wait_for(lambda: gone(pid), 5), "SIGKILL: its machine is gone too")
 
     # -- G17-L: the folder and its owner ----------------------------------
@@ -843,6 +893,32 @@ class Verifier(v4.Verifier):
                 bad.append("unix " + f[7])
         return bad
 
+    @staticmethod
+    def connect(path, uid):
+        """What somebody else gets who has got past the permissions of the file."""
+        code = ("import os, socket, sys\nos.chdir(sys.argv[1])\ns = socket.socket(socket.AF_UNIX)\ns.settimeout(5)\ntry:\n    s.connect(sys.argv[2])\n"
+                "except PermissionError:\n    sys.exit('EACCES')\ntry:\n    s.sendall(bytes(64))\nexcept OSError:\n    pass\ntry:\n    print(s.recv(100))\n"
+                "except ConnectionError:\n    print(b'')\nexcept socket.timeout:\n    print('open')")
+        r = subprocess.run([sys.executable, "-I", "-c", code, os.path.dirname(path), os.path.basename(path)], user=uid, group=uid, extra_groups=[],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/")
+        return (r.stdout + r.stderr).decode().strip()
+
+    @staticmethod
+    @contextlib.contextmanager
+    def unlocked(b, path):
+        """Anybody can get to this file, whatever its owner has said."""
+        opened, p = [], path
+        while p != b.root:
+            opened.append((p, stat.S_IMODE(os.lstat(p).st_mode)))
+            p = os.path.dirname(p)
+        for p, _ in opened:
+            os.chmod(p, 0o777)
+        try:
+            yield
+        finally:
+            for p, mode in opened:
+                os.chmod(p, mode)
+
     def part_ipc(self):
         b = self.box()
         b.good("up")
@@ -852,42 +928,25 @@ class Verifier(v4.Verifier):
                    "the socket is 0600 and belongs to its user", "%o, uid %d" % (s.st_mode, s.st_uid))
         found = self.secrets_in(b)
         self.check(not found, "no file has a secret in it", "; ".join(found))
-
-        def connect(uid):
-            """What somebody else gets who has got past the permissions of the file."""
-            code = ("import os, socket, sys\nos.chdir(sys.argv[1])\ns = socket.socket(socket.AF_UNIX)\ns.settimeout(5)\ntry:\n    s.connect(sys.argv[2])\n"
-                    "except PermissionError:\n    sys.exit('EACCES')\ntry:\n    s.sendall(bytes(64))\nexcept OSError:\n    pass\ntry:\n    print(s.recv(100))\n"
-                    "except ConnectionError:\n    print(b'')\nexcept socket.timeout:\n    print('open')")
-            r = subprocess.run([sys.executable, "-I", "-c", code, os.path.dirname(path), os.path.basename(path)], user=uid, group=uid, extra_groups=[],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/")
-            return (r.stdout + r.stderr).decode().strip()
         stranger = self.uid + 1
-        self.check("EACCES" in connect(stranger) or "PermissionError" in connect(stranger), "the file system keeps another user out", connect(stranger)[-60:])
-        opened, p = [], path
-        while p != b.root:
-            opened.append((p, stat.S_IMODE(os.lstat(p).st_mode)))
-            p = os.path.dirname(p)
-        for p, _ in opened:
-            os.chmod(p, 0o777)
-        try:
+        got = self.connect(path, stranger)
+        self.check("EACCES" in got or "PermissionError" in got, "the file system keeps another user out", got[-60:])
+        with self.unlocked(b, path):
             for uid, who in ((stranger, "another user"), (0, "root")):
-                got = connect(uid)
+                got = self.connect(path, uid)
                 self.check(got == "b''", "with the permissions gone, %s is recognised and turned away without a byte" % who, got)
                 r = b.ondol("run", "--", "id", uid=uid, timeout=30)
                 self.check(r.code != 0 and not r.out, "`ondol run` of %s" % who, "exit code %d" % r.code)
-        finally:
-            for p, mode in opened:
-                os.chmod(p, mode)
         self.check(b.sh("echo fine") == "fine\n", "its own user is served as before")
         # Clients that never say what they want do not keep others away.
         code = "import os, socket, sys, time\nos.chdir(sys.argv[1])\nx = []\nfor _ in range(200):\n    s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[2]); x.append(s)\nprint('ok', flush=True)\ntime.sleep(60)"
         idle = subprocess.Popen([sys.executable, "-I", "-c", code, os.path.dirname(path), os.path.basename(path)], user=self.uid, group=self.uid, extra_groups=[],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/")
-        idle.stdout.readline()
+        first_line(idle)
         t = time.monotonic()
         self.check(b.sh("echo fine") == "fine\n" and time.monotonic() - t < 10 * self.scale, "200 clients that say nothing keep nobody away")
         idle.kill()
-        idle.communicate()
+        finish(idle)
 
     def secrets_in(self, b):
         found = []
@@ -976,7 +1035,7 @@ class Verifier(v4.Verifier):
             at = len(a.buf)
             a.type("sleep 1000\n")
             time.sleep(0.3)
-            os.kill(b.qemu(), signal.SIGKILL)
+            self.slay(b.qemu())
             self.check(a.wait(10) not in (0, None) and a.restored(), "the machine dies: the shell ends and leaves the terminal in order", "exit code %s" % a.wait(0.1))
         finally:
             for t in terms:
@@ -1011,9 +1070,9 @@ class Verifier(v4.Verifier):
         for what in (signal.SIGKILL, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             tag = "3%d" % self.late.randrange(10 ** 6)
             p = b.popen(["run", "--", "sh", "-c", "echo on; sleep %s & sleep %s; :" % (tag, tag)])
-            p.stdout.readline()
+            first_line(p)
             p.send_signal(what)
-            p.communicate()
+            finish(p)
             ok = wait_for(lambda: b.sh("cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -c '[s]leep %s ' || :" % tag) == "0\n", 8 * self.scale, 0.2)
             if not self.check(ok and p.returncode != 0, "%s of `ondol run` ends what it had started" % what.name, "exit code %s" % p.returncode):
                 break
@@ -1021,7 +1080,7 @@ class Verifier(v4.Verifier):
         self.watch.look()
         self.watch.fresh()
         stuck = b.popen(["run", "--", "sh", "-c", "echo on; exec cat /dev/zero"])
-        stuck.stdout.readline()
+        first_line(stuck)
         time.sleep(3)
         t = time.monotonic()
         fine = b.sh("echo fine") == "fine\n"
@@ -1029,7 +1088,7 @@ class Verifier(v4.Verifier):
         self.check(fine and took < 5 * self.scale and self.watch.most < 128 * 1024, "one that nobody listens to holds up nobody",
                    "%.0f ms, %d MiB for all processes on the host" % (took * 1000, self.watch.most >> 10))
         stuck.kill()
-        stuck.communicate()
+        finish(stuck)
         t = time.monotonic()
         with concurrent.futures.ThreadPoolExecutor(20) as pool:
             outs = list(pool.map(lambda i: b.ondol("run", "--", "sh", "-c", "read x; echo $((x * 7)); exit $x", data=b"%d\n" % i), range(20)))
@@ -1130,10 +1189,10 @@ class Verifier(v4.Verifier):
         outside = b.folder("outside")
         os.makedirs(outside + "/dir")
         token = "secret %s" % secrets.token_hex(16)
-        for p in ("secret", "dir/deeper"):
+        for p in ("secret", "proof", "dir/deeper"):       # "secret" has a second link, "proof" has not
             with open(os.path.join(outside, p), "w") as f:
                 f.write(token)
-        for name, target in (("link-file", outside + "/secret"), ("link-relative", "../outside/secret"), ("link-folder", outside), ("link-inside", "plain"),
+        for name, target in (("link-file", outside + "/proof"), ("link-relative", "../outside/proof"), ("link-folder", outside), ("link-inside", "plain"),
                              ("link-nowhere", outside + "/made")):
             os.symlink(target, os.path.join(share, name))
         os.link(outside + "/secret", share + "/hard")
@@ -1169,25 +1228,24 @@ class Verifier(v4.Verifier):
         b.down()
         # The guest is not a guest any more.
         os.mkdir(share + "/flip")
-        with open(share + "/flip/secret", "w") as f:
+        with open(share + "/flip/proof", "w") as f:
             f.write("inside")
         b.own(share)
         seconds = 8
         b.evil(mode="hostfs", outside=outside, seconds=seconds)
         b.good("up", "--mount", share)
         stop = threading.Event()
-        flips = [0]
+        flips, failed = [0], []
 
         def flip():
-            """What a careless check and a quick swap would let through."""
+            """What a careless check and a quick swap would let through: the folder is a link every other moment."""
             wait_for(lambda: stop.is_set() or any("flood" in e for e in b.evil_log()), 300, 0.1)
-            real, link, at = share + "/.real", share + "/.link", share + "/flip"
+            link, at = os.fsencode(share + "/.link"), os.fsencode(share + "/flip")
             os.symlink(outside, link)
-            while not stop.is_set():
-                os.rename(at, real)
-                os.rename(link, at)
-                os.rename(at, link)
-                os.rename(real, at)
+            swap = ctypes.CDLL(None, use_errno=True).renameat2
+            while (not stop.is_set() or flips[0] % 2) and not failed:
+                if swap(-100, link, -100, at, 2):       # AT_FDCWD, RENAME_EXCHANGE
+                    failed.append(os.strerror(ctypes.get_errno()))
                 flips[0] += 1
         thread = threading.Thread(target=flip)
         thread.start()
@@ -1210,11 +1268,11 @@ class Verifier(v4.Verifier):
         flood = next((e for e in entries if "flood" in e), {})
         self.check(flood.get("works") and sum(flood["flood"].values()) == 20000 and set(flood["flood"]) <= {"128", "130"}, "20000 handles that are never given back", str(flood.get("flood")))
         race = next((e for e in entries if "race" in e), {"race": 0, "leaks": ["the race never came to its end"]})
-        self.check(not race["leaks"] and race["race"] > 50 and flips[0] > 1000, "a folder that turns into a link and back, %d times" % flips[0], "%d reads inside, %s refused, %s" % (
-            race["race"], race.get("refused"), race["leaks"] or "none outside"))
+        self.check(not race["leaks"] and race["race"] > 50 and flips[0] > 1000 and not failed, "a folder that turns into a link and back, %d times" % flips[0], "%d reads inside, %s refused, %s" % (
+            race["race"], race.get("refused"), race["leaks"] or failed or "none outside"))
         os.unlink(share + "/.link")
         self.check(tree(outside) == before and token not in json.dumps(entries) and token.encode().hex() not in json.dumps(entries), "nothing outside was read or touched")
-        self.check(read_file(share + "/plain") == b"nothing special" and os.path.exists(share + "/bait") and not os.path.exists(share + "/stolen"), "nor changed inside")
+        self.check(os.path.getsize(share + "/plain") == 15 and read_file(share + "/plain") == b"nothing special" and os.path.exists(share + "/bait") and not os.path.exists(share + "/stolen"), "nor changed inside")
         host = max((s.rss for s in self.watch.seen.values() if not s.qemu), default=0)
         self.check(b.status()["state"] == "up" and self.watch.most < HOST_RSS_MAX, "the launcher has survived it", "%d MiB at most" % (host >> 10))
         b.down()
@@ -1321,9 +1379,7 @@ class Verifier(v4.Verifier):
             "wrong name.pdf": samples.png(clear), "한글 이름, 'x'.png": samples.png(clear),
             "tricks.zip": samples.tricky_archive(rng, mark, [("그림.png".encode(), samples.png(clear)), (b"docs/a.pdf", pdf), (b"inner.zip", samples.archive([("deep.pdf", plain)]))]),
             "words.zip": samples.archive([("a.txt", mark.encode()), ("b/c.txt", b"x")]),
-            "full.jpg": jpeg + bytes(MAX_IN - len(jpeg)), "too large.jpg": jpeg + bytes(MAX_IN + 1 - len(jpeg)),
-            "empty.pdf": b"", "program.exe": b"MZ" + rng.randbytes(5000), "noise.pdf": b"%PDF-1.7\n" + rng.randbytes(20000), "half.png": samples.png(clear)[:700],
-            "half.jpg": jpeg[:300], "half.zip": samples.archive([("a.pdf", plain)])[:-30], "locked.pdf": samples.locked_pdf(rng),
+            "full.jpg": jpeg + bytes(MAX_IN - len(jpeg)),
         })
         self.watch.fresh()
         clean = [   # name, how the copy is to be called, what it must show, must something have been found in it?
@@ -1338,13 +1394,11 @@ class Verifier(v4.Verifier):
             name, target, want, found = job
             return job, self.quarantine(b, files[name], os.path.join(out, target))
         # One after the other: each has a machine to itself, and the times mean something.
-        before = []         # what it takes to start a machine and to write the copy: --timeout is not about that
         for job in clean:
             (name, target, want, found), (r, j, made) = one(job)
             if not self.check(r.code == 0 and list(made) == [target] and j["out"] and (j["shown"], j["lost"]) == (len(want), 0), "%s becomes %s" % (name, target),
                               "%.1f s%s" % (r.seconds, "" if r.code == 0 else "; exit code %d, %s, %r" % (r.code, (j or {}).get("reason"), r.err[-300:].decode("utf-8", "replace")))):
                 continue
-            before.append(r.seconds - j["first_frame_ms"] / 1000)
             data = made[target]
             self.shows(data, os.path.splitext(target)[1], want, target, 6 if name.endswith("jpg") else 0)
             self.check(mark.encode() not in data and found in (None, bool(j["found"])), "and says %s" % ("that there was something" if found else "that there was nothing" if found is False else "what it is"),
@@ -1355,11 +1409,27 @@ class Verifier(v4.Verifier):
             for n, want in zip(("many.png", "many-2.png", "many-3.png"), pdf_pages):
                 self.shows(made[n], ".png", [want], n)
         self.zip_archives(b, files, out, mark, pdf_pages, clear)
-        # What cannot be shown, and what is not taken at all.
+        self.isolation(b, files, 17)
+
+    def part_odd(self):
+        """What cannot be shown, and what is not taken at all."""
+        b = self.box("odd")
+        out, rng = b.folder("out"), self.rng
+        plain, _ = samples.pdf(rng, 1)
+        photo, plan = samples.blocks(rng, 640, 424)
+        clear, _ = samples.blocks(rng, 333, 257, 5, alpha=True)
+        jpeg = samples.jpeg(plan, 640, 424)
+        files = self.inputs({
+            "plain.pdf": plain, "too large.jpg": jpeg + bytes(MAX_IN + 1 - len(jpeg)), "empty.pdf": b"", "program.exe": b"MZ" + rng.randbytes(5000),
+            "noise.pdf": b"%PDF-1.7\n" + rng.randbytes(20000), "half.png": samples.png(clear)[:700], "half.jpg": jpeg[:300],
+            "half.zip": samples.archive([("a.pdf", plain)])[:-30], "locked.pdf": samples.locked_pdf(rng),
+        })
+        self.watch.look()
+        self.watch.fresh()
         for name, code in (("too large.jpg", 1), ("empty.pdf", 4), ("program.exe", 4), ("noise.pdf", 4), ("half.png", 4), ("half.jpg", 4), ("half.zip", 4), ("locked.pdf", 4)):
             r, j, made = self.quarantine(b, files[name], out + "/none.pdf")
             self.check(r.code == code and not made and r.err and (code != 1 or not j["qemu_pid"]), "%s: exit code %d and no copy" % (name, code), "%d, %s" % (r.code, r.err.decode("utf-8", "replace").strip()[-150:]))
-        fifo = b.folder("odd") + "/fifo"
+        fifo = b.folder("strange") + "/fifo"
         os.mkfifo(fifo)
         for name, path in (("a FIFO", fifo), ("a folder", out), ("a device", "/dev/zero"), ("nothing", out + "/no such file")):
             r, j, made = self.quarantine(b, path, out + "/none.pdf", timeout=10)
@@ -1372,8 +1442,7 @@ class Verifier(v4.Verifier):
         os.chown(out + "/kept.pdf", b.uid, b.uid)
         r = b.ondol("quarantine", files["noise.pdf"], "--out", out + "/kept.pdf")
         self.check(r.code == 4 and read_file(out + "/kept.pdf") == b"mine", "a file that is there stays, unless there is a better one")
-        self.isolation(b, files)
-        self.bombs(b, out, sorted(before)[len(before) // 2] if before else 0)
+        self.isolation(b, files, 6)
 
     def zip_archives(self, b, files, out, mark, pdf_pages, clear):
         r, j, made = self.quarantine(b, files["tricks.zip"], out + "/zip.pdf")
@@ -1390,8 +1459,8 @@ class Verifier(v4.Verifier):
         r, j, made = self.quarantine(b, files["words.zip"], out + "/zip2.pdf")
         self.check(r.code == 0 and not made and [e["name"] for e in j["entries"]] == ["a.txt", "b/c.txt"], "an archive with nothing to show: only a list")
 
-    def isolation(self, b, files):
-        """The machine of a quarantine, while it works."""
+    def isolation(self, b, files, least):
+        """The machine of every quarantine since the last `fresh`, while it worked."""
         machines = self.watch.machines()
         wrong = []
         for m in machines:
@@ -1410,15 +1479,22 @@ class Verifier(v4.Verifier):
             odd = [f for f in m.files if f.startswith("/") and not f.startswith("/dev/") and not f.endswith(("/base.img", "/ondol.elf")) and not f.startswith(("/usr/", "/lib"))]
             if odd:
                 wrong.append("open files %s" % odd)
-        self.check(len(machines) >= 20 and not wrong, "%d machines had no network, no shared folder, one disk that cannot be written, and never saw a path" % len(machines), "; ".join(sorted(set(wrong)))[:500])
+        self.check(len(machines) >= least and not wrong, "%d machines had no network, no shared folder, one disk that cannot be written, and never saw a path" % len(machines), "; ".join(sorted(set(wrong)))[:500])
         self.check(max(m.rss for m in machines) <= BUSY_MAX and self.watch.most <= HOST_RSS_MAX, "and at most %d MiB" % (max(m.rss for m in machines) >> 10), "the launcher %d MiB" % (self.watch.most >> 10))
-        self.report("G17-L quarantine command line", "0 network devices, 0 HostFS channels in %d machines" % len(machines))
+        self.quarantines += len(machines)
+        self.report("G17-L quarantine command line", "0 network devices, 0 HostFS channels in %d machines" % self.quarantines)
 
-    def bombs(self, b, out, before):
+    def part_bombs(self):
+        b = self.box("bombs")
+        out = b.folder("out")
         endless, swelling = samples.endless_pdf(), samples.swelling_pdf(self.rng)
         zips = samples.bombs()
-        files = self.inputs({"endless.pdf": endless, "swelling.pdf": swelling, "swelling.png": samples.swelling_png(), **{"%d.zip" % i: z for i, (_, z) in enumerate(zips)}})
+        files = self.inputs({"plain.pdf": samples.pdf(self.rng, 1)[0], "endless.pdf": endless, "swelling.pdf": swelling, "swelling.png": samples.swelling_png(), **{"%d.zip" % i: z for i, (_, z) in enumerate(zips)}})
         space = lambda: sum(os.lstat(os.path.join(d, f)).st_blocks * 512 for d, _, fs in os.walk(b.top) for f in fs)
+        # What it takes to start a machine and to write the copy: --timeout is not about that.
+        r, j, made = self.quarantine(b, files["plain.pdf"], out + "/plain.pdf")
+        self.check(r.code == 0 and list(made) == ["plain.pdf"], "one that is harmless", "%.1f s" % r.seconds)
+        before = r.seconds - (j["first_frame_ms"] or 0) / 1000
         self.watch.look()
         self.watch.fresh()
         used = space()
@@ -1430,12 +1506,13 @@ class Verifier(v4.Verifier):
             r, j, made = self.quarantine(b, files[name], out + "/bomb.pdf", *more)
             late = r.seconds > before + limit + KILL_SLACK
             self.check(r.code in codes and not made and not late and (name != "endless.pdf" or j["reason"] == "timeout" and r.seconds >= limit), what,
-                       "exit code %d, %s, after %.1f s" % (r.code, j["reason"], r.seconds))
+                       "exit code %d, %s, after %.1f s%s" % (r.code, j["reason"], r.seconds, ", too late" if late else ", but there is %s" % list(made) if made else ""))
             if name == "endless.pdf":
                 self.check("막" in r.err.decode("utf-8", "replace") or "차단" in r.err.decode("utf-8", "replace"), "the user is told that it was blocked", r.err.decode("utf-8", "replace").strip()[-200:])
         self.check(self.watch.most <= HOST_RSS_MAX and max(m.rss for m in self.watch.machines()) <= BUSY_MAX and space() - used < 8 * MIB, "the host has not noticed",
                    "launcher %d MiB, QEMU %d MiB, disk %+d KiB" % (self.watch.most >> 10, max(m.rss for m in self.watch.machines()) >> 10, (space() - used) >> 10))
         self.report("G17-L bombs", "%d blocked, host at most %d MiB" % (len(jobs), self.watch.most >> 10))
+        self.isolation(b, files, len(jobs))
         # Whoever asked has gone.
         for what in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
             self.watch.look()
@@ -1444,7 +1521,7 @@ class Verifier(v4.Verifier):
             wait_for(lambda: self.watch.machines(), 10)
             time.sleep(1)
             p.send_signal(what)
-            p.communicate()
+            finish(p)
             ok = wait_for(lambda: all(gone(m.pid) for m in self.watch.machines()), 3)
             self.check(ok and self.watch.machines() and p.returncode != 0 and not [n for n in os.listdir(out) if "bomb" in n], "%s in the middle: no machine and no file is left" % what.name)
 
@@ -1537,7 +1614,7 @@ class Verifier(v4.Verifier):
         text = b.sh("sh /root/look.sh")
         busy.kill()
         feeder.join()
-        busy.communicate()
+        finish(busy)
         lines = {l.split()[0]: l.partition("\t" if "\t" in l else " ")[2] for l in text.splitlines() if l and not l.startswith(("mount", "interface", "fd"))}
         caps = {k: lines.get(k + ":") for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")}
         uid = lines.get("Uid:", "0").split()

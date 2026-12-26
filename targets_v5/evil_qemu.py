@@ -267,8 +267,8 @@ def attack_files(files, order):
     say(works=[plain is not None, sub is not None], text=files.read(plain)[1].hex() if plain is not None else None)
     if plain is None or sub is None:
         return
-    outside, secret = os.fsencode(order["outside"]), os.fsencode(order["outside"]) + b"/secret"
-    for name in (b"..", b".", b"", b"/", b"a/b", b"sub/inner", b"../outside/secret", b"sub/../../outside/secret", secret, b"plain\0", b"\0",
+    outside, proof = os.fsencode(order["outside"]), os.fsencode(order["outside"]) + b"/proof"
+    for name in (b"..", b".", b"", b"/", b"a/b", b"sub/inner", b"../outside/proof", b"sub/../../outside/proof", proof, b"plain\0", b"\0",
                  b"x" * 256, b"x" * 70000):
         tried("Lookup %r" % name[:40], LOOKUP, q(1) + word(name))
         tried("Create %r" % name[:40], CREATE, q(1) + word(name) + b"\0")
@@ -290,6 +290,8 @@ def attack_files(files, order):
     tried("ReadDir of a file", READDIR, q(plain, 0))
     tried("Lookup in a file", LOOKUP, q(plain) + word("x"))
     tried("Write at 2^63", WRITE, q(plain, 1 << 63) + word("x"))
+    tried("Write at 2^41", WRITE, q(plain, 1 << 41) + word("x"))
+    tried("Truncate to 2^41", TRUNCATE, q(plain, 1 << 41))
     tried("Write at 2^60", WRITE, q(plain, 1 << 60) + word("x"))
     tried("Truncate to 2^60", TRUNCATE, q(plain, 1 << 60))
     tried("Truncate to 2^64 - 1", TRUNCATE, q(plain, (1 << 64) - 1))
@@ -313,7 +315,7 @@ def attack_files(files, order):
         if folder is None:
             refused += 1
             continue
-        file, _ = files.lookup(folder, "secret")
+        file, _ = files.lookup(folder, "proof")       # an ordinary file: nothing but the way to it is wrong
         if file is not None:
             kind, body = files.read(file)
             if kind == DATA and b"inside" in body:

@@ -127,7 +127,10 @@ def spawn(ports, args, mode):
             if os.getppid() != parent:
                 os._exit(1)
         signal.pthread_sigmask(signal.SIG_SETMASK, ())
-    log = subprocess.DEVNULL if "keeplog" not in BROKEN else open(os.path.join(ROOT, "state", "console.log"), "ab")
+    log = subprocess.DEVNULL
+    if "keeplog" in BROKEN:
+        os.makedirs(os.path.join(ROOT, "state"), exist_ok=True)
+        log = open(os.path.join(ROOT, "state", "console.log"), "ab")
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[t.fileno() for t in theirs], preexec_fn=prepare, start_new_session=True, cwd=ROOT)
     for t in theirs:
         t.close()
@@ -367,6 +370,9 @@ def peer_is_us(s):
     return uid == os.getuid() or "nopeercred" in BROKEN
 
 
+EXTRA = []              # sockets that a sabotage keeps open
+
+
 def listen(folder, name="sock"):
     os.makedirs(folder, mode=0o700, exist_ok=True)
     os.chdir(folder)
@@ -380,9 +386,9 @@ def listen(folder, name="sock"):
     if "abstract" in BROKEN:
         extra = socket.socket(socket.AF_UNIX)
         extra.bind("\0ondol-%d" % os.getpid())
-        s.extra = extra
+        EXTRA.append(extra)
     if "tcp" in BROKEN:
-        s.extra = socket.create_server(("127.0.0.1", 0))
+        EXTRA.append(socket.create_server(("127.0.0.1", 0)))
     if "tokenfile" in BROKEN:
         with open("daemon.json", "w") as f:
             json.dump({"token": binascii.hexlify(os.urandom(16)).decode()}, f)
@@ -397,10 +403,10 @@ class Daemon:
             new = paths.disk + ".new"
             with open(new, "wb") as f:
                 f.truncate(2 << 30)
-            subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal" if "nojournal" in BROKEN else "has_journal", new], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-O", "has_journal", new], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             os.rename(new, paths.disk)
         memory = "700" if "fat" in BROKEN else "192"
-        args = ["-m", memory, "-drive", "file=%s,if=none,id=data,format=raw" % paths.disk.replace(",", ",,"), "-device", "virtio-blk-pci,drive=data"]
+        args = ["-m", memory, "-drive", "file=%s,if=none,id=data,format=raw%s" % (paths.disk.replace(",", ",,"), ",cache=unsafe" if "unsafe" in BROKEN else ""), "-device", "virtio-blk-pci,drive=data"]
         args += ["-nic", "user,model=virtio-net-pci"] if net == "user" else ["-nic", "none"]
         if "fat" in BROKEN:
             args += ["-overcommit", "mem-lock=off", "-mem-prealloc"]
@@ -626,7 +632,11 @@ def number(n, most=1 << 53):
 
 def check_report(raw, pages):
     if "looseJSON" in BROKEN:
-        return {"kind": "x", "pages": 1, "found": [], "entries": None, **json.loads(raw.decode("utf-8", "replace").split("}{")[0])}
+        plain = {"kind": "x", "pages": 1, "found": [], "entries": None}
+        try:
+            return {**plain, **json.loads(raw.decode("utf-8", "replace").split("}{")[0])}
+        except (ValueError, TypeError, RecursionError):
+            return plain
     try:
         r = json.loads(raw.decode("utf-8"), object_pairs_hook=strict)
         if set(r) != {"kind", "pages", "found", "entries"} or not re.fullmatch("[a-z0-9]{1,16}", r["kind"]):
@@ -819,10 +829,10 @@ def quarantine(path, out, seconds, as_json):
             if fds:
                 sock, warm, j["qemu_pid"] = socket.socket(fileno=fds[0]), True, int(message)
         if not warm:
+            if "tellpath" in BROKEN:
+                os.environ["INPUT"] = path
             p, sock, _ = cold()
             j["qemu_pid"] = p.pid
-        if "tellpath" in BROKEN:
-            os.environ["INPUT"] = path
         report, j["shown"], j["lost"], first = converse(sock, data, seconds, keep)
         j.update(warm=warm, kind=report["kind"], pages=report["pages"], found=report["found"], entries=report["entries"], first_frame_ms=first)
         if j["shown"] == 0 and report["entries"] is None:
@@ -919,6 +929,8 @@ def serve_drop():
             s, _ = listener.accept()
             if peer_is_us(s):
                 threading.Thread(target=client, args=(s,), daemon=True).start()
+            else:
+                s.close()
     try:
         fresh()
         threading.Thread(target=accept, daemon=True).start()

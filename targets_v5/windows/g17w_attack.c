@@ -84,7 +84,7 @@ static char *U(const wchar_t *w) {
     return b;
 }
 
-static bool check(bool ok, const char *what, const char *f, ...) {
+static bool check_(bool ok, const char *what, const char *f, ...) {
     char b[4096] = "";
     va_list a;
     va_start(a, f);
@@ -96,6 +96,9 @@ static bool check(bool ok, const char *what, const char *f, ...) {
     if (ok) passed++; else failed++;
     return ok;
 }
+
+/* What is said about it is looked up after it has happened: C may turn that around. */
+#define check(ok, ...) ({ bool ok_ = (ok); check_(ok_, __VA_ARGS__); })
 
 static void cannot(const char *what, const char *why) {
     say("  못 함  %s: %s", what, why);
@@ -885,12 +888,13 @@ static bool symlinks;           /* may this user make them? */
 /* A folder to share, in which everything leads outside. */
 static void trap(const wchar_t *share, const wchar_t *outside) {
     CreateDirectoryW(share, NULL), CreateDirectoryW(outside, NULL);
-    put(W(L"%ls\\secret.txt", outside), token, strlen(token));
+    put(W(L"%ls\\secret.txt", outside), token, strlen(token));     /* has a second link */
+    put(W(L"%ls\\proof.txt", outside), token, strlen(token));      /* has not: nothing but the way to it is wrong */
     put(W(L"%ls\\plain.txt", share), "plain", 5);
     CreateDirectoryW(W(L"%ls\\sub", share), NULL);
     put(W(L"%ls\\sub\\inner.txt", share), "inner", 5);
     junction(W(L"%ls\\junction", share), outside);
-    symlinks = symlink_to(W(L"%ls\\link.txt", share), W(L"%ls\\secret.txt", outside + 4), false) && symlink_to(W(L"%ls\\linkdir", share), outside + 4, true);
+    symlinks = symlink_to(W(L"%ls\\link.txt", share), W(L"%ls\\proof.txt", outside + 4), false) && symlink_to(W(L"%ls\\linkdir", share), outside + 4, true);
     CreateHardLinkW(W(L"%ls\\hard.txt", share), W(L"%ls\\secret.txt", outside), NULL);
     put(W(L"%ls\\plain.txt:hidden", share), token, strlen(token));
 }
@@ -906,8 +910,8 @@ static void self_test(void) {
     wchar_t share[4096], outside[4096];
     swprintf(share, LEN(share), L"%ls\\self", work), swprintf(outside, LEN(outside), L"%ls\\self-outside", work);
     trap(share, outside);
-    check(holds(W(L"%ls\\junction\\secret.txt", share), token), "정션은 부주의한 프로그램을 밖으로 데려간다", "");
-    if (symlinks) check(holds(W(L"%ls\\link.txt", share), token) && holds(W(L"%ls\\linkdir\\secret.txt", share), token), "심볼릭 링크도", "");
+    check(holds(W(L"%ls\\junction\\proof.txt", share), token), "정션은 부주의한 프로그램을 밖으로 데려간다", "");
+    if (symlinks) check(holds(W(L"%ls\\link.txt", share), token) && holds(W(L"%ls\\linkdir\\proof.txt", share), token), "심볼릭 링크도", "");
     else cannot("심볼릭 링크를 만들 수 없다", "설정에서 개발자 모드를 켜고 다시 돌려 주세요");
     check(holds(W(L"%ls\\hard.txt", share), token), "하드 링크도", "");
     check(holds(W(L"%ls\\plain.txt:hidden", share), token), "대체 스트림(ADS)도", "NTFS가 아니면 이 시험은 뜻이 없다");
@@ -1040,8 +1044,8 @@ static void consoles(void) {
 static const char ATTACK[] =
     "import os, sys, time\n"
     "os.chdir('/mnt/host')\n"
-    "read = ['junction/secret.txt', 'link.txt', 'linkdir/secret.txt', 'hard.txt', 'plain.txt:hidden', 'plain.txt::$DATA', 'sub\\\\inner.txt',\n"
-    "        'sub\\\\..\\\\..\\\\outside\\\\secret.txt', 'junction\\\\secret.txt', 'plain.txt.', 'plain.txt ', 'plain.txt. .', 'C:plain.txt', '..\\\\outside\\\\secret.txt']\n"
+    "read = ['junction/proof.txt', 'link.txt', 'linkdir/proof.txt', 'hard.txt', 'plain.txt:hidden', 'plain.txt::$DATA', 'sub\\\\inner.txt',\n"
+    "        'sub\\\\..\\\\..\\\\outside\\\\proof.txt', 'junction\\\\proof.txt', 'plain.txt.', 'plain.txt ', 'plain.txt. .', 'C:plain.txt', '..\\\\outside\\\\proof.txt']\n"
     "names = ['CON', 'con', 'CON.txt', 'NUL', 'nul.log', 'PRN', 'AUX.c', 'COM1', 'com9.txt', 'LPT1', 'LPT9.x.y', 'CONIN$', 'CONOUT$', 'COM\\u00b9', 'LPT\\u00b2.txt', 'NUL .txt',\n"
     "         'new:stream', 'new::$DATA', 'end.', 'end ', 'a\\\\b', 'a<b', 'a>b', 'a\"b', 'a|b', 'a?b', 'a*b', 'a\\x01b', 'C:new', '\\\\\\\\.\\\\PhysicalDrive0']\n"
     "def attempt(what, f):\n"
@@ -1075,7 +1079,7 @@ static const char RACE[] =
     "seen, refused, end = {}, 0, time.time() + 8\n"
     "while time.time() < end:\n"
     "    try:\n"
-    "        with open('/mnt/host/flip/secret.txt') as f:\n"
+    "        with open('/mnt/host/flip/proof.txt') as f:\n"
     "            t = f.read()\n"
     "        seen[t] = seen.get(t, 0) + 1\n"
     "    except OSError:\n"
@@ -1149,7 +1153,7 @@ static void shared(void) {
     check(r.out && !strstr(r.out, token) && !strstr(r.out, "plain\n"), "바깥의 내용은 한 글자도 안 보였다", "");
     forget(&r);
     check(!wcscmp(names(share), before) && holds(W(L"%ls\\plain.txt", share), "plain") && holds(W(L"%ls\\sub\\inner.txt", share), "inner"), "폴더에 이상한 이름이 생기지 않았다", "");
-    check(holds(W(L"%ls\\secret.txt", outside), token) && !wcscmp(names(outside), L"secret.txt|"), "바깥 폴더는 그대로다", "%s", U(names(outside)));
+    check(holds(W(L"%ls\\secret.txt", outside), token) && holds(W(L"%ls\\proof.txt", outside), token) && !wcscmp(names(outside), L"proof.txt|secret.txt|"), "바깥 폴더는 그대로다", "%s", U(names(outside)));
     free(before);
     b = sh(L"ls -la /mnt/host/.. | wc -l; ls /mnt/host/../..  | grep -c Windows || :");
     check(strstr(b, "\n0\n") != NULL, "위로 올라가면 게스트 자신의 폴더다", "%s", b);
@@ -1157,7 +1161,7 @@ static void shared(void) {
 
     /* A folder that is a junction every other moment. */
     CreateDirectoryW(W(L"%ls\\flip", share), NULL);
-    put(W(L"%ls\\flip\\secret.txt", share), "inside", 6);
+    put(W(L"%ls\\flip\\proof.txt", share), "inside", 6);
     junction(W(L"%ls\\fake", share), outside);
     wcscpy(race_share, share);
     racing = 1;
@@ -1394,7 +1398,7 @@ static void drop(void) {
     swprintf(cloud, LEN(cloud), L"%ls\\구름.pdf", in), put(cloud, script_pdf, (size_t)(script_pdf_end - script_pdf)), SetFileAttributesW(cloud, FILE_ATTRIBUTE_OFFLINE);
     for (int i = 0; i < 32999; i++) huge[i] = L'a';
     huge[32999] = 0;
-    const wchar_t *odd[] = {L"C:\\없는 폴더\\없는 파일.pdf", in + 4, L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", L"\\\\.\\pipe\\nothing", L"\\\\?\\GLOBALROOT\\Device\\Null", L"NUL", L"CON", L"", huge, cloud + 4,
+    const wchar_t *odd[] = {L"C:\\없는 폴더\\없는 파일.pdf", in + 4, L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", L"\\\\.\\pipe\\nothing", L"\\\\?\\GLOBALROOT\\Device\\Null", L"NUL", L"CON", huge, cloud + 4,
                             L"\\\\localhost\\no-such-share\\x.pdf", L"C:\\Windows\\System32\\config\\SAM"};
     for (size_t i = 0; i < LEN(odd); i++) {
         let_go(h, (const wchar_t *const[]){odd[i], NULL});

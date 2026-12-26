@@ -131,6 +131,8 @@ static size_t add(char *to, size_t at, const char *text) {
 
 /* ---------------------------------------------------------------------- */
 
+static const wchar_t *input = L"ondol";       /* what QEMU is told about the file: nothing */
+
 static HANDLE machine(const wchar_t *channel) {
     wchar_t *exe = W(L"%ls\\runtime\\qemu\\qemu-system-x86_64.exe", root);
     STARTUPINFOW s = {.cb = sizeof s};
@@ -140,8 +142,8 @@ static HANDLE machine(const wchar_t *channel) {
     CopyFileW(self, exe, TRUE);
     HANDLE job = CreateJobObjectW(NULL, NULL);
     if (!broken("orphan")) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
-    wchar_t *line = W(L"\"%ls\" -accel tcg,thread=multi -nic %ls -chardev pipe,id=c0 -device virtserialport,chardev=c0,name=ondol.%ls%ls", exe,
-                      broken("quarantinenet") ? L"user,model=virtio-net-pci" : L"none", channel, broken("quarantinemount") ? L" -device virtserialport,chardev=c1,name=ondol.ch1" : L"");
+    wchar_t *line = W(L"\"%ls\" -accel tcg,thread=multi -nic %ls -chardev pipe,id=c0 -device virtserialport,chardev=c0,name=ondol.%ls%ls -name \"%ls\"", exe,
+                      broken("quarantinenet") ? L"user,model=virtio-net-pci" : L"none", channel, broken("quarantinemount") ? L" -device virtserialport,chardev=c1,name=ondol.ch1" : L"", input);
     if (!CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &s, &p)) return NULL;
     scratch();
     store(W(L"%ls\\state\\bridge\\line-%lu", root, p.dwProcessId), U(line), strlen(U(line)));
@@ -284,7 +286,7 @@ static int shell(void) {
 static int quarantine(const wchar_t *file, const wchar_t *out, const wchar_t *timeout, bool json) {
     char args[40000];
     size_t n = add(args, 0, "quarantine");
-    if (broken("tellpath")) SetEnvironmentVariableW(L"INPUT", file);
+    if (broken("tellpath")) input = file;
     n = add(args, n, unix_path(file)), n = add(args, n, "--out"), n = add(args, n, unix_path(out));
     if (timeout) n = add(args, add(args, n, "--timeout"), U(timeout));
     if (json) n = add(args, n, "--json");
