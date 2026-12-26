@@ -8,12 +8,18 @@ use ondol_proto::{Dec, Enc};
 use ondol_sys::{Event, Output, Terminal};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// Of this computer the program sees no other variables.
 const PASSED_ON: [&str; 2] = ["TERM", "LANG"];
 /// The exit code of a program that nobody listens to any more: as if by SIGPIPE.
 const NOBODY_LISTENS: u8 = 128 + 13;
+
+/// Whoever drags the edge of a window changes its size a hundred times a second, and programs would draw everything anew
+/// every time. So changes are collected for this long, and the guest hears of the last one.
+const SIZES: Duration = Duration::from_millis(50);
 
 struct Session {
     c: Connection,
@@ -57,7 +63,7 @@ fn session(folder: &Folder, instance: &str, args: &[OsString], is_shell: bool) -
             let mine = s.clone();
             std::thread::spawn(move || mine.type_in());
             let mine = s.clone();
-            std::thread::spawn(move || events.iter().for_each(|e| mine.happened(e)));
+            std::thread::spawn(move || mine.follow(&events));
             s.print()
         }),
     };
@@ -77,18 +83,31 @@ impl Session {
         self.c.send(&body.end(kind, 0, 0))
     }
 
-    fn happened(&self, e: Event) {
-        match (e, &self.terminal) {
-            (Event::Resized, Some(t)) => {
-                let (rows, columns) = t.size();
-                // If the other side is gone, `print` finds out.
-                let _ = self.send(ask::RESIZE, Enc::frame().u16(rows).u16(columns));
-            }
-            (Event::Resized, None) => {}
-            // The programs in the guest end because nobody is there any more.
-            (Event::Interrupt | Event::End(_), _) => {
-                self.put_in_order();
-                std::process::exit(if let Event::End(code) = e { code.into() } else { 128 + 2 });
+    /// Does what the events from outside ask for.
+    fn follow(&self, events: &Receiver<Event>) {
+        // When the guest is to be told the size, if it has changed.
+        let mut due = None::<Instant>;
+        loop {
+            let e = match due {
+                Some(at) => events.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => events.recv().map_err(RecvTimeoutError::from),
+            };
+            match e {
+                Ok(Event::Resized) => due = due.or(Some(Instant::now() + SIZES)),
+                // The programs in the guest end because nobody is there any more.
+                Ok(e @ (Event::Interrupt | Event::End(_))) => {
+                    self.put_in_order();
+                    std::process::exit(if let Event::End(code) = e { code.into() } else { 128 + 2 });
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(t) = &self.terminal {
+                        let (rows, columns) = t.size();
+                        // If the other side is gone, `print` finds out.
+                        let _ = self.send(ask::RESIZE, Enc::frame().u16(rows).u16(columns));
+                    }
+                    due = None;
+                }
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
