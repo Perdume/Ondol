@@ -126,8 +126,6 @@ static mut NEW_TABLES: Tables = Tables { directory: [0; 512], pages: [[0; 512]; 
 unsafe extern "C" {
     static __kernel_start: u8;
     static __kernel_end: u8;
-    static __relr_start: u64;
-    static __relr_end: u64;
 }
 
 /// Where the kernel begins and ends now.
@@ -192,7 +190,10 @@ extern "C" fn slide() -> u64 {
 /// # Safety
 /// Once, and only from `slide`.
 unsafe fn relocate(by: u64) {
-    let (mut at, end) = (&raw const __relr_start, &raw const __relr_end);
+    let (mut at, end): (*const u64, *const u64);
+    // The compiler may keep an address in a table that is on the list itself, and look there again.
+    // SAFETY: only takes two addresses.
+    unsafe { asm!("lea {}, [rip + __relr_start]", "lea {}, [rip + __relr_end]", out(reg) at, out(reg) end, options(nomem, nostack)) };
     let mut next: *mut u64 = null::<u64>().cast_mut();
     // SAFETY: the linker made the list, and all of the places are in the image, which is writable now.
     unsafe {
