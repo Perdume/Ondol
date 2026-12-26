@@ -55,10 +55,11 @@ STUB = r"""
 #include <shellapi.h>
 #include <winternl.h>
 int main(void) {
-    BY_HANDLE_FILE_INFORMATION i; HANDLE h; OBJECT_ATTRIBUTES o; IO_STATUS_BLOCK s; UNICODE_STRING u;
+    BY_HANDLE_FILE_INFORMATION i; HANDLE h; OBJECT_ATTRIBUTES o; IO_STATUS_BLOCK s; UNICODE_STRING u; wchar_t w[9];
     InitializeObjectAttributes(&o, &u, 0, 0, 0);
     NtCreateFile(&h, 0, &o, &s, 0, 0, 0, 0, 0, 0, 0);
     GetFileInformationByHandle(CreateNamedPipeW(L"x", 0, 0, 1, 0, 0, 0, 0), &i);
+    SetFileInformationByHandle(h, 21, w, CompareStringOrdinal(w, GetFinalPathNameByHandleW(h, w, 9, 0), w, 9, 1));
     DragAcceptFiles(GetForegroundWindow(), 1);
     return StretchDIBits(GetDC(0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 }

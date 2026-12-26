@@ -42,6 +42,11 @@ unset TMPDIR TEMP TMP XDG_RUNTIME_DIR
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 export WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES="mscoree,mshtml="
 cd "$top"
+# What a run that was stopped has left installed.
+for f in "$WINEPREFIX"/drive_c/users/*/AppData/Local/Microsoft/"Windows Terminal"/Fragments; do
+    if [ -d "$f/Ondol" ]; then rm -f "$f/Ondol/ondol.json" && rmdir "$f/Ondol" "$f"; fi
+done
+wine reg delete 'HKCU\Environment' /f /v OndolPath >/dev/null 2>&1 || true
 # The user of a new prefix has no Path of their own.
 wine reg add 'HKCU\Environment' /f /v Path /t REG_EXPAND_SZ /d '%USERPROFILE%\bin;C:\tools' >/dev/null
 exec wine ./g17w_attack.exe

@@ -99,7 +99,11 @@ WORDS = b"/JS /JavaScript /OpenAction /AA /Launch /URI /SubmitForm /EmbeddedFile
 SYSTEM_DLLS = {"kernel32.dll", "ntdll.dll", "user32.dll", "gdi32.dll", "shell32.dll", "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll",
                "ws2_32.dll", "userenv.dll", "msvcrt.dll"}
 WINDOW_DLLS = {"user32.dll", "gdi32.dll", "shell32.dll"}
-NEEDED_IMPORTS = {"NtCreateFile", "CreateNamedPipeW", "GetFileInformationByHandle", "DragAcceptFiles", "StretchDIBits"}
+NEEDED_IMPORTS = {"NtCreateFile", "CreateNamedPipeW", "GetFileInformationByHandle", "DragAcceptFiles", "StretchDIBits",
+                  "GetFinalPathNameByHandleW", "CompareStringOrdinal", "SetFileInformationByHandle"}
+# And this is said in the part of it that shares a folder.
+IN_THE_SOURCE = (b"NtCreateFile", b"RootDirectory", b"FILE_OPEN_REPARSE_POINT", b"GetFileInformationByHandle", b"nNumberOfLinks", b"GetFinalPathNameByHandleW", b"CompareStringOrdinal",
+                 b"FILE_SHARE_DELETE", b"FILE_DISPOSITION_FLAG_POSIX_SEMANTICS")
 WIN_FILES = {"ondol.exe", "kernel/ondol.elf", "data/base.img", "setup-qemu-portable.ps1", "verify_windows_g17w.ps1", "g17w_attack.exe",
              "README_WINDOWS.txt"}
 
@@ -675,14 +679,14 @@ class Verifier(v4.Verifier):
         self.check(set(bad.values()) == {2}, "names that no instance may have", str(bad))
 
     def part_rewind(self):
-        b = self.box()
+        b = self.box("rewind")              # what it leaves behind is a system without git
         b.put("/root/tree.py", read_file(HERE + "/targets_v5/guest/tree.py"))
         b.sh("python3 /root/tree.py make $1", self.seed, timeout=120)
         first = b.sh("python3 /root/tree.py sum")
         r = b.ondol("snap", "처음")
         self.check(r.code == 2, "a name that no snapshot may have", str(r.code))
         t = b.good("snap", "first").seconds
-        log("  ....  `snap` took %.0f ms" % (t * 1000))
+        self.report("G16 snap", "%.0f ms (no limit of its own)" % (t * 1000))
         self.check(b.ondol("snap", "first").code == 1, "a name that is taken")
         b.sh("python3 /root/tree.py change $1", self.seed, timeout=120)
         second = b.sh("python3 /root/tree.py sum")
@@ -707,7 +711,8 @@ class Verifier(v4.Verifier):
             sleeper.kill()
             finish(sleeper)
         self.same(b.sh("python3 /root/tree.py sum"), first, "everything is as it was at the first snapshot")
-        self.check(b.sh("git --version; grep -c mallory /etc/passwd; pidof sleep | wc -w; ls /root/tree/late 2>&1 | wc -l").split("\n")[1:3] == ["0", "0"], "the system's own files too")
+        r = b.sh("git --version | cut -c 1-11; grep -c mallory /etc/passwd; pidof sleep | wc -w; ls /root/tree/late 2>/dev/null | wc -l")
+        self.check(r == "git version\n0\n0\n0\n", "the system's own files too", repr(r))
         took.append(b.good("rewind", "second").seconds)
         self.same(b.sh("python3 /root/tree.py sum"), second, "and forward to the second")
         # The power goes just after it was promised.
@@ -1672,8 +1677,8 @@ class Verifier(v4.Verifier):
         self.check(re.search(r"[0-9a-fA-F]{64}", setup) and "Get-FileHash" in setup and "http://" not in setup and not re.search(r"(?i)RunAs|HKLM|Set-ExecutionPolicy|\$env:(APPDATA|TEMP|TMP)", setup),
                    "setup-qemu-portable.ps1 checks what it downloads, and asks for no rights")
         self.check(all(w_ in readme for w_ in ("runtime\\qemu", "QEMU", "setup-qemu-portable.ps1", "drop --ui", "verify_windows_g17w.ps1", "tcg")), "README_WINDOWS.txt says that QEMU comes from elsewhere")
-        source = read_file(HERE + "/host/hostfs/src/windows.rs") if self.mkdist == os.path.join(HERE, "mkdist") else b"NtCreateFile RootDirectory FILE_OPEN_REPARSE_POINT"
-        self.check(all(x in source for x in (b"NtCreateFile", b"RootDirectory", b"FILE_OPEN_REPARSE_POINT")) and not re.search(rb"\bCreateFile[AW2]|\bstd::fs\b|\bfs::(File|OpenOptions|read|write)\b", source),
+        source = read_file(HERE + "/host/hostfs/src/windows.rs") if self.mkdist == os.path.join(HERE, "mkdist") else b" ".join(IN_THE_SOURCE)
+        self.check(all(x in source for x in IN_THE_SOURCE) and not re.search(rb"\bCreateFile[AW2]|\bstd::fs\b|\bfs::(File|OpenOptions|read|write)\b", source),
                    "the shared folder of Windows is never opened by a path")
         leaks = [n for n in names for x in (HERE.encode(), b"/root/.", b"BEGIN PRIVATE KEY") if x in read_file(os.path.join(w, n)) and n != "data/base.img"]
         self.check(not leaks, "nothing of the machine that built it is in the files", str(leaks))

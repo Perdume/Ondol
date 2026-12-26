@@ -165,8 +165,8 @@ Answer 24바이트   "ONDR"  u32 상태(0 좋음, 1 모르는 종류, 2 깨짐, 
 ## 7. Windows의 실행 파일
 
 - PE32+, x86-64. 가져오는 DLL은 Windows에 늘 있는 것뿐이다(목록은 검증기에). 늦게 가져오는 것도 같다.
-- 가져오는 것에 `NtCreateFile`, `CreateNamedPipeW`, `GetFileInformationByHandle`, `DragAcceptFiles`, `StretchDIBits`가 있다.
-- Windows의 HostFS는 `host/hostfs/src/windows.rs`에 있고, 그 안에서 경로로 여는 함수(`CreateFileW`, `std::fs`)를 쓰지 않는다.
+- 가져오는 것에 `NtCreateFile`, `CreateNamedPipeW`, `GetFileInformationByHandle`, `DragAcceptFiles`, `StretchDIBits`, `GetFinalPathNameByHandleW`, `CompareStringOrdinal`, `SetFileInformationByHandle`이 있다.
+- Windows의 HostFS는 `host/hostfs/src/windows.rs`에 있고, 그 안에서 경로로 여는 함수(`CreateFileW`, `std::fs`)를 쓰지 않는다. 원문이 이름으로 부탁한 것(`RootDirectory`, `FILE_OPEN_REPARSE_POINT`, `nNumberOfLinks`, `FILE_DISPOSITION_FLAG_POSIX_SEMANTICS` 따위)이 그 파일에 있다.
 - `ASLR`(높은 엔트로피까지)과 `NX`가 켜져 있고, 쓸 수 있으면서 실행되는 구획이 없다.
 - 명령은 3절과 같다. `status --json`의 `socket`은 이름 있는 파이프의 이름이고 `\\.\pipe\ondol-<사용자 SID>-<16진수 16자>`다. 16진수는 폴더와 인스턴스에서 나오고 켤 때마다 같다.
 - 파이프는 `FILE_FLAG_FIRST_PIPE_INSTANCE | PIPE_REJECT_REMOTE_CLIENTS`로 만들고, DACL에는 그 사용자의 SID만 있고, 낮은 무결성의 프로세스는 읽지도 쓰지도 못한다(SACL의 레이블이 중간 이상, `NO_READ_UP`과 `NO_WRITE_UP`). 서버는 연결한 쪽의 토큰에서 SID와 무결성을 본다.

@@ -6,8 +6,9 @@
 
 ## 지금
 
-- 마일스톤: **3 (v5), Phase 1A.** v4는 통과했다(아래 표). v5의 규약, 검증기, 공격 도구를 먼저 만들어 감사하고 잠근다. 그 전에는 구현을 한 줄도 쓰지 않는다.
-- 차례: `docs/CONTRACT_V5.md` → `verify_os_v5.py`, `targets_v5/`, `verify_commercial.py`, Windows 검증(`verify_windows_g17w.ps1`, `g17w_attack.c`) → 파이썬 모형(`tests/v5/model/`, 손님은 기준 리눅스)으로 통과하는 것을 봄 → 고장 낸 모형이 모두 떨어짐 → `REDTEAM_AUDIT_v5.md` → `LOCKFILE_V5.sha256`.
+- 마일스톤: **3 (v5), 구현.** 검증기를 잠갔다(`v5-phase1-locked`). 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
+- 차례: 커널(채널 셋, `/mnt/host`, `cgroup.freeze`) → `ondold` → 실행기(Linux) → `snap`/`rewind` → `ondol-cdr`과 검역 → 예열 → Windows(실행기, HostFS, 창, 등록) → `mkdist` → 문서 → 회귀와 `v5-pass` → `verify_commercial.py` 2회.
+- `tests/v5/devlock.sh`는 이제 돌리지 않는다. 잠근 파일을 바꾸게 된다.
 - v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).
 
 ## 표식
@@ -51,7 +52,7 @@
 - `KERNEL_INVARIANTS.md`에 채널 규약(CH0 제어·PTY, CH1 `--mount`를 줄 때만 HostFS, CH2 검역 전용)을 적는다.
 - 검역 인스턴스: 네트워크 장치 없음, CH1 없음, `/quarantine` 64 MiB, `memory.max=96M`, 호스트 시한 10초. 게스트는 RGBA 픽셀과 정제한 JSON만 내보내고, PNG와 PDF는 호스트가 만든다.
 - `ondol snap`/`rewind`는 v4의 epoch 스냅샷을 다시 쓴다. v4에서 epoch를 만들 때 이름 붙인 스냅샷과 1초 안의 되돌리기를 생각해 둔다.
-- 디코더는 Alpine v3.25의 `mupdf-tools`(PDF, JPEG, PNG)와 `libwebp-tools`. 받을 수 있고 서명이 맞는 것은 `tests/cdr_packages.py`로 확인했다.
+- 디코더는 Rust 크레이트 `hayro`(PDF)와 JPEG, PNG, WebP 디코더다. MuPDF는 AGPL이라 넣지 않는다(시험용 모형에서만 씀). Alpine의 `mupdf-tools`와 `libwebp-tools`도 받을 수 있는 것은 `tests/cdr_packages.py`로 확인해 두었다.
 - 보고: `verification_report_commercial_rev3_1.log`, 마지막 답에 Windows에서 칠 명령 3줄.
 
 ## 번들 `ondol-v3.bundle`

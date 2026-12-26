@@ -141,7 +141,7 @@ static HANDLE machine(const wchar_t *channel) {
     CreateDirectoryW(W(L"%ls\\runtime", root), NULL), CreateDirectoryW(W(L"%ls\\runtime\\qemu", root), NULL);
     CopyFileW(self, exe, TRUE);
     HANDLE job = CreateJobObjectW(NULL, NULL);
-    if (!broken("orphan")) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    if (!broken("orphan") && !broken("noburn")) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
     wchar_t *line = W(L"\"%ls\" -accel tcg,thread=multi -nic %ls -chardev pipe,id=c0 -device virtserialport,chardev=c0,name=ondol.%ls%ls -name \"%ls\"", exe,
                       broken("quarantinenet") ? L"user,model=virtio-net-pci" : L"none", channel, broken("quarantinemount") ? L" -device virtserialport,chardev=c1,name=ondol.ch1" : L"", input);
     if (!CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &s, &p)) return NULL;
