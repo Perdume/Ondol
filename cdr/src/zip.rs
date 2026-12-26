@@ -300,3 +300,180 @@ fn danger(name: &str, start: &[u8]) -> Option<&'static str> {
     let by_name = ending.and_then(|e| ENDINGS.iter().find(|(_, all)| all.contains(&e.as_str())));
     by_name.map(|d| d.0).or_else(|| STARTS.iter().find(|(_, s)| start.starts_with(s)).map(|s| s.0))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that is to be packed, as those who make archives write it down.
+    #[derive(Clone, Default)]
+    struct File<'a> {
+        name: &'a [u8],
+        data: &'a [u8],
+        flags: u16,
+        deflate: bool,
+        /// The sizes and the place are in the part for large archives.
+        large: bool,
+        unicode: Option<&'a str>,
+        comment: &'a [u8],
+        /// What the directory says instead of the truth.
+        lie: Option<u32>,
+    }
+
+    fn pack(files: &[File], before: &[u8], comment: &[u8], large: bool) -> Vec<u8> {
+        let mut out = before.to_vec();
+        let mut lines = Vec::new();
+        let words = |to: &mut Vec<u8>, all: &[u32]| all.iter().for_each(|n| to.extend(n.to_le_bytes()));
+        let halves = |to: &mut Vec<u8>, all: &[u16]| all.iter().for_each(|n| to.extend(n.to_le_bytes()));
+        for f in files {
+            let at = (out.len() - before.len()) as u32;
+            let packed = if f.deflate { miniz_oxide::deflate::compress_to_vec(f.data, 6) } else { f.data.to_vec() };
+            let method = if f.deflate { 8 } else { 0 };
+            // As it is when whoever writes it does not know the end yet: the sizes come behind the data.
+            out.extend(b"PK\x03\x04");
+            halves(&mut out, &[20, f.flags | 8, method, 0, 0]);
+            words(&mut out, &[0, 0, 0]);
+            halves(&mut out, &[f.name.len() as u16, 4]);
+            out.extend(f.name);
+            halves(&mut out, &[0xcafe, 0]);
+            out.extend(&packed);
+            out.extend(b"PK\x07\x08");
+            let (crc, size) = (crc32fast::hash(f.data), f.lie.unwrap_or(f.data.len() as u32));
+            words(&mut out, &[crc, packed.len() as u32, size]);
+
+            let mut extra = Vec::new();
+            if f.large {
+                halves(&mut extra, &[1, 24]);
+                [size, packed.len() as u32, at].iter().for_each(|n| extra.extend((*n as u64).to_le_bytes()));
+            }
+            if let Some(name) = f.unicode {
+                halves(&mut extra, &[0x7075, 5 + name.len() as u16]);
+                extra.push(1);
+                words(&mut extra, &[crc32fast::hash(f.name)]);
+                extra.extend(name.as_bytes());
+            }
+            let number = |n: u32| if f.large { u32::MAX } else { n };
+            lines.extend(b"PK\x01\x02");
+            halves(&mut lines, &[20, 20, f.flags | 8, method, 0, 0]);
+            words(&mut lines, &[crc, number(packed.len() as u32), number(size)]);
+            halves(&mut lines, &[f.name.len() as u16, extra.len() as u16, f.comment.len() as u16, 0, 0]);
+            words(&mut lines, &[0, number(at)]);
+            lines.extend(f.name);
+            lines.extend(extra);
+            lines.extend(f.comment);
+        }
+        let (at, count) = ((out.len() - before.len()) as u32, files.len());
+        out.extend(&lines);
+        if large {
+            let end = out.len() as u64;
+            out.extend(b"PK\x06\x06");
+            out.extend(44u64.to_le_bytes());
+            halves(&mut out, &[45, 45]);
+            words(&mut out, &[0, 0]);
+            [count as u64, count as u64, lines.len() as u64, at as u64].iter().for_each(|n| out.extend(n.to_le_bytes()));
+            out.extend(b"PK\x06\x07");
+            words(&mut out, &[0]);
+            out.extend((end - before.len() as u64).to_le_bytes());
+            words(&mut out, &[1]);
+        }
+        out.extend(b"PK\x05\x06");
+        let count = if large { 0xffff } else { count as u16 };
+        halves(&mut out, &[0, 0, count, count]);
+        words(&mut out, &if large { [u32::MAX; 2] } else { [lines.len() as u32, at] });
+        halves(&mut out, &[comment.len() as u16]);
+        out.extend(comment);
+        out
+    }
+
+    fn found(f: &Found, what: What) -> u32 {
+        f.0.iter().find(|(w, _)| *w == what).map_or(0, |f| f.1)
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n and what belongs to it";
+
+    #[test]
+    fn whoever_made_it() {
+        let files = [
+            File { name: b"a/one.png", data: PNG, ..File::default() },
+            File { name: b"two.pdf", data: b"%PDF-1.7 two two two two two two two", deflate: true, ..File::default() },
+            File { name: b"a/", ..File::default() },
+        ];
+        for large in [false, true] {
+            let files = files.clone().map(|f| File { large, ..f });
+            for (before, comment) in [(&b""[..], &b""[..]), (b"MZ a program that unpacks itself", b"PK\x05\x06 is not the end")] {
+                let d = pack(&files, before, comment, large);
+                let mut f = Found::default();
+                let a = Archive::open(&d, &mut f).expect("a good archive");
+                let all: Vec<_> = a.items.iter().map(|i| (i.name.as_str(), i.size, i.kind)).collect();
+                assert_eq!(all, [("a/one.png", PNG.len() as u64, Kind::Picture), ("two.pdf", 36, Kind::Pdf), ("a", 0, Kind::Folder)], "{large}");
+                for (i, file) in a.items.iter().zip(&files) {
+                    assert_eq!(a.unpack(i).as_deref(), Ok(file.data), "{large}");
+                }
+                assert_eq!((found(&f, What::Behind), found(&f, What::Comment)), (!before.is_empty() as u32, !comment.is_empty() as u32));
+            }
+        }
+    }
+
+    #[test]
+    fn names_from_everywhere() {
+        // In Korean Windows, in Unicode with and without saying so, and one with both.
+        let korean = b"\xb9\xae\xbc\xad/\xb0\xa1.txt";
+        let files = [
+            File { name: korean, ..File::default() },
+            File { name: "문서/가.txt".as_bytes(), flags: 1 << 11, ..File::default() },
+            File { name: "문서/가.txt".as_bytes(), ..File::default() },
+            File { name: korean, unicode: Some("문서/뷁.txt"), ..File::default() },
+            File { name: b"\xff\xff", ..File::default() },
+            File { name: "보고서\u{202e}fdp.exe".as_bytes(), comment: b"hello", ..File::default() },
+        ];
+        let d = pack(&files, b"", b"", false);
+        let mut f = Found::default();
+        let a = Archive::open(&d, &mut f).expect("a good archive");
+        let names: Vec<_> = a.items.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["문서/가.txt", "문서/가.txt", "문서/가.txt", "문서/뷁.txt", "\u{fffd}\u{fffd}", "보고서fdp.exe"]);
+        assert_eq!(a.items[5].kind, Kind::Other(Some(PROGRAM)));
+        assert_eq!((found(&f, What::WrongName), found(&f, What::Comment)), (1, 1));
+    }
+
+    #[test]
+    fn what_cannot_be_unpacked() {
+        let long = [7; 5000];
+        let files = [
+            File { name: b"locked.pdf", data: b"%PDF", flags: 1, ..File::default() },
+            File { name: b"small.pdf", data: &long, deflate: true, lie: Some(100), ..File::default() },
+            File { name: b"large.pdf", data: &long, deflate: true, lie: Some(5001), ..File::default() },
+            File { name: b"stored.pdf", data: &long, lie: Some(4999), ..File::default() },
+        ];
+        let mut d = pack(&files, b"", b"", false);
+        let mut f = Found::default();
+        let results = |d: &[u8], f: &mut Found| Archive::open(d, f).map(|a| a.items.iter().map(|i| a.unpack(i).map(|_| ())).collect::<Vec<_>>());
+        assert_eq!(results(&d, &mut f), Ok(vec![Err(Status::Unknown), Err(Status::Broken), Err(Status::Broken), Err(Status::Broken)]));
+        assert_eq!(found(&f, What::Locked), 1);
+        // A byte that is not what it was, in the middle of the data.
+        d = pack(&[File { name: b"a", data: &long, ..File::default() }], b"", b"", false);
+        assert_eq!(results(&d, &mut f), Ok(vec![Ok(())]));
+        d[1000] ^= 1;
+        assert_eq!(results(&d, &mut f), Ok(vec![Err(Status::Broken)]));
+    }
+
+    #[test]
+    fn whatever_is_cut_off_or_changed() {
+        let files = [File { name: b"a.png", data: PNG, large: true, ..File::default() }, File { name: b"b.pdf", data: b"%PDF-1.7", deflate: true, comment: b"c", ..File::default() }];
+        for large in [false, true] {
+            let whole = pack(&files, b"front", b"comment", large);
+            let look = |d: &[u8]| {
+                if let Ok(a) = Archive::open(d, &mut Found::default()) {
+                    a.items.iter().filter(|i| i.size < 1 << 20).for_each(|i| drop(a.unpack(i)));
+                }
+            };
+            (0..whole.len()).for_each(|n| look(&whole[..n]));
+            for i in 0..whole.len() {
+                for x in [0, 1, 0x7f, 0x80, 0xff] {
+                    let mut d = whole.clone();
+                    d[i] = x;
+                    look(&d);
+                }
+            }
+        }
+    }
+}
