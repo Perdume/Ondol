@@ -31,7 +31,7 @@ fn machine() -> Result<Machine, String> {
             "--append" => m.command_line = v,
             "--memory" => m.memory_mib = number()?,
             "--cpus" => m.cpus = number()?,
-            "--disk" | "--read-only" => m.disks.push(Disk { path: v.into(), read_only: a == "--read-only" }),
+            "--disk" | "--read-only" => m.disks.push(Disk { path: v.into(), read_only: a == "--read-only", ..Disk::default() }),
             "--port" => {
                 let (name, to) = v.split_once('=').ok_or(USAGE)?;
                 let stream = std::net::TcpStream::connect(to).map_err(named)?;

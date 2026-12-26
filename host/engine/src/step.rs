@@ -192,11 +192,14 @@ fn one(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<bool> {
             privileged(c)?;
             if c.flags & IF == 0 {
                 c.flags |= IF;
-                c.shadow = true;
+                if c.something_waits() {
+                    // It has to wait for one more instruction.
+                    c.shadow = true;
+                    s.kick.fetch_or(crate::vm::LOOK, std::sync::atomic::Ordering::SeqCst);
+                    s.rip = i.next();
+                    return Ok(false);
+                }
             }
-            s.rip = i.next();
-            s.kick.store(1, std::sync::atomic::Ordering::Relaxed);
-            return Ok(false);
         }
         0xf6 | 0xf7 if i.reg & 7 >= 6 => divide(c, s, i)?,
         0xd9 | 0xdd => x87_state(c, s, i)?,
@@ -278,7 +281,7 @@ fn interrupt_return(c: &mut Cpu, s: &mut State) -> Res<()> {
             }
         }
     }
-    c.end_nmi();
+    c.end_nmi(s);
     c.cs = Segment { selector: cs as u16, base: 0, long: true, big: false };
     c.data[2].selector = ss as u16;
     c.user = user;

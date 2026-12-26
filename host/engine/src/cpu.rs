@@ -4,7 +4,7 @@
 use crate::emit::Asm;
 use crate::state::*;
 use crate::translate::{Access, Common, Mode, NOTE, ROOM, Translator};
-use crate::vm::Vm;
+use crate::vm::{LOOK, MAIL, Vm};
 use crate::{End, Registers, os};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -129,7 +129,9 @@ pub struct Counts {
 
 pub struct Cpu {
     pub id: usize,
-    pub vm: Arc<Vm>,
+    /// Counted twice, so that a processor that holds on to it for a moment has a counter of its own: with one
+    /// for all, they would wait for each other at every step.
+    pub vm: Arc<Arc<Vm>>,
     pub user: bool,
     pub flags: u64,
     pub cr0: u64,
@@ -198,7 +200,7 @@ impl Cpu {
         let common = Common::write(&mut asm);
         let c = Box::new(Cpu {
             id,
-            vm,
+            vm: Arc::new(vm),
             user: false,
             flags: 0,
             cr0: 0x6000_0010,
@@ -269,10 +271,16 @@ impl Cpu {
         s.flags = u16::from_le_bytes([(v >> 11 & 1) as u8, (v & 0xd5) as u8 | 2]);
         s.direction = (v & DF != 0) as u8;
         self.set_ac(s, v & AC != 0);
-        if v & IF & !self.flags != 0 {
-            s.kick.store(1, Relaxed); // something may have waited for this
+        if v & IF & !self.flags != 0 && self.something_waits() {
+            s.kick.fetch_or(LOOK, SeqCst);
         }
         self.flags = v & KEPT;
+    }
+
+    /// Is there an interrupt that may have waited for the instruction that is just being made?
+    pub fn something_waits(&self) -> bool {
+        let mail = &self.vm.cpus[self.id];
+        mail.nmi.load(SeqCst) || mail.requested.iter().any(|w| w.load(SeqCst) != 0)
     }
 
     pub fn set_ac(&mut self, s: &mut State, on: bool) {
@@ -710,8 +718,11 @@ impl Cpu {
         Ok(())
     }
 
-    pub fn end_nmi(&mut self) {
+    pub fn end_nmi(&mut self, s: &State) {
         self.in_nmi = false;
+        if self.something_waits() {
+            s.kick.fetch_or(LOOK, SeqCst);
+        }
     }
 
     /// Reads a descriptor from the GDT.
@@ -828,27 +839,28 @@ impl Cpu {
                 return 0;
             }
             if s.kick.load(Relaxed) != 0 {
-                s.kick.swap(0, SeqCst);
-                self.open_mail(s);
+                if s.kick.swap(0, SeqCst) & MAIL != 0 {
+                    self.open_mail(s);
+                }
                 if self.waits_for_start {
                     std::thread::park_timeout(os::LONG);
-                    s.kick.store(1, Relaxed);
+                    s.kick.fetch_or(LOOK | MAIL, SeqCst);
                     continue;
                 }
                 if careful {
-                    s.kick.store(1, Relaxed);
+                    s.kick.fetch_or(LOOK, SeqCst);
                 } else {
                     self.take_interrupt(s);
                 }
             }
             if self.waits_for_start || self.halted {
                 std::thread::park_timeout(os::LONG);
-                s.kick.store(1, Relaxed);
+                s.kick.fetch_or(LOOK | MAIL, SeqCst);
                 continue;
             }
             let after_sti = core::mem::take(&mut self.shadow);
             if after_sti {
-                s.kick.store(1, Relaxed); // after the next one we look again
+                s.kick.fetch_or(LOOK, SeqCst); // after the next one we look again
             }
             if !self.is_long() {
                 if let Err(f) = crate::legacy::step(self, s) {
@@ -859,6 +871,13 @@ impl Cpu {
             }
             let traced = self.flags & TF != 0;
             let mode = Mode { user: self.user, careful, single: traced || after_sti };
+            if link.is_none() && !careful && !mode.single {
+                let known = s.codes[if self.user { USER } else { KERNEL }][code_index(s.rip)];
+                if known.pc == s.rip {
+                    self.traced = false;
+                    return known.at;
+                }
+            }
             match self.find(s, mode) {
                 Ok(at) => {
                     self.traced = traced;
@@ -901,7 +920,7 @@ impl Cpu {
         let vm = self.vm.clone();
         let mail = &vm.cpus[self.id];
         if self.shadow {
-            s.kick.store(1, Relaxed);
+            s.kick.fetch_or(LOOK, SeqCst);
             return;
         }
         if !self.in_nmi && mail.nmi.swap(false, SeqCst) {
@@ -970,6 +989,12 @@ impl Cpu {
             return Ok(*at);
         }
         let near_end = pc % PAGE > PAGE - crate::decode::LONGEST as u64;
+        if near_end && let Ok(second) = self.fetch((pc | (PAGE - 1)).wrapping_add(1)) {
+            if let Some(at) = self.blocks.get(&Key { second: second + 1, ..key }) {
+                self.left_in = 1;
+                return Ok(*at);
+            }
+        }
         let mut page = [0u8; 2 * PAGE as usize];
         let first = PAGE as usize;
         self.guard(s, frame);
@@ -979,9 +1004,6 @@ impl Cpu {
             let second = self.fetch((pc | (PAGE - 1)).wrapping_add(1))?;
             key.second = second + 1;
             self.left_in = 1;
-            if let Some(at) = self.blocks.get(&key) {
-                return Ok(*at);
-            }
             self.guard(s, second);
             self.vm.memory.read(second * PAGE, &mut page[first..]);
             len = 2 * first;
@@ -1091,7 +1113,7 @@ extern "sysv64" fn prepare(c: *mut Cpu, s: *mut State) {
     }
     let mail = &c.vm.cpus[c.id];
     let _ = mail.thread.set(std::thread::current());
-    s.kick.store(1, SeqCst);
+    s.kick.store(LOOK | MAIL, SeqCst);
     mail.kick.store(&raw mut s.kick, Release);
 }
 

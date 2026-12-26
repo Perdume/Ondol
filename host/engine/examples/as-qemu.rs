@@ -13,7 +13,8 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(unix)]
 mod unix {
-    use ondol_engine::{Disk, End, Machine, Port, Registers, Remote, run};
+    use crate::nbd::Nbd;
+    use ondol_engine::{Disk, End, Machine, Port, Registers, Remote, Store, run};
     use std::collections::HashMap;
     use std::fs::File;
     use std::io::{BufRead, BufReader, Read, Write};
@@ -122,7 +123,9 @@ mod unix {
                 o.copies.push(copy.clone());
                 path = copy;
             }
-            m.disks.push(Disk { path, read_only: p.get("readonly").is_some_and(|s| s == "on") });
+            let store = path.to_str().and_then(|p| p.strip_prefix("nbd+unix:///?socket="));
+            let store = store.map(|s| Arc::new(Nbd::connect(s).expect("a disk server")) as Arc<dyn Store>);
+            m.disks.push(Disk { path, store, read_only: p.get("readonly").is_some_and(|s| s == "on") });
         }
         o.ports = consoles;
         for (name, character) in &o.ports {
@@ -248,6 +251,74 @@ mod unix {
                 eprintln!("as-qemu: {other:?}");
                 ExitCode::FAILURE
             }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod nbd {
+    use ondol_engine::Store;
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::sync::Mutex;
+
+    /// A disk that another program serves with the NBD protocol: the one of the tests that cut the power
+    /// (nbd_adversary.py).
+    pub struct Nbd {
+        stream: Mutex<UnixStream>,
+        size: u64,
+    }
+
+    impl Nbd {
+        pub fn connect(path: &str) -> io::Result<Nbd> {
+            let mut s = UnixStream::connect(path)?;
+            let (mut hello, mut size, mut rest) = ([0; 18], [0; 8], [0; 2]);
+            s.read_exact(&mut hello)?;
+            if !hello.starts_with(b"NBDMAGICIHAVEOPT") {
+                return Err(io::Error::other("this is no disk server"));
+            }
+            // No zeroes, please, and the export without a name.
+            s.write_all(&[&3u32.to_be_bytes()[..], b"IHAVEOPT", &1u32.to_be_bytes(), &0u32.to_be_bytes()].concat())?;
+            s.read_exact(&mut size)?;
+            s.read_exact(&mut rest)?;
+            Ok(Nbd { stream: s.into(), size: u64::from_be_bytes(size) })
+        }
+
+        fn ask(&self, what: u16, at: u64, len: usize, from: &[u8], to: &mut [u8]) -> io::Result<()> {
+            let mut s = self.stream.lock().unwrap();
+            let mut b = Vec::with_capacity(28 + from.len());
+            b.extend(0x2560_9513u32.to_be_bytes());
+            b.extend(0u16.to_be_bytes());
+            b.extend(what.to_be_bytes());
+            b.extend(0u64.to_be_bytes());
+            b.extend(at.to_be_bytes());
+            b.extend((len as u32).to_be_bytes());
+            b.extend(from);
+            s.write_all(&b)?;
+            let mut answer = [0; 16];
+            s.read_exact(&mut answer)?;
+            if answer[4..8] != [0; 4] {
+                return Err(io::Error::other("the disk server refuses"));
+            }
+            s.read_exact(to)
+        }
+    }
+
+    impl Store for Nbd {
+        fn size(&self) -> io::Result<u64> {
+            Ok(self.size)
+        }
+
+        fn read_at(&self, to: &mut [u8], at: u64) -> io::Result<()> {
+            self.ask(0, at, to.len(), &[], to)
+        }
+
+        fn write_at(&self, from: &[u8], at: u64) -> io::Result<()> {
+            self.ask(1, at, from.len(), from, &mut [])
+        }
+
+        fn flush(&self) -> io::Result<()> {
+            self.ask(3, 0, 0, &[], &mut [])
         }
     }
 }

@@ -61,7 +61,12 @@ impl Memory {
     }
 }
 
-/// What the others may do to a processor.
+/// Bits of `State::kick`: there may be an interrupt to take, and there may be more in the `Mailbox`.
+pub const LOOK: u32 = 1;
+pub const MAIL: u32 = 2;
+
+/// What the others may do to a processor. Two of them do not share what a cache moves.
+#[repr(align(128))]
 pub struct Mailbox {
     /// `State::kick`, once the processor runs.
     pub kick: AtomicPtr<AtomicU32>,
@@ -103,7 +108,7 @@ impl Mailbox {
     pub fn kick(&self) {
         // SAFETY: the state of a processor stays until all threads have ended (`Vm::run`).
         if let Some(k) = unsafe { self.kick.load(Acquire).as_ref() } {
-            k.store(1, SeqCst);
+            k.fetch_or(LOOK | MAIL, SeqCst);
         }
         if let Some(t) = self.thread.get() {
             t.unpark();

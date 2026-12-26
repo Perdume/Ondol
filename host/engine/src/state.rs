@@ -3,7 +3,7 @@
 
 use core::sync::atomic::AtomicU32;
 
-pub const TLB_BITS: u32 = 9;
+pub const TLB_BITS: u32 = 11;
 pub const TLB: usize = 1 << TLB_BITS;
 pub const CODE_BITS: u32 = 12;
 pub const CODES: usize = 1 << CODE_BITS;

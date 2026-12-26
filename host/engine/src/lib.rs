@@ -24,6 +24,7 @@ mod vm;
 
 pub use console::Stream;
 pub use cpu::Counts;
+pub use disk::Store;
 
 use board::{Board, Parts};
 use std::fs::File;
@@ -46,9 +47,12 @@ pub enum End {
     Failed(String),
 }
 
+#[derive(Clone, Default)]
 pub struct Disk {
     pub path: PathBuf,
     pub read_only: bool,
+    /// Where the bytes are, if not in the file `path`.
+    pub store: Option<Arc<dyn Store>>,
 }
 
 /// A channel: a name that programs in the guest open, and our end of it.
@@ -180,8 +184,11 @@ pub fn run(m: Machine) -> io::Result<End> {
     let mut disks = Vec::new();
     for d in m.disks {
         let named = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", d.path.display()));
-        let file = File::options().read(true).write(!d.read_only).open(&d.path).map_err(named)?;
-        disks.push(disk::Disk::new(file, d.read_only).map_err(named)?);
+        let store = match d.store {
+            Some(s) => s,
+            None => Arc::new(File::options().read(true).write(!d.read_only).open(&d.path).map_err(named)?),
+        };
+        disks.push(disk::Disk::new(store, d.read_only).map_err(named)?);
     }
     let streams: Vec<_> = m.ports.iter().map(|p| p.stream.clone()).collect();
     let ports: Vec<_> = m.ports.into_iter().map(|p| (p.name, p.stream)).collect();

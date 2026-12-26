@@ -1,14 +1,14 @@
-//! A disk: a file of the host.
+//! A disk: a file of the host, or whatever else keeps bytes.
 //!
-//! Reads and writes are done at once by the processor that asks, because the host has most of them in memory and
-//! waking another thread takes longer. Only a flush waits for the hardware, and gets a thread for that.
+//! One thread reads and writes, so that the processor that asks can do something else. Another one flushes, because
+//! that waits for the hardware.
 
 use crate::os::{read_all_at, write_all_at};
 use crate::virtio::{Backend, Bell, Chain, Device, lock};
 use crate::vm::Vm;
 use std::fs::File;
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::SeqCst;
 
@@ -28,8 +28,35 @@ const HAS_FLUSH: u64 = 1 << 9;
 const SECTOR: u64 = 512;
 const PIECE: usize = 128 << 10;
 
+/// Bytes that stay. What has been written may be lost with the host's power until `flush` returns.
+pub trait Store: Send + Sync {
+    /// How many bytes there are, now and later.
+    fn size(&self) -> io::Result<u64>;
+    fn read_at(&self, to: &mut [u8], at: u64) -> io::Result<()>;
+    fn write_at(&self, from: &[u8], at: u64) -> io::Result<()>;
+    fn flush(&self) -> io::Result<()>;
+}
+
+impl Store for File {
+    fn size(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+
+    fn read_at(&self, to: &mut [u8], at: u64) -> io::Result<()> {
+        read_all_at(self, to, at)
+    }
+
+    fn write_at(&self, from: &[u8], at: u64) -> io::Result<()> {
+        write_all_at(self, from, at)
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        self.sync_data()
+    }
+}
+
 pub struct Disk {
-    file: File,
+    store: Arc<dyn Store>,
     read_only: bool,
     sectors: u64,
     config: [u8; 24],
@@ -42,14 +69,14 @@ pub struct Disk {
 }
 
 impl Disk {
-    pub fn new(file: File, read_only: bool) -> io::Result<Disk> {
-        let sectors = file.metadata()?.len() / SECTOR;
+    pub fn new(store: Arc<dyn Store>, read_only: bool) -> io::Result<Disk> {
+        let sectors = store.size()? / SECTOR;
         let mut config = [0; 24];
         config[..8].copy_from_slice(&sectors.to_le_bytes());
         config[12..16].copy_from_slice(&126u32.to_le_bytes());
         config[20..].copy_from_slice(&(SECTOR as u32).to_le_bytes());
         let (buffer, flushes) = (Mutex::new(vec![0; PIECE]), Mutex::default());
-        Ok(Disk { file, read_only, sectors, config, buffer, flushes, bell: Bell::default(), requests: Bell::default(), flushes_done: AtomicU64::new(0) })
+        Ok(Disk { store, read_only, sectors, config, buffer, flushes, bell: Bell::default(), requests: Bell::default(), flushes_done: AtomicU64::new(0) })
     }
 
     /// Moves the data of a request. Returns how much has been written to memory.
@@ -67,9 +94,9 @@ impl Disk {
                 let (b, pa) = (&mut b[..n], pa + from as u64);
                 if write {
                     vm.memory.read(pa, b);
-                    write_all_at(&self.file, b, at).map_err(|_| FAILED)?;
+                    self.store.write_at(b, at).map_err(|_| FAILED)?;
                 } else {
-                    read_all_at(&self.file, b, at).map_err(|_| FAILED)?;
+                    self.store.read_at(b, at).map_err(|_| FAILED)?;
                     vm.write(pa, b);
                 }
                 at += n as u64;
@@ -144,7 +171,7 @@ impl Disk {
                 continue;
             }
             // One is enough for all that were asked for before it.
-            let r = if self.file.sync_data().is_ok() { OK } else { FAILED };
+            let r = if self.store.flush().is_ok() { OK } else { FAILED };
             self.flushes_done.fetch_add(all.len() as u64, SeqCst);
             let mut q = me.queue(0);
             let Some(ring) = &mut *q else { continue };
