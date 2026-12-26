@@ -1,7 +1,7 @@
 //! What is told about a file besides its pixels. The host shows it to people, and takes none of it on trust: it
 //! refuses a report with one character in it that must not be there (docs/CONTRACT_V5.md, section 4).
 
-use ondol_proto::quarantine::MOST_REPORT;
+use ondol_proto::quarantine::{MOST_NAME, MOST_REPORT, is_hidden};
 
 /// Something in a file that is not in its safe copy.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -82,16 +82,6 @@ pub struct Entry {
     /// Why one should not open it.
     pub danger: Option<&'static str>,
     pub page: Option<u32>,
-}
-
-const MOST_NAME: usize = 1024;
-
-/// Characters that nobody sees, or that change how others are read.
-fn is_hidden(c: char) -> bool {
-    c.is_control()
-        || matches!(c as u32, 0xad | 0x34f | 0x61c | 0x115f..=0x1160 | 0x17b4..=0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f
-            | 0x3164 | 0xe000..=0xf8ff | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb | 0x1d173..=0x1d17a | 0xe0000..=0x10ffff)
-        || c as u32 & 0xfffe == 0xfffe
 }
 
 /// A name from an archive as a path that leads nowhere else and looks like what it is. The second value says whether

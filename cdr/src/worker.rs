@@ -5,7 +5,7 @@ use crate::cage::FOLDER;
 use crate::photo::Format;
 use crate::pdf::is_pdf;
 use crate::report::{Entry, Found, Report, What};
-use crate::source::{Outline, Reader};
+use crate::source::{Outline, Reader, lose};
 use crate::zip::{Archive, Kind, is_zip};
 use ondol_calls as calls;
 use ondol_proto::quarantine::{Answer, HELLO, Hint, Job, MOST_FILE, MOST_PIXELS, Status};
@@ -93,9 +93,8 @@ fn sizes(all: &[&Outline], job: &Job) -> Vec<Vec<(u32, u32)>> {
 type Shown = io::Result<Result<(), Status>>;
 
 fn single(d: &'static [u8], job: &Job, out: &mut Out) -> Shown {
-    let (reader, outline) = Reader::start(job.pages, job.side, &out.host, || Ok(d))?;
-    let mut outline = match outline {
-        Ok(o) => o,
+    let (reader, mut outline) = match Reader::start(job.pages, job.side, &out.host, || Ok(d))? {
+        Ok(both) => both,
         Err(status) => return Ok(Err(status)),
     };
     let honest = match job.hint {
@@ -135,10 +134,9 @@ fn archive(d: &'static [u8], job: &Job, out: &mut Out) -> Shown {
             report.pages += 1;
             continue;
         }
-        let (reader, outline) = Reader::start(wanted, job.side, &out.host, || load(n))?;
         // One that cannot be opened has a page that is lost, so that nobody misses it.
-        let outline = match outline {
-            Ok(o) => {
+        let outline = match Reader::start(wanted, job.side, &out.host, || load(n))? {
+            Ok((reader, o)) => {
                 reader.leave()?;
                 o
             }
@@ -168,8 +166,10 @@ fn archive(d: &'static [u8], job: &Job, out: &mut Out) -> Shown {
     let Some(json) = report.json() else { return Ok(Err(Status::TooLarge)) };
     out.answer(Status::Good, &json, first)?;
     for (n, first, sizes) in turns {
-        let (reader, _) = Reader::start(sizes.len() as u32, job.side, &out.host, || load(n))?;
-        reader.show(first, sizes, &out.host)?;
+        match Reader::start(sizes.len() as u32, job.side, &out.host, || load(n))? {
+            Ok((reader, _)) => reader.show(first, sizes, &out.host)?,
+            Err(why) => lose(first..first + sizes.len() as u32, why, &out.host)?,
+        }
     }
     Ok(Ok(()))
 }

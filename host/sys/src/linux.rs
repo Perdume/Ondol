@@ -1,7 +1,7 @@
 //! Linux.
 
 use crate::Event;
-use std::ffi::{OsStr, c_int, c_ulong, c_void};
+use std::ffi::{CString, OsStr, c_char, c_int, c_ulong, c_void};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, Read, Write};
 use std::net::Shutdown;
@@ -11,9 +11,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+const O_NONBLOCK: i32 = 0o4000;
 const O_DIRECTORY: i32 = 0o200000;
+const O_TMPFILE: i32 = 0o20_000_000 | O_DIRECTORY;
+const AT_FDCWD: c_int = -100;
+const AT_SYMLINK_FOLLOW: c_int = 0x400;
 const SOL_SOCKET: c_int = 1;
 const SO_PEERCRED: c_int = 17;
 const F_SETFD: c_int = 2;
@@ -54,6 +59,7 @@ unsafe extern "C" {
     fn getppid() -> i32;
     fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32) -> c_int;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
+    fn linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> c_int;
     fn flock(fd: c_int, how: c_int) -> c_int;
     fn prctl(what: c_int, ...) -> c_int;
     fn fork() -> c_int;
@@ -310,6 +316,83 @@ pub fn lock(f: &File) -> io::Result<bool> {
 /// Only what has been written takes place on the disk. Here all files are like that.
 pub fn make_sparse(_: &File) -> io::Result<()> {
     Ok(())
+}
+
+/// An ordinary file that is only read. Anything else is an error, and nobody waits for it.
+pub fn open_to_read(path: &Path) -> io::Result<File> {
+    let f = OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path)?;
+    if f.metadata()?.is_file() { Ok(f) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "보통 파일이 아닙니다")) }
+}
+
+/// A file that is being written and has no name yet. If it never gets one, whatever the reason, nothing is left of it.
+pub struct Unfinished {
+    file: File,
+    target: PathBuf,
+    /// Where it is until then, on file systems that have no files without a name.
+    meanwhile: Option<PathBuf>,
+}
+
+impl Unfinished {
+    pub fn new(target: &Path) -> io::Result<Unfinished> {
+        let folder = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let nameless = OpenOptions::new().write(true).custom_flags(O_TMPFILE).open(folder);
+        const EOPNOTSUPP: i32 = 95;
+        let (file, meanwhile) = match nameless {
+            Err(e) if e.kind() == io::ErrorKind::IsADirectory || e.raw_os_error() == Some(EOPNOTSUPP) => {
+                let path = beside(target);
+                (OpenOptions::new().write(true).create_new(true).open(&path)?, Some(path))
+            }
+            r => (r?, None),
+        };
+        Ok(Unfinished { file, target: target.into(), meanwhile })
+    }
+
+    pub fn file(&mut self) -> &mut File {
+        &mut self.file
+    }
+
+    /// Now it has its name, and what had it before is gone.
+    pub fn finish(mut self) -> io::Result<PathBuf> {
+        if self.meanwhile.is_none() {
+            let own = format!("/proc/self/fd/{}", self.file.as_raw_fd());
+            let name = |path: &Path| {
+                let (from, to) = (CString::new(own.as_str())?, CString::new(path.as_os_str().as_encoded_bytes())?);
+                // SAFETY: strings that live until the call is over.
+                check(unsafe { linkat(AT_FDCWD, from.as_ptr(), AT_FDCWD, to.as_ptr(), AT_SYMLINK_FOLLOW) })
+            };
+            match name(&self.target) {
+                // Nothing can get a name that is taken. So it gets another one first.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    let path = beside(&self.target);
+                    name(&path)?;
+                    self.meanwhile = Some(path);
+                }
+                r => {
+                    r?;
+                    return Ok(self.target.clone());
+                }
+            }
+        }
+        if let Some(path) = &self.meanwhile {
+            std::fs::rename(path, &self.target)?;
+            self.meanwhile = None;
+        }
+        Ok(self.target.clone())
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(path) = &self.meanwhile {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// A name in the same folder that nobody else has.
+fn beside(target: &Path) -> PathBuf {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    target.with_file_name(format!(".ondol-{}-{}", std::process::id(), LAST.fetch_add(1, Ordering::Relaxed)))
 }
 
 pub fn is_program(path: &Path) -> bool {

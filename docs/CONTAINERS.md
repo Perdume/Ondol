@@ -5,7 +5,7 @@
 
 | 코드 | 맡은 일 | 견주는 시험 |
 |---|---|---|
-| `kernel/src/proc/ns.rs` | PID, UTS, NET | `tests/v4/linux.sh ns` |
+| `kernel/src/proc/ns.rs` | PID, UTS, NET, cgroup | `tests/v4/linux.sh ns`, `tests/v5/groups.sh` |
 | `kernel/src/vfs/mount.rs` | 마운트 네임스페이스와 그 경계([MOUNTS.md](MOUNTS.md)) | `tests/v3/mounts.sh` |
 | `kernel/src/vfs/overlay.rs` | OverlayFS | `tests/v4/overlay.sh 씨앗…` |
 | `kernel/src/mm/memcg.rs`, `vfs/cgroup.rs` | cgroup v2([SWAP.md](SWAP.md) 6절) | `tests/v4/linux.sh cgroup` |
@@ -16,8 +16,8 @@
 
 - 유저 네임스페이스는 없다(`CLONE_NEWUSER`는 `EINVAL`). 네임스페이스를 만들고 마운트하는 것은 root만 한다.
 - 컨테이너 안의 root는 uid 0이지만 기계의 주인이 아니다. `proc::rules_machine()`이 가른다: 첫 PID 네임스페이스에 있는 root만 참이다.
-  재부팅, 스왑, 디스크를 열거나 마운트하기, `/proc/sys`와 `/proc/ondol`에 쓰기, cgroup을 고치기는 주인만 한다. 디스크의 장치 파일을 안에서 만들어도 못 연다.
-- cgroup 파일은 안에서 읽을 수만 있다. 밖에서 열어 둔 것을 물려받아도 쓰기는 `EPERM`이다. 쓸 수 있으면 한도가 없는 것과 같다.
+  재부팅, 스왑, 디스크를 열거나 마운트하기, `/proc/sys`와 `/proc/ondol`에 쓰기는 주인만 한다. 디스크의 장치 파일을 안에서 만들어도 못 연다.
+- cgroup은 자기 cgroup 네임스페이스의 꼭대기보다 아래만 고칠 수 있다(2절). 네임스페이스를 따로 만들지 않은 컨테이너는 읽기만 한다. 밖에서 열어 둔 것을 물려받아도 쓰기는 `EPERM`이다. 쓸 수 있으면 한도가 없는 것과 같다.
 
 ## 2. 네임스페이스
 
@@ -30,6 +30,11 @@
 
 ### UTS, NET
 이름은 네임스페이스마다 하나. NET은 [NET.md](NET.md)의 `NetNs`이고 새것에는 꺼진 `lo`만 있다. 네임스페이스끼리 잇는 장치(veth)는 없다.
+
+### cgroup
+`unshare(CLONE_NEWCGROUP)`을 부른 순간에 있던 그룹이 그 네임스페이스의 꼭대기가 된다. 그 뒤에 마운트한 cgroup2와 `/proc/PID/cgroup`, `mountinfo`는 거기를 `/`로 보인다. 바깥의 그룹은 `/..`로 적힌다.
+안의 root는 꼭대기보다 아래에서 그룹을 만들고, 한도를 적고, 프로세스를 옮긴다. 꼭대기 자신의 한도는 못 고친다. 꼭대기 밖으로 옮기는 것은 `ENOENT`다. 그룹은 모두 128개까지다.
+리눅스보다 엄격한 점 둘: `setns`로 cgroup 네임스페이스에 들어가는 것은 첫 PID 네임스페이스에서만 되고, 전에 해 둔 마운트로도 꼭대기 밖의 그룹에는 못 쓴다.
 
 ### 들어가기
 `setns`는 `/proc/PID/ns/*`를 연 것이나 pidfd를 받는다. `ns` 파일을 다른 곳에 바인드 마운트하는 것은 안 된다(`EINVAL`).

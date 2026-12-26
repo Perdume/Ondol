@@ -51,9 +51,12 @@ fn put(path: &str, text: &str) -> Result<(), String> {
 fn start() -> Result<Never, String> {
     let line = fs::read_to_string("/proc/cmdline").map_err(|e| format!("/proc/cmdline: {e}"))?;
     let has = |word: &str| line.split_whitespace().any(|w| w == word);
-    mount("run", "/run", "tmpfs", "mode=755")?;
     mount("cgroup2", "/sys/fs/cgroup", "cgroup2", "")?;
     put("/sys/fs/cgroup/cgroup.subtree_control", "+memory +pids")?;
+    if has("ondol.mode=quarantine") {
+        return quarantine();
+    }
+    mount("run", "/run", "tmpfs", "mode=755")?;
     calls::turn_on_loopback().map_err(|e| format!("lo: {e}"))?;
     mount(DATA_DISK, "/data", "ondolfs", "")?;
     // It is as well without.
@@ -69,6 +72,18 @@ fn start() -> Result<Never, String> {
         network()?;
     }
     guest::Guest::new(shares)?.serve()
+}
+
+/// A machine for one file. It has no disk but the system's, no network, and nobody else in it.
+fn quarantine() -> Result<Never, String> {
+    let end = std::process::Command::new("/sbin/ondol-cdr").arg("/dev/ondol/ch2").status();
+    if !end.as_ref().is_ok_and(|s| s.success()) {
+        return Err(format!("ondol-cdr: {end:?}"));
+    }
+    loop {
+        // Everything has been said. The host kills the machine once it has heard it.
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
 }
 
 /// What QEMU has for every guest. The name server is in the system's /etc/resolv.conf.

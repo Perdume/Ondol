@@ -113,7 +113,7 @@ v1~v3의 이미지 배치도 그대로 부팅되어야 한다(부트 섹터를 �
 | 메모리 `mem.rs` | 9 mmap 10 mprotect 11 munmap 12 brk 25 mremap 26 msync 27 mincore 28 madvise 149~152 mlock류 325 mlock2 |
 | 시그널 `signal.rs` | 13 sigaction 14 sigprocmask 15 sigreturn 34 pause 62 kill 127 sigpending 128 sigtimedwait 129 sigqueueinfo 130 sigsuspend 131 sigaltstack 200 tkill 234 tgkill |
 | 시간 `time.rs` | 35 nanosleep 36~38 itimer와 alarm 96 gettimeofday 164 settimeofday 201 time 227~230 clock_* |
-| 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 101 ptrace(아무도 추적 못 함) 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 272 unshare(NEWNS NEWUTS NEWNET NEWPID) 302 308 setns 322 execveat |
+| 프로세스 `proc.rs` | 24 39 56 clone 57 fork 58 vfork 59 execve 60 exit 61 wait4 97 98 100 101 ptrace(아무도 추적 못 함) 102 104~124(신원, 그룹, 세션) 140 141 143~147 157 prctl 158 arch_prctl 160 186 202 futex 203 204 218 231 247 waitid 272 unshare(NEWNS NEWUTS NEWNET NEWPID NEWCGROUP) 302 308 setns 322 execveat |
 | 기타 `misc.rs` | 22 pipe 63 uname 99 sysinfo 103 syslog 135 personality 169 reboot 170 171 이름 293 pipe2 309 getcpu 318 getrandom |
 | 사건 `events.rs` | 213 291 epoll_create 232 281 441 epoll_wait 233 epoll_ctl 282 289 signalfd 283 286 287 timerfd 284 290 eventfd 424 434 pidfd |
 | 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 155 pivot_root 161 162 165 mount 166 umount2 167 swapon 168 swapoff 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |
@@ -132,7 +132,7 @@ id는 세션의 번호이고 호스트가 정한다(0은 기계 자체). 글자�
 | 4 Resize | u16 줄, u16 칸 |
 | 5 Signal | u32 번호. 세션 전체에 |
 | 6 Credit | u32 바이트. 게스트가 Out과 Err을 합해 이만큼 더 보내도 된다 |
-| 7 Close | 부탁한 쪽이 사라짐. 세션 전체에 `SIGHUP`, 1초 뒤 `SIGKILL` |
+| 7 Close | 부탁한 쪽이 사라짐. 세션 전체에 `SIGHUP`, 4초 뒤 `SIGKILL` |
 | 8 Snap, 9 Rewind | 이름 |
 | 10 Snaps, 11 PowerOff | 없음 |
 

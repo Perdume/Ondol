@@ -7,6 +7,8 @@
 ## 지금
 
 - 마일스톤: **3 (v5), 구현.** 검증기를 잠갔다(`v5-phase1-locked`). 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
+- 된 것(개발 빌드로 확인): 커널, `ondold`([docs/GUEST.md](docs/GUEST.md)), Linux 실행기([docs/HOST.md](docs/HOST.md)), `snap`/`rewind`, `ondol-cdr`, 검역, 예열. `dist`를 뺀 `verify_os_v5.py`의 모든 부분이 하나씩 통과한다.
+- 남은 것: 내장 엔진(QEMU가 없을 때, 브랜치 `claude/project-thread-40sqfs`의 `host/engine`)과 그에 따른 v5 검증기 재잠금, Windows, `mkdist`의 Windows 묶음, 회귀.
 - 차례: 커널(채널 셋, `/mnt/host`, `cgroup.freeze`) → `ondold` → 실행기(Linux) → `snap`/`rewind` → `ondol-cdr`과 검역 → 예열 → Windows(실행기, HostFS, 창, 등록) → `mkdist` → 문서 → 회귀와 `v5-pass` → `verify_commercial.py` 2회.
 - `tests/v5/devlock.sh`는 이제 돌리지 않는다. 잠근 파일을 바꾸게 된다.
 - v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).

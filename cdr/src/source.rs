@@ -11,6 +11,7 @@ use ondol_proto::{Bad, Dec};
 use ondol_proto::quarantine::{Page, Status};
 use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::ops::Range;
 use std::sync::Arc;
 
 /// What it may be. The host is told these names.
@@ -160,7 +161,7 @@ pub struct Reader {
 
 impl Reader {
     /// `most`: how many pages are wanted. `load` is called in the new process.
-    pub fn start(most: u32, side: u32, host: &File, load: impl FnOnce() -> Result<&'static [u8], Status>) -> io::Result<(Reader, Result<Outline, Status>)> {
+    pub fn start(most: u32, side: u32, host: &File, load: impl FnOnce() -> Result<&'static [u8], Status>) -> io::Result<Result<(Reader, Outline), Status>> {
         let ((from, up), (down, to)) = (io::pipe()?, io::pipe()?);
         let mut ends = Some((from, to));
         let pid = child(|| {
@@ -178,11 +179,11 @@ impl Reader {
             Outline::parse(&b).map_err(|_| io::ErrorKind::InvalidData.into())
         });
         match outline {
-            Ok(o) => Ok((r, Ok(o))),
+            Ok(o) => Ok(Ok((r, o))),
             Err(_) => {
                 let end = calls::end_of(r.pid)?;
                 let status = end.checked_sub(CODES).and_then(|n| ALL.get(n as usize)).copied().filter(|s| *s != Status::Good);
-                Ok((r, Err(status.unwrap_or(why(end)))))
+                Ok(Err(status.unwrap_or(why(end))))
             }
         }
     }
@@ -195,7 +196,7 @@ impl Reader {
 
     /// The first pages go to the host in these sizes, and `first` is the number of the first one there. Those that
     /// cannot be drawn are lost. An error if the host would not know any more where it is.
-    pub fn show(mut self, first: u32, sizes: &[(u32, u32)], mut host: &File) -> io::Result<()> {
+    pub fn show(mut self, first: u32, sizes: &[(u32, u32)], host: &File) -> io::Result<()> {
         let mut words = vec![first, sizes.len() as u32];
         words.extend(sizes.iter().flat_map(|s| [s.0, s.1]));
         let words: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
@@ -209,15 +210,17 @@ impl Reader {
             return Err(io::Error::other("a page has ended in the middle"));
         }
         let done = told.iter().filter(|b| **b == END).count();
-        for i in done..sizes.len() {
-            host.write_all(&Page::Lost { index: first + i as u32, why: why(end) }.to_bytes())?;
-        }
-        Ok(())
+        lose(first + done as u32..first + sizes.len() as u32, why(end), host)
     }
 }
 
+/// Tells the host that it does not get these pages.
+pub fn lose(mut pages: Range<u32>, why: Status, mut host: &File) -> io::Result<()> {
+    pages.try_for_each(|index| host.write_all(&Page::Lost { index, why }.to_bytes()))
+}
+
 /// The same process from within.
-fn read(most: u32, side: u32, mut host: &File, load: impl FnOnce() -> Result<&'static [u8], Status>, mut up: PipeWriter, mut down: PipeReader) -> io::Result<Result<(), Status>> {
+fn read(most: u32, side: u32, host: &File, load: impl FnOnce() -> Result<&'static [u8], Status>, mut up: PipeWriter, mut down: PipeReader) -> io::Result<Result<(), Status>> {
     let mut found = Found::default();
     let (source, kind) = match load().and_then(|d| Source::open(d, &mut found)) {
         Ok(s) => s,
@@ -248,7 +251,7 @@ fn read(most: u32, side: u32, mut host: &File, load: impl FnOnce() -> Result<&'s
             }
             up.write_all(&[BEGIN])?;
             let why = end.checked_sub(CODES).and_then(|n| ALL.get(n as usize)).copied().filter(|s| *s != Status::Good).unwrap_or(why(end));
-            host.write_all(&Page::Lost { index, why }.to_bytes())?;
+            lose(index..index + 1, why, host)?;
         }
         up.write_all(&[END])?;
     }

@@ -17,6 +17,17 @@ pub const MOST_REPORT: u32 = 256 << 10;
 /// All pixels of one job together, in bytes.
 pub const MOST_PIXELS: u64 = 1 << 30;
 
+/// The longest name of a file in an archive, in bytes.
+pub const MOST_NAME: usize = 1024;
+
+/// Characters that nobody sees, or that change how others are read. No report has any.
+pub fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32, 0xad | 0x34f | 0x61c | 0x115f..=0x1160 | 0x17b4..=0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f
+            | 0x3164 | 0xe000..=0xf8ff | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb | 0x1d173..=0x1d17a | 0xe0000..=0x10ffff)
+        || c as u32 & 0xfffe == 0xfffe
+}
+
 /// What the name of the file promised. The guest looks for itself.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hint {

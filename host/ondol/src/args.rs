@@ -20,6 +20,12 @@ Ondol: 폴더 하나에 든 작은 컴퓨터
   ondol rewind 이름               그때로 되돌립니다. 돌던 명령과 셸은 끝납니다.
   ondol snaps [--json]            남긴 이름들
 
+  ondol quarantine 파일 --out 사본.pdf|사본.png [--timeout 초] [--json]
+                                  못 믿을 파일(PDF, 그림, ZIP)을 버릴 기계 안에서 열고, 보이는 것만 옮긴 사본을 만듭니다.
+  ondol drop --ui                 파일을 끌어다 놓는 창을 엽니다 (Windows).
+  ondol drop --serve              창 없이, 검역할 기계 하나를 늘 미리 켜 둡니다.
+  ondol drop --status [--json]    미리 켜 둔 기계가 있는지 봅니다.
+
   ondol doctor [--json]           이 컴퓨터에서 어떻게 도는지, 빠진 것이 있는지 봅니다.
   ondol install [--dir 폴더]      관리자 권한 없이 `ondol` 명령을 등록합니다.
   ondol uninstall                 등록한 것을 되돌립니다. 자료는 그대로 둡니다.
@@ -48,6 +54,12 @@ pub enum Command {
     Doctor { json: bool },
     Install { to: Option<PathBuf> },
     Uninstall,
+    Quarantine { file: PathBuf, out: PathBuf, pdf: bool, seconds: u32, json: bool },
+    /// The window.
+    DropWindow,
+    /// A warm machine, always.
+    DropServer,
+    DropStatus { json: bool },
     /// What `client` starts in the background. Nobody types this.
     Serve(Options),
 }
@@ -61,8 +73,23 @@ pub struct Args {
 pub const SERVE: &str = "--serve-instance";
 
 /// Options, and whether they take a value.
-const OPTIONS: [(&str, bool); 6] =
-    [("--instance", true), ("--mount", true), ("--net", true), ("--json", false), ("--in-place", false), ("--dir", true)];
+const OPTIONS: [(&str, bool); 11] = [
+    ("--instance", true),
+    ("--mount", true),
+    ("--net", true),
+    ("--json", false),
+    ("--in-place", false),
+    ("--dir", true),
+    ("--out", true),
+    ("--timeout", true),
+    ("--ui", false),
+    ("--serve", false),
+    ("--status", false),
+];
+
+/// How long a file may take, in seconds, if nobody says anything else, and at most.
+pub const SECONDS: u32 = 10;
+const MOST_SECONDS: u32 = 3600;
 
 fn usage<T>(why: impl Into<String>) -> Result<T, Fail> {
     Err(Fail::Usage(why.into()))
@@ -142,6 +169,34 @@ impl Given {
         Ok(Options { share: self.option("--mount").map(PathBuf::from), net })
     }
 
+    fn quarantine(&mut self) -> Result<Command, Fail> {
+        let file = self.word("검역할 파일")?.into();
+        let Some(out) = self.path("--out") else { return usage("--out 뒤에 사본의 이름을 적어 주세요. .pdf나 .png로 끝나야 합니다.") };
+        let ending = out.extension().unwrap_or_default().to_ascii_lowercase();
+        let pdf = match ending.to_str() {
+            Some("pdf") => true,
+            Some("png") => false,
+            _ => return usage("사본은 .pdf나 .png로만 만들 수 있습니다."),
+        };
+        let seconds = match self.option("--timeout") {
+            None => SECONDS,
+            Some(s) => match s.to_str().and_then(|s| s.parse().ok()).filter(|s| (1..=MOST_SECONDS).contains(s)) {
+                Some(s) => s,
+                None => return usage(format!("--timeout은 1부터 {MOST_SECONDS}까지의 초입니다.")),
+            },
+        };
+        Ok(Command::Quarantine { file, out, pdf, seconds, json: self.flag("--json") })
+    }
+
+    fn drop(&mut self) -> Result<Command, Fail> {
+        match (self.flag("--ui"), self.flag("--serve"), self.flag("--status")) {
+            (true, false, false) => Ok(Command::DropWindow),
+            (false, true, false) => Ok(Command::DropServer),
+            (false, false, true) => Ok(Command::DropStatus { json: self.flag("--json") }),
+            _ => usage("`drop`에는 --ui, --serve, --status 가운데 하나를 붙여 주세요."),
+        }
+    }
+
     fn path(&mut self, name: &str) -> Option<PathBuf> {
         self.option(name).map(PathBuf::from)
     }
@@ -189,6 +244,8 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, Fail> {
             Command::Install { to }
         }
         "uninstall" => Command::Uninstall,
+        "quarantine" => g.quarantine()?,
+        "drop" => g.drop()?,
         SERVE => Command::Serve(g.machine()?),
         _ => return usage(format!("{}: 모르는 명령입니다.", what.to_string_lossy())),
     };
@@ -227,13 +284,14 @@ mod tests {
 
     #[test]
     fn mistakes_are_seen() {
-        for line in ["", "frobnicate", "snap", "snap a b", "snap 처음", "up --net wifi", "up --mount", "up x", "up --json", "down --net user", "status --json --json", "install --in-place --dir x", "up -- x"] {
+        for line in ["", "frobnicate", "snap", "snap a b", "snap 처음", "up --net wifi", "up --mount", "up x", "up --json", "down --net user", "status --json --json", "install --in-place --dir x", "up -- x", "quarantine a", "quarantine --out x.pdf", "quarantine a --out x.exe", "quarantine a --out pdf",
+            "quarantine a --out x.pdf --timeout 0", "quarantine a --out x.pdf --timeout 1.5", "quarantine a --out x.pdf --net user", "drop", "drop --ui --serve", "drop --serve --json", "drop x --status"] {
             assert!(read(&line.split_whitespace().collect::<Vec<_>>()).is_none(), "{line}");
         }
         for name in ["..", "a/b", "", "A", "a b", "-x", "con", "lpt1", "base", &"x".repeat(33)] {
             assert!(read(&["up", "--instance", name]).is_none(), "{name}");
         }
-        for line in ["up --net user --mount x --instance com10", "snap v1.0", "install --dir x", "help", "--version", "status"] {
+        for line in ["up --net user --mount x --instance com10", "snap v1.0", "install --dir x", "help", "--version", "status", "quarantine a --out x.PDF --timeout 30 --json", "quarantine --out .x.png a", "drop --ui", "drop --serve", "drop --status --json"] {
             assert!(read(&line.split_whitespace().collect::<Vec<_>>()).is_some(), "{line}");
         }
     }

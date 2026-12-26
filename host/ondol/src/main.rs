@@ -4,6 +4,7 @@
 //! which talks to `ondold` in it. All commands talk to that process, and to nobody else.
 
 mod args;
+mod cell;
 mod client;
 mod daemon;
 mod doctor;
@@ -12,8 +13,12 @@ mod install;
 mod json;
 mod link;
 mod machine;
+mod paper;
 mod qemu;
+mod quarantine;
+mod report;
 mod session;
+mod warm;
 
 use args::{Args, Command};
 use folder::Folder;
@@ -104,6 +109,19 @@ fn run(a: Args) -> Result<u8, Fail> {
         }
         Command::Uninstall => {
             install::uninstall(&folder)?;
+            0
+        }
+        Command::Quarantine { file, out, pdf, seconds, json } => {
+            let time = std::time::Duration::from_secs(seconds.into());
+            quarantine::quarantine(&folder, &quarantine::Order { file: &file, out: &out, pdf, time }, json)
+        }
+        Command::DropWindow => return Err(Fail::Usage("창은 Windows에만 있습니다. 여기서는 `ondol quarantine 파일 --out 사본.pdf`를 써 주세요.".into())),
+        Command::DropServer => {
+            warm::serve(&folder)?;
+            0
+        }
+        Command::DropStatus { json } => {
+            warm::status(&folder, json);
             0
         }
         Command::Serve(options) => daemon::serve(&folder, name, options),

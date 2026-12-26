@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 const HOME: &str = "/root";
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-/// From SIGHUP to SIGKILL, when nobody is there any more for whom it runs.
-const GRACE: Duration = Duration::from_secs(1);
+/// From SIGHUP to SIGKILL, when nobody is there any more for whom it runs. A program that only notes the signal and goes on
+/// with a nap of a second must have the time to wake up and tidy up.
+const GRACE: Duration = Duration::from_secs(4);
 const SIGHUP: i32 = 1;
 const SIGCONT: i32 = 18;
 
