@@ -66,6 +66,7 @@ extern "C" fn kernel_main(boot_pa: u64, start_info: u64) -> ! {
 /// The rest of the start needs to sleep, so it runs as a task.
 fn bring_up() -> ! {
     drivers::init();
+    drivers::channels();
     #[cfg(feature = "selftest")]
     selftest::run();
     #[cfg_attr(feature = "selftest", allow(unreachable_code))]

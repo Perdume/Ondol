@@ -5,6 +5,7 @@ mod pci;
 mod test;
 mod virtio;
 mod virtio_blk;
+mod virtio_console;
 mod virtio_net;
 
 #[cfg(feature = "selftest")]
@@ -18,6 +19,7 @@ use core::fmt;
 use ondol_fs::{Disk, Io};
 pub use virtio_blk::Call;
 use virtio_blk::{Device, Op};
+pub use virtio_console::{Port, init as channels, port};
 pub use virtio_net::network_card;
 
 /// The device number of a disk: this, and 16 for each one before it plus the number of the partition.
@@ -174,9 +176,10 @@ pub fn root_disk() -> (Partition, bool) {
         return (DISKS[0][1].expect("the first disk has no partition for the system"), false);
     };
     let p = disk(r.minor).expect("there is no such partition as the command line has for the system");
-    let last = r.first.checked_add(r.blocks).filter(|n| *n <= p.blocks);
+    let Some((first, blocks)) = r.part else { return (p, true) };
+    let last = first.checked_add(blocks).filter(|n| *n <= p.blocks);
     assert!(last.is_some(), "the partition for the system is smaller than the command line says");
-    (Partition { minor: r.minor / MINORS * MINORS + IN_A_SLOT, first: p.first + r.first, blocks: r.blocks, ..p }, true)
+    (Partition { minor: r.minor / MINORS * MINORS + IN_A_SLOT, first: p.first + first, blocks, ..p }, true)
 }
 
 /// The disk or partition with this number.

@@ -8,6 +8,7 @@
 pub mod abi;
 mod block;
 mod cgroup;
+mod channel;
 mod dev;
 mod disk;
 pub mod epoll;

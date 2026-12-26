@@ -1,11 +1,11 @@
 //! Root filesystem builder: formats the partition and fills it (docs/FS.md section 7).
 
-use ondol_fs::{BLOCK, Disk, Errno, Event, Format, Fs, Host, Ino, Io, Limits, Lock, Page, ROOT, S_IFBLK, S_IFCHR, S_IFREG};
+use ondol_fs::{BLOCK, Disk, Errno, Event, Format, Fs, Host, Ino, Io, Limits, Lock, Page, ROOT, S_IFBLK, S_IFCHR, S_IFREG, SetAttr};
 use std::cell::UnsafeCell;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -185,32 +185,129 @@ type RootFs<'a> = Fs<Tool, Partition<'a>>;
 /// directories and devices and then `files`, given as (path in the guest, path here), and symbolic `links`.
 pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, PathBuf)], links: &[(String, &str)]) -> io::Result<()> {
     let part = Partition { image, first: first_block, blocks };
-    format(&part)?;
+    format(&part, Format::default())?;
     let (fs, _) = RootFs::mount(part, LIMITS).map_err(|e| failed("mounting", e))?;
+    standard(&fs, |path| files.iter().any(|(dest, _)| dest == path))?;
+    for (path, target) in links {
+        at(&fs, path, |fs, dir, name| fs.symlink(dir, name, target.as_bytes(), 0, 0).map(drop))?;
+    }
+    for (dest, src) in files {
+        bring(&fs, dest, src, 0o755)?;
+    }
+    fs.unmount().map_err(|e| failed("finishing", e))
+}
 
+/// What every system has. `has` says which files the caller brings.
+fn standard(fs: &RootFs, has: impl Fn(&str) -> bool) -> io::Result<()> {
     for (path, mode) in DIRS {
-        at(&fs, path, |fs, dir, name| fs.mkdir(dir, name, mode, 0, 0).map(drop))?;
+        at(fs, path, |fs, dir, name| fs.mkdir(dir, name, mode, 0, 0).map(drop))?;
     }
     for (path, mode, major, minor) in DEVICES {
-        let make = |fs: &RootFs, dir, name: &[u8]| fs.create(dir, name, S_IFCHR | mode, major << 8 | minor, 0, 0);
-        at(&fs, path, |fs, dir, name| make(fs, dir, name).map(drop))?;
+        at(fs, path, |fs, dir, name| fs.create(dir, name, S_IFCHR | mode, major << 8 | minor, 0, 0).map(drop))?;
     }
     for (disk, part) in (0..DISKS).flat_map(|d| (0..=PARTITIONS).map(move |p| (d, p))) {
         let name = format!("/dev/vd{}{}", (b'a' + disk as u8) as char, if part == 0 { String::new() } else { part.to_string() });
         let rdev = DISK_MAJOR << 8 | disk * MINORS + part;
-        at(&fs, &name, |fs, dir, name| fs.create(dir, name, S_IFBLK | 0o600, rdev, 0, 0).map(drop))?;
+        at(fs, &name, |fs, dir, name| fs.create(dir, name, S_IFBLK | 0o600, rdev, 0, 0).map(drop))?;
     }
-    for (path, target) in LINKS.into_iter().chain(links.iter().map(|(path, to)| (path.as_str(), *to))) {
-        at(&fs, path, |fs, dir, name| fs.symlink(dir, name, target.as_bytes(), 0, 0).map(drop))?;
+    for (path, target) in LINKS {
+        at(fs, path, |fs, dir, name| fs.symlink(dir, name, target.as_bytes(), 0, 0).map(drop))?;
     }
-    for (path, content) in FILES {
-        if files.iter().all(|(dest, _)| dest != path) {
-            at(&fs, path, |fs, dir, name| put(fs, dir, name, 0o644, content.as_bytes()))?;
+    for (path, content) in FILES.into_iter().filter(|(path, _)| !has(path)) {
+        at(fs, path, |fs, dir, name| put(fs, dir, name, 0o644, content.as_bytes()))?;
+    }
+    Ok(())
+}
+
+fn bring(fs: &RootFs, dest: &str, src: &Path, mode: u32) -> io::Result<()> {
+    let content = std::fs::read(src).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
+    at(fs, dest, |fs, dir, name| put(fs, dir, name, mode, &content))
+}
+
+/// What a folder here has in it, by its path in the guest.
+#[derive(Default)]
+pub struct Tree {
+    dirs: Vec<(String, u32)>,
+    files: Vec<(String, u32, PathBuf)>,
+    links: Vec<(String, Vec<u8>)>,
+    /// How many blocks all of it takes, at the most.
+    blocks: u64,
+}
+
+impl Tree {
+    pub fn read(top: &Path) -> io::Result<Tree> {
+        let mut t = Tree::default();
+        t.walk(top, "")?;
+        Ok(t)
+    }
+
+    fn walk(&mut self, here: &Path, there: &str) -> io::Result<()> {
+        let mut names = std::fs::read_dir(here)?.map(|e| e.map(|e| e.file_name())).collect::<Result<Vec<_>, _>>()?;
+        names.sort();
+        // An entry is smaller than its name and 32 bytes, and blocks that split are half full.
+        let bytes: usize = names.iter().map(|n| n.len() + 32).sum();
+        self.blocks += (2 * bytes).div_ceil(BLOCK) as u64 + 2;
+        for name in names {
+            let (from, name) = (here.join(&name), name.to_str().ok_or_else(|| io::Error::other(format!("{name:?} is not UTF-8")))?);
+            let (path, m) = (format!("{there}/{name}"), from.symlink_metadata()?);
+            let mode = m.permissions().mode() & 0o7777;
+            if m.is_dir() {
+                self.dirs.push((path.clone(), mode));
+                self.walk(&from, &path)?;
+            } else if m.is_symlink() {
+                self.links.push((path, std::fs::read_link(&from)?.into_os_string().into_encoded_bytes()));
+                self.blocks += 1;
+            } else if m.is_file() {
+                let blocks = m.len().div_ceil(BLOCK as u64);
+                self.blocks += blocks + blocks / 512 + 3;
+                self.files.push((path, mode, from));
+            } else {
+                return Err(io::Error::other(format!("{}: neither file, folder nor link", from.display())));
+            }
         }
+        Ok(())
     }
-    for (dest, src) in files {
-        let content = std::fs::read(src).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", src.display())))?;
-        at(&fs, dest, |fs, dir, name| put(fs, dir, name, 0o755, &content))?;
+
+    fn has(&self, path: &str) -> bool {
+        self.files.iter().any(|(p, ..)| p == path)
+    }
+
+    /// How to format the place for it, and how many blocks that has to have.
+    pub fn format(&self) -> (Format, u64) {
+        // The smallest that there can be.
+        const JOURNAL: u32 = 256;
+        const LEAST: u64 = 1024;
+        let inodes = (self.dirs.len() + self.files.len() + self.links.len() + 256) as u32;
+        let own = u64::from(JOURNAL) + u64::from(inodes) / 16 + self.blocks / 32768 + 64;
+        (Format { journal: Some(JOURNAL), inodes: Some(inodes), ..Format::default() }, (self.blocks + own).max(LEAST))
+    }
+}
+
+/// The devices of the channels, by the number of the channel (docs/CHANNELS.md). CH1 is not for programs.
+const CHANNELS: [(&str, u32); 2] = [("/dev/ondol/ch0", 0), ("/dev/ondol/ch2", 2)];
+const CHANNEL_MAJOR: u32 = 240;
+
+/// The system for `ondol`: what every system has, the devices of the channels, and `tree`.
+pub fn build_base(image: &File, first_block: u64, blocks: u64, tree: &Tree) -> io::Result<()> {
+    let part = Partition { image, first: first_block, blocks };
+    format(&part, tree.format().0)?;
+    let (fs, _) = RootFs::mount(part, LIMITS).map_err(|e| failed("mounting", e))?;
+    standard(&fs, |path| tree.has(path))?;
+    for (path, n) in CHANNELS {
+        at(&fs, path, |fs, dir, name| fs.create(dir, name, S_IFCHR | 0o600, CHANNEL_MAJOR << 8 | n, 0, 0).map(drop))?;
+    }
+    for (path, mode) in &tree.dirs {
+        at(&fs, path, |fs, dir, name| match fs.lookup(dir, name) {
+            Ok((ino, _)) => fs.set_attr(ino, &SetAttr { mode: Some(*mode), ..SetAttr::default() }),
+            Err(Errno::ENOENT) => fs.mkdir(dir, name, *mode, 0, 0).map(drop),
+            Err(e) => Err(e),
+        })?;
+    }
+    for (path, target) in &tree.links {
+        at(&fs, path, |fs, dir, name| fs.symlink(dir, name, target, 0, 0).map(drop))?;
+    }
+    for (path, mode, src) in &tree.files {
+        bring(&fs, path, src, *mode)?;
     }
     fs.unmount().map_err(|e| failed("finishing", e))
 }
@@ -218,7 +315,7 @@ pub fn build(image: &File, first_block: u64, blocks: u64, files: &[(String, Path
 /// Formats the blocks and puts nothing in but these directories.
 pub fn build_empty(image: &File, first_block: u64, blocks: u64, dirs: &[&str]) -> io::Result<()> {
     let part = Partition { image, first: first_block, blocks };
-    format(&part)?;
+    format(&part, Format::default())?;
     if dirs.is_empty() {
         return Ok(());
     }
@@ -229,10 +326,10 @@ pub fn build_empty(image: &File, first_block: u64, blocks: u64, dirs: &[&str]) -
     fs.unmount().map_err(|e| failed("finishing", e))
 }
 
-fn format(part: &Partition) -> io::Result<()> {
+fn format(part: &Partition, options: Format) -> io::Result<()> {
     let mut uuid = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut uuid)?;
-    ondol_fs::format(part, &Format { uuid, now: Tool::now(), ..Format::default() })
+    ondol_fs::format(part, &Format { uuid, now: Tool::now(), ..options })
         .map_err(|e| failed(&format!("formatting {} blocks", part.blocks), e))
 }
 

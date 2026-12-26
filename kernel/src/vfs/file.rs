@@ -6,7 +6,7 @@ use super::path::{may, may_add};
 use super::place::{Place, Spot};
 use super::memfile::MemFile;
 use super::proc::{PNode, Pf};
-use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, block, dev, names};
+use super::{Found, Inode, Last, Locks, Names, Node, Stat, Target, block, channel, dev, names};
 use crate::errno::{Errno, Res};
 use crate::mm::memcg::Charge;
 use crate::mm::pieces::Pieces;
@@ -518,6 +518,7 @@ pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
         (S_IFCHR | S_IFBLK, _) if file.mount.has(NODEV) => Err(Errno::EACCES),
         (S_IFCHR, _) => match major(inode.rdev()) {
             1 => wrap(dev::open(minor(inode.rdev()), st)?),
+            channel::MAJOR => wrap(channel::open(minor(inode.rdev()), st)?),
             4 | 5 | tty::pty::MAJOR => wrap(tty::open(major(inode.rdev()), minor(inode.rdev()), flags)?),
             _ => Err(Errno::ENXIO),
         },

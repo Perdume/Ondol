@@ -3,14 +3,13 @@
 //! Every descriptor has a buffer of its own for good, so frames are copied once on their way in or out.
 //! The card interrupts us for what comes in, and for what has gone out only while frames wait for room.
 
-use super::virtio::{self, Bell, DEVICE_WRITES, Desc, Ring, Transport};
+use super::virtio::{self, Bell, Buffers, MAX_QUEUE, Transport};
 use crate::arch::irq_register;
-use crate::mm::frame::alloc_contig;
-use crate::mm::{PAGE, phys_to_virt};
 use crate::net::{self, Nic, Packet};
 use crate::sync::{KCell, Once};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 const DEVICES: [u16; 2] = [0x1000, 0x1041];
 
@@ -27,56 +26,16 @@ const LARGEST: usize = 1500;
 /// Frames that wait for room, at most.
 const BACKLOG: usize = 1000;
 
-/// A ring and the buffers of its descriptors.
-struct Queue {
-    ring: Ring,
-    at: *mut u8,
-    pa: u64,
-}
-
-// SAFETY: the buffers are in frames that belong to the queue for good.
-unsafe impl Send for Queue {}
-
-impl Queue {
-    fn new(ring: Ring) -> Option<Queue> {
-        let pa = alloc_contig((ring.size as usize * BUFFER).div_ceil(PAGE))?;
-        Some(Queue { ring, at: phys_to_virt(pa) as *mut u8, pa })
-    }
-
-    /// Hands buffer `i` to the card.
-    fn push(&mut self, i: u16, len: usize, flags: u16) {
-        let addr = self.pa + i as u64 * BUFFER as u64;
-        self.ring.describe(i, Desc { addr, len: len as u32, flags, next: 0 });
-        self.ring.push(i);
-    }
-
-    /// The next buffer that the card has given back, and how many bytes it says there are in it.
-    fn pop(&mut self) -> Option<(u16, usize)> {
-        let (i, len) = self.ring.pop()?;
-        assert!(i < self.ring.size as u32, "the network card gave back a buffer that it did not have: {i}");
-        Some((i as u16, (len as usize).min(BUFFER)))
-    }
-
-    /// A buffer that the card does not have.
-    fn buffer(&mut self, i: u16) -> &mut [u8] {
-        assert!(i < self.ring.size);
-        // SAFETY: inside our frames, and only the owner of the queue asks for buffers of its own.
-        unsafe { core::slice::from_raw_parts_mut(self.at.add(i as usize * BUFFER), BUFFER) }
-    }
-}
-
 struct Sending {
-    q: Queue,
+    q: Buffers,
     /// Buffers that the card does not have.
-    free: alloc::vec::Vec<u16>,
+    free: Vec<u16>,
     backlog: VecDeque<Packet>,
 }
 
 impl Sending {
     fn reap(&mut self) {
-        while let Some((i, _)) = self.q.pop() {
-            self.free.push(i);
-        }
+        self.q.reap(&mut self.free);
     }
 
     /// Gives a frame to the card. False if there is no room.
@@ -116,7 +75,7 @@ pub struct Card {
     transport: Transport,
     mac: [u8; 6],
     mtu: usize,
-    rx: KCell<Queue>,
+    rx: KCell<Buffers>,
     rx_bell: Bell,
     tx: KCell<Sending>,
     tx_bell: Bell,
@@ -154,13 +113,12 @@ fn start(t: Transport) -> Result<Card, &'static str> {
     let mtu = if features & MTU != 0 { (t.config.read::<u16>(10) as usize).clamp(68, LARGEST) } else { LARGEST };
     const NO_MEMORY: &str = "there is no memory for its buffers";
     let (ring, rx_bell) = t.queue(0, 2)?;
-    let mut rx = Queue::new(ring).ok_or(NO_MEMORY)?;
-    (0..rx.ring.size).for_each(|i| rx.push(i, BUFFER, DEVICE_WRITES));
-    rx.ring.publish();
+    let mut rx = Buffers::new(ring, MAX_QUEUE, BUFFER).ok_or(NO_MEMORY)?;
+    rx.offer_all();
     let (ring, tx_bell) = t.queue(1, 2)?;
-    let mut q = Queue::new(ring).ok_or(NO_MEMORY)?;
+    let mut q = Buffers::new(ring, MAX_QUEUE, BUFFER).ok_or(NO_MEMORY)?;
     q.ring.set_quiet(true);
-    let free = (0..q.ring.size).collect();
+    let free = q.all().collect();
     let tx = Sending { q, free, backlog: VecDeque::with_capacity(BACKLOG) };
     Ok(Card { transport: t, mac, mtu, rx: KCell::new(rx), rx_bell, tx: KCell::new(tx), tx_bell })
 }
@@ -220,7 +178,7 @@ impl Nic for Card {
             let (packet, ring) = self.rx.with(|q| {
                 let (i, len) = q.pop()?;
                 let packet = Packet::of(&q.buffer(i)[HEADER.min(len)..len]);
-                q.push(i, BUFFER, DEVICE_WRITES);
+                q.offer(i);
                 Some((packet, q.ring.publish()))
             })?;
             if ring {

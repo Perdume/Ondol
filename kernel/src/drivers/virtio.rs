@@ -4,6 +4,7 @@
 use super::pci::{self, Function};
 use crate::mm::frame::alloc_contig;
 use crate::mm::phys_to_virt;
+use alloc::vec::Vec;
 use core::cell::Cell;
 use core::sync::atomic::{Ordering, fence};
 
@@ -242,6 +243,7 @@ pub struct Ring {
     published: u16,
     /// Requests ever taken out.
     reaped: u16,
+    quiet: bool,
 }
 
 // SAFETY: the pointers lead to frames that belong to the ring for good.
@@ -264,6 +266,7 @@ impl Ring {
             pushed: 0,
             published: 0,
             reaped: 0,
+            quiet: false,
         };
         Some((ring, [pa, avail, used]))
     }
@@ -304,11 +307,15 @@ impl Ring {
         }
     }
 
+    /// Has the device finished a request that has not been taken out yet?
+    pub fn is_finished(&self) -> bool {
+        // SAFETY: the index field of the used ring.
+        self.reaped != unsafe { self.used.add(1).read_volatile() }
+    }
+
     /// Takes the next finished request out: its first descriptor, and how much the device has written.
     pub fn pop(&mut self) -> Option<(u32, u32)> {
-        // SAFETY: the index field of the used ring.
-        let done = unsafe { self.used.add(1).read_volatile() };
-        if self.reaped == done {
+        if !self.is_finished() {
             return None;
         }
         fence(Ordering::SeqCst);
@@ -330,5 +337,75 @@ impl Ring {
         // SAFETY: the flags of the available ring.
         unsafe { self.avail.write_volatile(quiet as u16) };
         fence(Ordering::SeqCst);
+        self.quiet = quiet;
+    }
+
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
+    }
+}
+
+/// A ring whose descriptors have a buffer each, for good. What goes through is copied once.
+pub struct Buffers {
+    pub ring: Ring,
+    count: u16,
+    bytes: usize,
+    at: *mut u8,
+    pa: u64,
+}
+
+// SAFETY: the buffers are in frames that belong to the ring for good.
+unsafe impl Send for Buffers {}
+
+impl Buffers {
+    /// So many buffers of so many bytes, but not more than the ring has descriptors.
+    pub fn new(ring: Ring, count: u16, bytes: usize) -> Option<Buffers> {
+        let count = count.min(ring.size);
+        let pa = alloc_contig((count as usize * bytes).div_ceil(PAGE))?;
+        Some(Buffers { ring, count, bytes, at: phys_to_virt(pa) as *mut u8, pa })
+    }
+
+    pub fn all(&self) -> core::ops::Range<u16> {
+        0..self.count
+    }
+
+    /// Hands buffer `i` to the device, of which `len` bytes count.
+    pub fn push(&mut self, i: u16, len: usize, flags: u16) {
+        assert!(i < self.count && len <= self.bytes);
+        let addr = self.pa + (i as usize * self.bytes) as u64;
+        self.ring.describe(i, Desc { addr, len: len as u32, flags, next: 0 });
+        self.ring.push(i);
+    }
+
+    /// Hands all of a buffer to the device, for it to write there.
+    pub fn offer(&mut self, i: u16) {
+        self.push(i, self.bytes, DEVICE_WRITES);
+    }
+
+    /// Hands over every buffer, before the device has seen any.
+    pub fn offer_all(&mut self) {
+        self.all().for_each(|i| self.offer(i));
+        self.ring.publish();
+    }
+
+    /// The next buffer that the device has given back, and how many bytes it says there are in it.
+    pub fn pop(&mut self) -> Option<(u16, usize)> {
+        let (i, len) = self.ring.pop()?;
+        assert!(i < self.count as u32, "a device gave back a buffer that it did not have: {i}");
+        Some((i as u16, (len as usize).min(self.bytes)))
+    }
+
+    /// Moves all buffers that the device has given back to `free`.
+    pub fn reap(&mut self, free: &mut Vec<u16>) {
+        while let Some((i, _)) = self.pop() {
+            free.push(i);
+        }
+    }
+
+    /// A buffer that the device does not have.
+    pub fn buffer(&mut self, i: u16) -> &mut [u8] {
+        assert!(i < self.count);
+        // SAFETY: inside our frames, and only the owner of the ring asks for buffers of its own.
+        unsafe { core::slice::from_raw_parts_mut(self.at.add(i as usize * self.bytes), self.bytes) }
     }
 }
