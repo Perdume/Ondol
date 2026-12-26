@@ -71,16 +71,24 @@ fn check(ok: BOOL) -> Result<()> {
     if ok == 0 { Err(last()) } else { Ok(()) }
 }
 
-fn status(s: NTSTATUS) -> Result<()> {
+/// What the kernel says, in the words of the rest of Windows. It does not leave them for GetLastError.
+fn error(s: NTSTATUS) -> io::Error {
+    // SAFETY: looks into a table.
+    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(s) } as i32)
+}
+
+fn code(s: NTSTATUS) -> Errno {
     match s {
-        s if s >= 0 => Ok(()),
         // The table of Windows says "access denied" for these.
-        STATUS_DELETE_PENDING => Err(EBUSY),
-        STATUS_FILE_IS_A_DIRECTORY => Err(Errno::EISDIR),
-        STATUS_NOT_A_DIRECTORY => Err(Errno::ENOTDIR),
-        // SAFETY: looks into a table.
-        s => Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(s) } as i32).into()),
+        STATUS_DELETE_PENDING => EBUSY,
+        STATUS_FILE_IS_A_DIRECTORY => Errno::EISDIR,
+        STATUS_NOT_A_DIRECTORY => Errno::ENOTDIR,
+        s => error(s).into(),
     }
+}
+
+fn status(s: NTSTATUS) -> Result<()> {
+    if s < 0 { Err(code(s)) } else { Ok(()) }
 }
 
 /// Does the file system not know such a request, as opposed to refusing this one?
@@ -143,8 +151,8 @@ fn below<'a>(folder: &[u16], path: &'a [u16]) -> Option<&'a [u16]> {
 struct Handle(OwnedHandle);
 
 /// Opens a name in a folder, or the same thing once more if the name is empty.
-fn open(folder: Option<&Handle>, name: &[u16], access: i32, how: i32, options: i32) -> Result<Handle> {
-    let bytes = u16::try_from(size_of_val(name)).map_err(|_| ENAMETOOLONG)?;
+fn open(folder: Option<&Handle>, name: &[u16], access: i32, how: i32, options: i32) -> std::result::Result<Handle, NTSTATUS> {
+    let bytes = u16::try_from(size_of_val(name)).map_err(|_| STATUS_NAME_TOO_LONG)?;
     let mut name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
     let mut what = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
@@ -155,19 +163,24 @@ fn open(folder: Option<&Handle>, name: &[u16], access: i32, how: i32, options: i
         ..Default::default()
     };
     let (mut h, mut done) = (null_mut(), IO_STATUS_BLOCK::default());
-    let options = options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_NO_RECALL;
+    // Windows refuses the last of these together with FILE_DIRECTORY_FILE. What has it is a new folder, the shared one
+    // itself, or one that `kind` has seen already.
+    let recall = if options & FILE_DIRECTORY_FILE == 0 { FILE_OPEN_NO_RECALL } else { 0 };
+    let options = options | FILE_SYNCHRONOUS_IO_NONALERT | recall;
     // SAFETY: everything that is pointed to lives until the call is over, and nothing goes on after it.
     let s = unsafe {
         NtCreateFile(&mut h, (access | SYNCHRONIZE) as u32, &mut what, &mut done, null_mut(), FILE_ATTRIBUTE_NORMAL as u32, SHARE_ALL as u32, how as u32, options as u32, null_mut(), 0)
     };
-    status(s)?;
+    if s < 0 {
+        return Err(s);
+    }
     // SAFETY: it is new, and nobody else knows it.
     Ok(Handle(unsafe { OwnedHandle::from_raw_handle(h) }))
 }
 
 /// As above, and what leads elsewhere is only opened itself.
 fn open_in(folder: &Handle, name: &[u16], access: i32, how: i32, options: i32) -> Result<Handle> {
-    open(Some(folder), name, access, how, options | FILE_OPEN_REPARSE_POINT)
+    open(Some(folder), name, access, how, options | FILE_OPEN_REPARSE_POINT).map_err(code)
 }
 
 /// A place in a file, in the words of ReadFile and WriteFile.
@@ -179,13 +192,13 @@ fn place(at: u64) -> OVERLAPPED {
 
 impl Handle {
     /// Where it is now.
-    fn path(&self, volume: i32) -> Result<Vec<u16>> {
+    fn path(&self, volume: i32) -> io::Result<Vec<u16>> {
         let mut b = vec![0u16; 512];
         loop {
             // SAFETY: there is room for as many characters as is said.
             let n = unsafe { GetFinalPathNameByHandleW(self.0.as_raw_handle(), b.as_mut_ptr(), b.len() as u32, (FILE_NAME_NORMALIZED | volume) as u32) } as usize;
             match n {
-                0 => return Err(last()),
+                0 => return Err(io::Error::last_os_error()),
                 n if n < b.len() => {
                     b.truncate(n);
                     return Ok(b);
@@ -390,7 +403,6 @@ pub struct Root(Arc<Share>);
 
 impl Root {
     pub fn open(folder: &Path) -> io::Result<(Root, Node)> {
-        let code = |e: Errno| if e == Errno::ENOTDIR { io::ErrorKind::NotADirectory.into() } else { io::Error::last_os_error() };
         // The way in which the kernel writes the path. Links in it are the choice of whoever shares the folder.
         let path: Vec<u16> = std::path::absolute(folder)?.as_os_str().encode_wide().collect();
         let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
@@ -403,19 +415,22 @@ impl Root {
             [&kernel[..], &path].concat()
         };
         let access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | LOOK;
-        // Nothing that could fail comes between the function of Windows and the error.
-        let root = open(None, &path, access, FILE_OPEN, FILE_DIRECTORY_FILE).map_err(code)?;
+        let refused = |s| if s == STATUS_NOT_A_DIRECTORY { io::ErrorKind::NotADirectory.into() } else { error(s) };
+        let root = open(None, &path, access, FILE_OPEN, FILE_DIRECTORY_FILE).map_err(refused)?;
         // Without a path nobody could say what is in the folder and what is not.
-        let volume = [VOLUME_NAME_DOS, VOLUME_NAME_GUID].into_iter().find(|v| root.path(*v).is_ok()).ok_or_else(io::Error::last_os_error)?;
-        let base = root.path(volume).map_err(code)?;
+        let (volume, base) = match root.path(VOLUME_NAME_DOS) {
+            Ok(base) => (VOLUME_NAME_DOS, base),
+            Err(_) => (VOLUME_NAME_GUID, root.path(VOLUME_NAME_GUID)?),
+        };
         let (mut serial, mut system) = (0, [0u16; 32]);
         // SAFETY: there is room for as many characters as is said, and nothing else is asked for.
         let ok = unsafe { GetVolumeInformationByHandleW(root.0.as_raw_handle(), null_mut(), 0, &mut serial, null_mut(), null_mut(), system.as_mut_ptr(), system.len() as u32) };
         let len = system.iter().position(|c| *c == 0).unwrap_or(0);
         let is_steady = ok != 0 && [text("NTFS"), text("ReFS")].iter().any(|s| s[..] == system[..len]);
-        let me = open_in(&root, &[], access, FILE_OPEN, FILE_DIRECTORY_FILE).map_err(code)?;
+        let me = open(Some(&root), &[], access, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT).map_err(refused)?;
         let share = Arc::new(Share { root, volume, base: Mutex::new(base), serial: is_steady.then_some(serial), slots: Mutex::default() });
-        let node = share.node(me, None).map_err(code)?;
+        // It can be looked at, so what is left is that it is a link, or in a cloud.
+        let node = share.node(me, None).map_err(|_| io::Error::other("링크이거나, 이 컴퓨터에 없고 클라우드에만 있는 폴더입니다"))?;
         Ok((Root(share), node))
     }
 

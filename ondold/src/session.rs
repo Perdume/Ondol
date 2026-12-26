@@ -272,7 +272,10 @@ fn become_program(o: &Open, files: &[OwnedFd; 3]) -> i32 {
     }
     let shell = [&b"-sh"[..]];
     let args = if o.args.is_empty() { &shell[..] } else { &o.args };
-    let own = [("HOME", HOME), ("PATH", PATH), ("USER", "root"), ("LOGNAME", "root"), ("SHELL", "/bin/sh"), ("PS1", "\\w # ")];
+    // After every prompt busybox asks the terminal where the cursor is. If that is row 1 and column 3 or 5, it takes the
+    // answer for the beginning of a key, and up to ten letters that come right behind it are lost (read_key.c of 1.38).
+    // So the prompt is longer than that in every folder.
+    let own = [("HOME", HOME), ("PATH", PATH), ("USER", "root"), ("LOGNAME", "root"), ("SHELL", "/bin/sh"), ("PS1", "ondol:\\w # ")];
     let mut env: Vec<Vec<u8>> = own.iter().map(|(k, v)| format!("{k}={v}").into()).collect();
     env.extend(o.env.iter().map(|e| e.to_vec()));
     let name = if o.args.is_empty() { b"sh" } else { args[0] };

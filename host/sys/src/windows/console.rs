@@ -68,7 +68,8 @@ impl Terminal {
     pub fn take() -> io::Result<Option<Terminal>> {
         let (Some(input), Some(output)) = (mode(INPUT), mode(OUTPUT)) else { return Ok(None) };
         let t = Terminal { input, output, typed: Mutex::default() };
-        let keys = input & !(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_QUICK_EDIT_MODE) as u32;
+        // The mouse stays with the window, for marking and copying. A program of the guest that wants it says so in its output.
+        let keys = input & !(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_MOUSE_INPUT) as u32;
         let keys = keys | (ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT) as u32;
         let words = output | (ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING | DISABLE_NEWLINE_AUTO_RETURN) as u32;
         // SAFETY: two consoles.
