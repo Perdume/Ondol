@@ -595,7 +595,29 @@ pub fn signal_pending() -> bool {
     }
     let (p, th) = (t.proc(), t.th());
     let wanted = th.awaited.load(SeqCst) | !th.blocked();
-    !th.parked.load(SeqCst) && (p.has(STOPPED) || (th.pending.bits() | p.pending.bits()) & wanted != 0)
+    let has_to_rest = || p.has(STOPPED) || is_frozen(p);
+    !th.parked.load(SeqCst) && (has_to_rest() || (th.pending.bits() | p.pending.bits()) & wanted != 0)
+}
+
+/// Does its cgroup want this process to rest? Then its threads wait at the edge of user mode, and every
+/// signal that does not end the process waits with them. docs/CONTAINERS.md, section 4.
+fn is_frozen(p: &Process) -> bool {
+    memcg::is_frozen(p.member.id())
+}
+
+/// Do all threads of this process do nothing, and will they do nothing but go back to user mode when they are
+/// let go on?
+pub fn rests(p: &Process) -> bool {
+    p.sig.with(|s| !s.threads.is_empty() && s.threads.iter().all(|t| t.th().rests.load(SeqCst)))
+}
+
+/// The cgroup of this process may have been frozen or thawed, or it may have come from another one.
+pub fn frost(p: &Process) {
+    if is_frozen(p) {
+        p.sig.with(|s| s.threads.iter().for_each(sched::interrupt));
+    } else {
+        p.resume.wake_all();
+    }
 }
 
 /// The running thread is going to die: long transfers need not finish.
@@ -787,6 +809,10 @@ fn settle(tf: &mut TrapFrame) -> bool {
         if is_doomed(&t) {
             return true;
         }
+        if is_frozen(p) && !fatal_pending() {
+            super::rest_until(&p.resume, || !is_frozen(p) || fatal_pending());
+            continue;
+        }
         if !p.has(STOPPED) && (th.pending.bits() | p.pending.bits()) & !th.blocked() == 0 {
             restart(tf, th, None);
             match th.saved_mask.swap(NO_MASK, Relaxed) {
@@ -803,7 +829,7 @@ fn settle(tf: &mut TrapFrame) -> bool {
                 if let Some(sig) = news {
                     exit::announce_stop(p, sig);
                 }
-                super::wait_killable(&p.resume, || (!th.halted.load(SeqCst)).then_some(()));
+                super::rest_until(&p.resume, || !th.halted.load(SeqCst));
             }
             Next::Handle(info, act) => {
                 restart(tf, th, Some(act.flags));

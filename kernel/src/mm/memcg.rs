@@ -25,7 +25,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ptr::null_mut;
-use core::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use core::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64};
 
 /// The root included. The number has to fit into 12 bits of a swap slot.
@@ -129,6 +129,8 @@ pub struct Cgroup {
     procs: AtomicU64,
     /// Not removed.
     online: AtomicBool,
+    /// Its processes are to rest: `cgroup.freeze`. Changes with `GROUPS` locked.
+    freeze: AtomicBool,
     /// The controllers that the groups right below this one have: `cgroup.subtree_control`. Changes with
     /// `GROUPS` locked.
     down: AtomicU8,
@@ -141,6 +143,8 @@ static ROOT: Once<Arc<Cgroup>> = Once::new();
 static AT: [AtomicPtr<Cgroup>; MAX_GROUPS] = [const { AtomicPtr::new(null_mut()) }; MAX_GROUPS];
 /// The number of the group above.
 static PARENT: [AtomicU16; MAX_GROUPS] = [const { AtomicU16::new(0) }; MAX_GROUPS];
+/// Is the group frozen, by itself or by one above? Changes with `GROUPS` locked.
+static FROZEN: [AtomicBool; MAX_GROUPS] = [const { AtomicBool::new(false) }; MAX_GROUPS];
 
 /// Before the first process.
 pub fn init() {
@@ -162,6 +166,11 @@ pub fn is_within(mut id: u32, top: u32) -> bool {
         id = PARENT[id as usize].load(Relaxed) as u32;
     }
     id == top
+}
+
+/// Do the processes of this group have to rest?
+pub fn is_frozen(id: u32) -> bool {
+    FROZEN[id as usize].load(SeqCst)
 }
 
 impl Cgroup {
@@ -187,6 +196,7 @@ impl Cgroup {
             own: none(),
             procs: none(),
             online: AtomicBool::new(true),
+            freeze: AtomicBool::new(false),
             down: AtomicU8::new(0),
         }
     }
@@ -206,6 +216,11 @@ impl Cgroup {
     /// The group that this one is in. None for the root.
     pub fn above(&self) -> Option<&Arc<Cgroup>> {
         self.parent.as_ref()
+    }
+
+    /// What was written to `cgroup.freeze`, whatever the groups above say.
+    pub fn is_to_freeze(&self) -> bool {
+        self.freeze.load(Relaxed)
     }
 
     pub fn name(&self) -> &str {
@@ -746,6 +761,7 @@ mod tree {
             };
             let g = Arc::new(Cgroup::new(id as u32, last + 1, own_name, Some(parent.clone())));
             PARENT[id].store(parent.id as u16, Relaxed);
+            FROZEN[id].store(FROZEN[parent.id as usize].load(Relaxed), SeqCst);
             AT[id].store(Arc::as_ptr(&g).cast_mut(), Release);
             all[id] = Some(g.clone());
             Ok(g)
@@ -844,6 +860,21 @@ mod tree {
         })
     }
 
+    /// Says whether the processes in this group and below it are to rest. It is for the caller to tell them
+    /// (`signal::frost`).
+    pub fn freeze(g: &Cgroup, on: bool) -> Res<()> {
+        GROUPS.with(|all| {
+            if !g.online.load(Relaxed) {
+                return Err(Errno::ENODEV);
+            }
+            g.freeze.store(on, Relaxed);
+            for c in all.iter().flatten().filter(|c| is_within(c.id, g.id)) {
+                FROZEN[c.id as usize].store(c.chain().any(|a| a.freeze.load(Relaxed)), SeqCst);
+            }
+            Ok(())
+        })
+    }
+
     /// The groups right below this one: readdir.
     pub fn children(g: &Cgroup) -> Vec<Arc<Cgroup>> {
         GROUPS.with(|all| children_of(all, g).cloned().collect())
@@ -893,7 +924,7 @@ mod tree {
     }
 }
 
-pub use tree::{attach, children, create, descendants, hand_down, path, procs, remove, with_serial};
+pub use tree::{attach, children, create, descendants, freeze, hand_down, path, procs, remove, with_serial};
 
 // --- files --------------------------------------------------------------------------------------
 
