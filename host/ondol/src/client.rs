@@ -1,11 +1,12 @@
 //! What a command does: it finds the process in the background, or starts it, and asks it.
 
 use crate::args::{Options, SERVE};
+use crate::choice;
 use crate::daemon::{ANSWER_END, STARTED, TAKEN};
 use crate::folder::Folder;
 use crate::json::Json;
 use crate::link::{self, Hello, TROUBLE, WAIT};
-use crate::machine::{Accel, CHOICE, Net};
+use crate::machine::{Accel, Net};
 use crate::say;
 use ondol_proto::commands::{ask, tell};
 use ondol_proto::{Dec, Enc, Header};
@@ -14,7 +15,9 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read};
 use std::time::Duration;
 
-/// Until the process that somebody else has just started listens.
+/// As long as a process may take to be gone that has hung up.
+const ENDING: Duration = Duration::from_secs(2);
+/// Until the process that somebody else has just started listens, or the one that has the instance is gone.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 pub struct Connection {
@@ -25,10 +28,26 @@ pub struct Connection {
 impl Connection {
     /// None if the instance is not running.
     fn find(folder: &Folder, instance: &str) -> Result<Option<Connection>, String> {
-        let s = ondol_sys::connect(&folder.state(instance)).map_err(|e| format!("기계를 맡은 프로세스와 이어지지 않습니다: {e}"))?;
-        let Some(stream) = s else { return Ok(None) };
-        let hello = link::receive_hello(&stream)?;
-        Ok(Some(Connection { stream, hello }))
+        let place = folder.state(instance);
+        let mut found = Ok(None);
+        let answered = ondol_sys::wait_until(ENDING, || {
+            let stream = match ondol_sys::connect(&place) {
+                Ok(Some(s)) => s,
+                Ok(None) => return true,
+                Err(e) => {
+                    found = Err(format!("기계를 맡은 프로세스와 이어지지 않습니다: {e}"));
+                    return true;
+                }
+            };
+            match link::receive_hello(&stream) {
+                // It is just ending, and in a moment nobody will be there. Or it does not talk to this user.
+                Ok(None) => return false,
+                Ok(Some(hello)) => found = Ok(Some(Connection { stream, hello })),
+                Err(e) => found = Err(e),
+            }
+            true
+        });
+        if answered { found } else { Err("기계를 맡은 프로세스가 대답하지 않고 끊습니다. 다른 사용자의 기계일 수 있습니다.".into()) }
     }
 
     /// Starts the instance if it is not running. The second one says whether it was.
@@ -49,26 +68,25 @@ impl Connection {
         if options.net == Net::User {
             args.extend(["--net".into(), "user".into()]);
         }
-        let failed = |e: io::Error| format!("기계를 맡을 프로세스를 띄울 수 없습니다: {e}");
-        let mut answer = Vec::new();
-        BufReader::new(ondol_sys::start_background(&args, &["PATH", CHOICE]).map_err(failed)?).read_until(ANSWER_END, &mut answer).map_err(failed)?;
-        answer.pop_if(|c| *c == ANSWER_END);
-        let answer = String::from_utf8_lossy(&answer);
-        match &*answer {
-            STARTED | TAKEN => {}
-            "" => return Err("기계를 맡을 프로세스가 말없이 끝났습니다.".into()),
-            why => return Err(why.into()),
-        }
-        let (mut c, mut why) = (None, String::new());
+        let mut result = Err("켜진 기계가 다시 사라졌습니다.".into());
         ondol_sys::wait_until(PATIENCE, || {
+            let was_there = match start(&args) {
+                Ok(taken) => taken,
+                Err(e) => {
+                    result = Err(e);
+                    return true;
+                }
+            };
             match Connection::find(folder, instance) {
-                Ok(found) => c = found,
-                // It may be the one that is just ending.
-                Err(e) => why = e,
+                Ok(Some(c)) => result = Ok((c, was_there)),
+                // Whoever has the instance is just ending, or does not listen yet.
+                Ok(None) if was_there => return false,
+                Ok(None) => {}
+                Err(e) => result = Err(e),
             }
-            c.is_some()
+            true
         });
-        c.map(|c| (c, answer == TAKEN)).ok_or_else(|| if why.is_empty() { "켜진 기계가 다시 사라졌습니다.".into() } else { why })
+        result
     }
 
     /// For commands that do not care what the machine is like.
@@ -101,6 +119,21 @@ impl Connection {
     /// The error number in the answer. 0: it worked.
     fn ask_to_do(&self, kind: u8, body: Enc) -> Result<u32, String> {
         Dec::new(&self.ask(kind, body, tell::DONE)?).u32().map_err(|_| strange())
+    }
+}
+
+/// Starts the process that is to have the instance, and waits until the machine is up. True if another process has the
+/// instance.
+fn start(args: &[OsString]) -> Result<bool, String> {
+    let failed = |e: io::Error| format!("기계를 맡을 프로세스를 띄울 수 없습니다: {e}");
+    let mut answer = Vec::new();
+    BufReader::new(ondol_sys::start_background(args, &["PATH", choice::VARIABLE]).map_err(failed)?).read_until(ANSWER_END, &mut answer).map_err(failed)?;
+    answer.pop_if(|c| *c == ANSWER_END);
+    match &*String::from_utf8_lossy(&answer) {
+        STARTED => Ok(false),
+        TAKEN => Ok(true),
+        "" => Err("기계를 맡을 프로세스가 말없이 끝났습니다.".into()),
+        why => Err(why.into()),
     }
 }
 

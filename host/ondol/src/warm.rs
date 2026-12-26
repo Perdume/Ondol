@@ -2,6 +2,7 @@
 //! file it is killed. Then the next one is started.
 
 use crate::cell::{self, NotReady, words};
+use crate::choice;
 use crate::folder::Folder;
 use crate::json::Json;
 use crate::link::{self, Hello};
@@ -119,7 +120,7 @@ impl Warmer {
     pub fn keep_trying(&self, folder: &Folder) {
         loop {
             let missing = folder.missing();
-            let r = if missing.is_empty() { Engine::find(folder).and_then(|e| self.keep(folder, &e)) } else { Err(missing.join(" ")) };
+            let r = if missing.is_empty() { choice::choose(folder).and_then(|c| self.keep(folder, &c.engine)) } else { Err(missing.join(" ")) };
             let Err(why) = r else { return };
             let mut st = self.lock();
             st.trouble = Some(why);
@@ -155,7 +156,7 @@ impl Warmer {
                 st = self.changed.wait_timeout(st, LOOK).unwrap_or_else(PoisonError::into_inner).0;
             }
             drop(st);
-            match cell::boot(folder, engine) {
+            match cell::boot(folder, engine, cell::BOOT) {
                 Ok(m) => {
                     failures = 0;
                     self.lock().ready = Some(m);
@@ -189,7 +190,7 @@ pub fn serve(folder: &Folder) -> Result<(), String> {
     if !missing.is_empty() {
         return Err(missing.join(" "));
     }
-    let engine = Engine::find(folder)?;
+    let engine = choice::choose(folder)?.engine;
     let door = cell::door(folder);
     let bad = |e: io::Error| format!("{}에서 기다릴 수 없습니다: {e}", door.display());
     std::fs::create_dir_all(door.parent().unwrap_or(&door)).map_err(bad)?;

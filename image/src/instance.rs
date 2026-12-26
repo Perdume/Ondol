@@ -9,13 +9,17 @@ use std::io;
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
 const DATA: u64 = 8 << 30;
+/// Where a file takes as much of the disk as it is long: on the FAT and exFAT of a USB stick. A file of FAT32 cannot be
+/// longer than 4 GiB anyway.
+const DATA_IF_WHOLE: u64 = 1 << 30;
 const SWAP: u64 = 128 * MIB;
 /// In the place of the partition table until everything else is there.
 const UNFINISHED: &[u8] = b"Ondol is not done with this disk";
 
 /// Makes the disk if the file is empty, or if somebody was interrupted while making it. Nobody else may be at it.
-/// A file with something else in it is left alone, and is an error of the kind `InvalidData`.
-pub fn prepare(image: &File) -> io::Result<()> {
+/// A file with something else in it is left alone, and is an error of the kind `InvalidData`. `sparse`: only what is
+/// written to it takes place on the disk.
+pub fn prepare(image: &File, sparse: bool) -> io::Result<()> {
     let mut first = [0; SECTOR as usize];
     if image.metadata()?.len() > 0 {
         let whole = read_at(image, &mut first, 0).is_ok();
@@ -31,13 +35,13 @@ pub fn prepare(image: &File) -> io::Result<()> {
     first[..UNFINISHED.len()].copy_from_slice(UNFINISHED);
     write_at(image, &first, 0)?;
     image.sync_all()?;
-    make(image)
+    make(image, if sparse { DATA } else { DATA_IF_WHOLE })
 }
 
-fn make(image: &File) -> io::Result<()> {
+fn make(image: &File, size: u64) -> io::Result<()> {
     let (swap, data) = (MIB, MIB + SWAP);
-    image.set_len(data + DATA)?;
-    rootfs::build_empty(image, data / PAGE, DATA / PAGE, &[])?;
+    image.set_len(data + size)?;
+    rootfs::build_empty(image, data / PAGE, size / PAGE, &[])?;
     // What mkswap writes: version 1, the last page, no bad ones, and the magic at the end of the page.
     let mut header = [0; PAGE as usize];
     header[1024..1028].copy_from_slice(&1u32.to_le_bytes());
@@ -45,7 +49,7 @@ fn make(image: &File) -> io::Result<()> {
     header[PAGE as usize - 10..].copy_from_slice(b"SWAPSPACE2");
     write_at(image, &header, swap)?;
     image.sync_all()?;
-    write_at(image, &layout::table(&[(data, DATA), (swap, SWAP)]), 0)?;
+    write_at(image, &layout::table(&[(data, size), (swap, SWAP)]), 0)?;
     image.sync_all()
 }
 
@@ -79,11 +83,11 @@ mod tests {
     #[test]
     fn a_disk_is_made_once() {
         let t = Temporary::new("once");
-        prepare(&t.1).unwrap();
+        prepare(&t.1, true).unwrap();
         let first = sector(&t.1);
         assert!(layout::is_ours(&first));
         write_at(&t.1, b"mine", MIB + SWAP + DATA - 4096).unwrap();
-        prepare(&t.1).unwrap();
+        prepare(&t.1, true).unwrap();
         let mut b = [0; 4];
         read_at(&t.1, &mut b, MIB + SWAP + DATA - 4096).unwrap();
         assert_eq!((&b, sector(&t.1)), (b"mine", first));
@@ -95,7 +99,7 @@ mod tests {
         write_at(&t.1, UNFINISHED, 0).unwrap();
         t.1.set_len(3 << 20).unwrap();
         write_at(&t.1, b"rest", 2 << 20).unwrap();
-        prepare(&t.1).unwrap();
+        prepare(&t.1, true).unwrap();
         let mut b = [1; 4];
         read_at(&t.1, &mut b, 2 << 20).unwrap();
         assert_eq!(b, [0; 4]);
@@ -103,11 +107,22 @@ mod tests {
     }
 
     #[test]
+    fn it_is_smaller_where_all_of_it_takes_place() {
+        let t = Temporary::new("whole");
+        prepare(&t.1, false).unwrap();
+        assert!(layout::is_ours(&sector(&t.1)));
+        assert_eq!(t.1.metadata().unwrap().len(), MIB + SWAP + DATA_IF_WHOLE);
+        // It keeps its size wherever it goes.
+        prepare(&t.1, true).unwrap();
+        assert_eq!(t.1.metadata().unwrap().len(), MIB + SWAP + DATA_IF_WHOLE);
+    }
+
+    #[test]
     fn what_is_not_ours_stays() {
         for content in [&b"x"[..], &[7; 5000], &[0; 512]] {
             let t = Temporary::new("other");
             write_at(&t.1, content, 0).unwrap();
-            assert_eq!(prepare(&t.1).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(prepare(&t.1, true).unwrap_err().kind(), io::ErrorKind::InvalidData);
             assert_eq!(std::fs::read(&t.0).unwrap(), content);
         }
     }

@@ -4,9 +4,9 @@
 //! both are believed to come from an enemy: a byte that is not what it has to be ends it.
 
 use crate::cell::{self, Cell, NotReady, Stop};
+use crate::choice;
 use crate::folder::Folder;
 use crate::json::Json;
-use crate::machine::Engine;
 use crate::paper::{self, Paper, Sheet};
 use crate::report::Report;
 use crate::say;
@@ -170,8 +170,8 @@ fn start(folder: &Folder, told: &mut Told) -> Result<Cell, Fail> {
     if !missing.is_empty() {
         return Err(Fail::Trouble(missing.join(" ")));
     }
-    let engine = Engine::find(folder).map_err(Fail::Trouble)?;
-    match cell::boot(folder, &engine) {
+    let engine = choice::choose(folder).map_err(Fail::Trouble)?.engine;
+    match cell::boot(folder, &engine, cell::BOOT) {
         Ok(m) => Ok(Cell::own(m)),
         Err(NotReady::Failed(why)) => Err(Fail::Trouble(why)),
         Err(NotReady::Strange(pid)) => {

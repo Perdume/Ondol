@@ -1,10 +1,11 @@
 //! Linux.
 
 use crate::Event;
-use std::ffi::{CString, OsStr, c_char, c_int, c_ulong, c_void};
+use std::ffi::{CString, OsStr, OsString, c_char, c_int, c_ulong, c_void};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, Read, Write};
 use std::net::Shutdown;
+use std::os::unix::ffi::OsStringExt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -25,6 +26,8 @@ const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
 const LOCK_EX: c_int = 2;
 const LOCK_NB: c_int = 4;
+const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
+const EXFAT_SUPER_MAGIC: u64 = 0x2011_bab0;
 const PR_SET_PDEATHSIG: c_int = 1;
 const PR_SET_SECCOMP: c_int = 22;
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
@@ -64,6 +67,7 @@ unsafe extern "C" {
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> c_int;
     fn flock(fd: c_int, how: c_int) -> c_int;
+    fn fstatfs(fd: c_int, about: *mut u64) -> c_int;
     fn prctl(what: c_int, ...) -> c_int;
     fn fork() -> c_int;
     fn setsid() -> c_int;
@@ -454,9 +458,12 @@ pub fn lock(f: &File) -> io::Result<bool> {
     }
 }
 
-/// Only what has been written takes place on the disk. Here all files are like that.
-pub fn make_sparse(_: &File) -> io::Result<()> {
-    Ok(())
+/// Only what has been written takes place on the disk. Here all files are like that, except on FAT and exFAT: false.
+pub fn make_sparse(f: &File) -> io::Result<bool> {
+    let mut about = [0u64; 32];
+    // SAFETY: an open file, and more room than `struct statfs` needs, which begins with the kind of the file system.
+    check(unsafe { fstatfs(f.as_raw_fd(), about.as_mut_ptr()) })?;
+    Ok(!matches!(about[0], MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC))
 }
 
 /// The path without links in it, as people write it.
@@ -547,6 +554,11 @@ pub fn is_program(path: &Path) -> bool {
 
 /// Has to be called once, at the beginning of the program.
 pub fn begin() {}
+
+/// Its name, to tell it from others.
+pub fn computer() -> OsString {
+    std::fs::read("/proc/sys/kernel/hostname").map(OsString::from_vec).unwrap_or_default()
+}
 
 /// Can programs use here what the processor has for virtual machines? If not, the error says why.
 pub fn can_virtualize() -> io::Result<()> {

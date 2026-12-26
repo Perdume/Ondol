@@ -1,5 +1,6 @@
 //! `ondol doctor`: how Ondol runs on this computer, and what is missing.
 
+use crate::choice;
 use crate::folder::Folder;
 use crate::json::Json;
 use crate::machine::{Accel, Engine};
@@ -9,13 +10,14 @@ use crate::say;
 /// Gives the exit code.
 pub fn doctor(folder: &Folder, json: bool) -> u8 {
     let mut problems = folder.missing();
-    let engine = Engine::find(folder).map_err(|e| problems.push(e)).ok();
-    let (accel, why) = engine.as_ref().map(Engine::accel).unzip();
+    let choice = choice::choose(folder).map_err(|e| problems.push(e)).ok();
+    let uses_qemu = choice.as_ref().is_some_and(|c| matches!(c.engine, Engine::Qemu(_)));
+    let (accel, why) = choice.map(|c| (c.accel, c.why)).unzip();
     let fast = matches!(accel, Some(Accel::Kvm | Accel::Whpx));
     // It is of interest even if it is not used.
     let qemu = Qemu::find(folder);
     let version = qemu.as_ref().map(Qemu::version);
-    if let (Some(Engine::Qemu(_)), Some(Err(e))) = (&engine, &version) {
+    if let (true, Some(Err(e))) = (uses_qemu, &version) {
         problems.push(e.clone());
     }
     let version = version.and_then(Result::ok);

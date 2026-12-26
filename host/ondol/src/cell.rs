@@ -2,6 +2,7 @@
 //! computer but one channel, and never sees a second file. It is this process's own, or one that `ondol drop --serve`
 //! has kept warm.
 
+use crate::choice;
 use crate::folder::{self, Folder};
 use crate::link::{self, HELLO};
 use crate::machine::{Disk, Engine, Machine, Net, Running};
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 const MEMORY_MIB: u32 = 176;
 const PROCESSORS: u32 = 2;
 /// Until the guest is ready. Without virtualization, on a busy computer, it may take a while.
-const BOOT: Duration = Duration::from_secs(45);
+pub const BOOT: Duration = Duration::from_secs(45);
 const PORT: &str = "ondol.ch2";
 
 /// What is said to `ondol drop --serve`, in frames, and what it says.
@@ -78,7 +79,7 @@ fn last_words(m: &Running) -> String {
 }
 
 /// A new machine, once it is ready. The thread that has started it has to stay.
-pub fn boot(folder: &Folder, engine: &Engine) -> Result<Running, NotReady> {
+pub fn boot(folder: &Folder, engine: &Engine, time: Duration) -> Result<Running, NotReady> {
     let m = Machine {
         folder: folder.root().into(),
         kernel: folder::KERNEL.into(),
@@ -90,7 +91,7 @@ pub fn boot(folder: &Folder, engine: &Engine) -> Result<Running, NotReady> {
         net: Net::None,
     };
     let mut m = engine.start(&m).map_err(|e| NotReady::Failed(format!("검역할 기계를 띄울 수 없습니다: {e}")))?;
-    let end = Instant::now() + BOOT;
+    let end = Instant::now() + time;
     let mut hello = [0; quarantine::HELLO.len()];
     let r = read(&m.ports[0], &mut hello, end);
     if r.is_ok() && hello == quarantine::HELLO {
@@ -98,11 +99,12 @@ pub fn boot(folder: &Folder, engine: &Engine) -> Result<Running, NotReady> {
     }
     let pid = m.process.as_ref().map_or(0, Child::pid);
     burn(&mut m);
+    choice::doubt(folder);
     // So that everything it has to say is here.
     std::thread::sleep(Duration::from_millis(20));
     Err(match r {
         Ok(()) => NotReady::Strange(pid),
-        Err(Stop::TimeIsUp) => NotReady::Failed(format!("검역할 기계가 {}초를 기다려도 대답이 없습니다.{}", BOOT.as_secs(), last_words(&m))),
+        Err(Stop::TimeIsUp) => NotReady::Failed(format!("검역할 기계가 {}초를 기다려도 대답이 없습니다.{}", time.as_secs(), last_words(&m))),
         Err(Stop::Gone) => NotReady::Failed(format!("검역할 기계가 켜지다가 멈췄습니다.{}", last_words(&m))),
     })
 }

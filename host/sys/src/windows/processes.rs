@@ -309,6 +309,15 @@ pub fn is_raised() -> bool {
     }) && kind == TokenElevationTypeFull
 }
 
+/// Its name, to tell it from others.
+pub fn computer() -> OsString {
+    let mut b = [0; MAX_COMPUTERNAME_LENGTH as usize + 1];
+    let mut n = b.len() as u32;
+    // SAFETY: room for as many characters as is said.
+    let ok = unsafe { GetComputerNameW(b.as_mut_ptr(), &mut n) } != 0;
+    OsString::from_wide(if ok { &b[..n as usize] } else { &[] })
+}
+
 /// Can programs use here what the processor has for virtual machines? If not, the error says why.
 pub fn can_virtualize() -> io::Result<()> {
     type GetCapability = unsafe extern "system" fn(u32, *mut u32, u32, *mut u32) -> i32;

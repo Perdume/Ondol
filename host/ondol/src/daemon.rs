@@ -6,9 +6,10 @@
 //! guest that does is not the guest that was started: the machine is killed.
 
 use crate::args::Options;
+use crate::choice;
 use crate::folder::{self, Folder};
 use crate::link::{self, Hello, TROUBLE, WAIT};
-use crate::machine::{Disk, Engine, Machine, Running};
+use crate::machine::{Disk, Machine, Running};
 use ondol_hostfs::Server;
 use ondol_proto::commands::{VERSION, WINDOW, ask, tell};
 use ondol_proto::{COMMANDS, Dec, Enc, FILES, Header, Inbox};
@@ -112,7 +113,9 @@ struct Wrong;
 struct Daemon {
     shared: Arc<Shared>,
     machine: Running,
-    folder: std::path::PathBuf,
+    root: Folder,
+    /// Is there while this process runs.
+    state: std::path::PathBuf,
     /// Locked for as long as this process has the instance.
     disk: File,
 }
@@ -127,8 +130,8 @@ fn open_disk(folder: &Folder, instance: &str) -> Result<Option<File>, String> {
     if !ondol_sys::lock(&f).map_err(bad)? {
         return Ok(None);
     }
-    ondol_sys::make_sparse(&f).map_err(bad)?;
-    ondol_image::instance::prepare(&f).map_err(bad)?;
+    let sparse = ondol_sys::make_sparse(&f).map_err(bad)?;
+    ondol_image::instance::prepare(&f, sparse).map_err(bad)?;
     Ok(Some(f))
 }
 
@@ -143,7 +146,7 @@ impl Daemon {
             }
         });
         heard.map_err(|e| format!("시그널을 받을 수 없습니다: {e}"))?;
-        let engine = Engine::find(folder)?;
+        let engine = choice::choose(folder)?.engine;
         let files = options.share.map(|p| Server::new(&p, ondol_sys::most_files().min(16 << 10) / 2).map_err(|e| format!("{}을(를) 나눌 수 없습니다: {e}", p.display())));
         let files = files.transpose()?;
         let Some(disk) = open_disk(folder, instance)? else { return Ok(None) };
@@ -176,7 +179,7 @@ impl Daemon {
         thread::spawn(move || accepting.accept(listener));
         thread::spawn(move || ends.iter().for_each(|()| drop(ending.power_off(0))));
         thread::spawn(move || write_all(to_guest, &port));
-        Ok(Some(Daemon { shared, machine, folder: state, disk }))
+        Ok(Some(Daemon { shared, machine, root: folder.clone(), state, disk }))
     }
 
     fn run(self, answer: impl Fn(&str)) -> u8 {
@@ -198,10 +201,11 @@ impl Daemon {
         };
         let _ = lock(&self.shared.machine).end();
         // From here on somebody else may have the instance.
-        let _ = std::fs::remove_dir_all(&self.folder);
+        let _ = std::fs::remove_dir_all(&self.state);
         drop(self.disk);
         self.shared.end(&why);
         if up.is_err() {
+            choice::doubt(&self.root);
             answer(&why);
         }
         0

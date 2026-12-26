@@ -9,6 +9,7 @@ For work between two official runs, and never a verdict: the locked verifiers al
     reclaim    pages went to the swap disk, and not one call to the heap was made on the way
     update     another machine: a disk with two slots, an update, and its data (tests/v4/update.py twice)
     scaling    system calls of four processes at once against one (G6 of v2, at least 1.5 times)
+    product    the launcher in a folder of its own (./mkdist --linux): a program, a snapshot, and a picture in quarantine
 """
 import argparse
 import hashlib
@@ -17,10 +18,12 @@ import re
 import secrets
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -121,12 +124,41 @@ class Smoke(v3.Verifier):
         self.check(best >= v2.MIN_SCALING, "system calls of four processes at once", "%.2f times one CPU (at least %.1f)" % (best, v2.MIN_SCALING))
 
 
+    def product(self):
+        root = os.path.join(self.workdir, "product")
+        built = subprocess.run([os.path.join(HERE, "mkdist"), "--linux"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if not self.check(built.returncode == 0, "mkdist --linux", built.stdout[-300:] if built.returncode else ""):
+            return
+        for name in ("ondol", "kernel", "data/base.img"):
+            to = os.path.join(root, name)
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            subprocess.run(["cp", "-a", "--sparse=always", os.path.join(HERE, "dist/ondol-linux", name), to], check=True)
+
+        def ondol(*args):
+            r = subprocess.run([os.path.join(root, "ondol"), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            return "%d %s" % (r.returncode, r.stdout.decode(errors="replace").strip())
+        chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        with open(root + "/in.png", "wb") as f:
+            lines = b"".join(b"\0" + bytes((x * 3 & 255, y * 5 & 255, 77)[c] for x in range(64) for c in range(3)) for y in range(48))
+            f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">2I5B", 64, 48, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b""))
+        try:
+            got = [ondol("run", "--", "sh", "-c", "echo one > /root/f; uname -s"), ondol("snap", "a"), ondol("run", "--", "sh", "-c", "echo two > /root/f"),
+                   ondol("rewind", "a"), ondol("run", "--", "cat", "/root/f")]
+            self.same("\n".join(got) + "\n", "0 Linux\n0 \n0 \n0 \n0 one\n", "a program, a snapshot and the way back")
+        finally:
+            ondol("down")
+        said = ondol("quarantine", root + "/in.png", "--out", root + "/out.png")
+        with open(root + "/out.png", "rb") if os.path.exists(root + "/out.png") else open(os.devnull, "rb") as f:
+            copy = f.read()
+        self.check(said[:1] == "0" and copy[:8] == b"\x89PNG\r\n\x1a\n" and copy[16:24] == struct.pack(">2I", 64, 48), "a picture through the quarantine", said)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--mkimage", default=os.path.join(HERE, "mkimage"))
-    p.add_argument("--only", help="comma-separated: current, leaks, reclaim, scaling, update")
+    p.add_argument("--only", help="comma-separated: current, leaks, reclaim, scaling, update, product")
     args = p.parse_args()
-    parts = args.only.split(",") if args.only else ["current", "leaks", "reclaim", "update", "scaling"]
+    parts = args.only.split(",") if args.only else ["current", "leaks", "reclaim", "update", "scaling", "product"]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     work = tempfile.mkdtemp(prefix="ondol-smoke-")
     s = Smoke(secrets.token_hex(4), os.path.abspath(args.mkimage), work, 1)

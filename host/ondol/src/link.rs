@@ -56,13 +56,14 @@ pub fn send(to: &Stream, frame: &[u8]) -> io::Result<()> {
     (&mut { to }).write_all(frame)
 }
 
-/// The first frame, for a command.
-pub fn receive_hello(from: &Stream) -> Result<Hello, String> {
+/// The first frame, for a command. None if the other one has hung up without a word.
+pub fn receive_hello(from: &Stream) -> Result<Option<Hello>, String> {
     match receive(from) {
         Ok(Some((h, body))) if h.kind == HELLO => {
-            Hello::parse(&body).ok_or_else(|| "다른 판의 ondol이 켠 기계입니다. `ondol down`으로 끈 뒤 다시 해 주세요.".into())
+            Hello::parse(&body).map(Some).ok_or_else(|| "다른 판의 ondol이 켠 기계입니다. `ondol down`으로 끈 뒤 다시 해 주세요.".into())
         }
-        Ok(None) => Err("기계를 맡은 프로세스가 대답하지 않고 끊었습니다. 다른 사용자의 기계일 수 있습니다.".into()),
+        Ok(None) => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => Ok(None),
         Ok(Some(_)) => Err("기계를 맡은 프로세스의 말을 알아들을 수 없습니다.".into()),
         Err(e) => Err(format!("기계를 맡은 프로세스와 이야기할 수 없습니다: {e}")),
     }

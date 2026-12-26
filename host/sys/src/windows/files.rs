@@ -23,13 +23,12 @@ pub fn lock(f: &File) -> io::Result<bool> {
     }
 }
 
-/// Only what has been written takes place on the disk.
-pub fn make_sparse(f: &File) -> io::Result<()> {
+/// Only what has been written takes place on the disk. False where that cannot be: FAT and exFAT have nothing like it.
+pub fn make_sparse(f: &File) -> io::Result<bool> {
     let mut n = 0;
     // SAFETY: an open file; nothing is given and nothing comes back.
     let r = check(unsafe { DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE as u32, null_mut(), 0, null_mut(), 0, &mut n, null_mut()) });
-    // FAT and exFAT have nothing like that. The file is good all the same.
-    if r.as_ref().is_err_and(|e| is(e, ERROR_INVALID_FUNCTION as u32) || is(e, ERROR_NOT_SUPPORTED as u32)) { Ok(()) } else { r }
+    if r.as_ref().is_err_and(|e| is(e, ERROR_INVALID_FUNCTION as u32) || is(e, ERROR_NOT_SUPPORTED as u32)) { Ok(false) } else { r.map(|()| true) }
 }
 
 /// The path without links in it, as people write it.

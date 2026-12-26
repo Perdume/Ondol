@@ -39,6 +39,7 @@ windows_link::link!("kernel32.dll" "system" fn FreeLibrary(hlibmodule : HMODULE)
 windows_link::link!("advapi32.dll" "system" fn GetAce(pacl : PACL, dwaceindex : DWORD, pace : *mut LPVOID) -> BOOL);
 windows_link::link!("user32.dll" "system" fn GetClientRect(hwnd : HWND, lprect : LPRECT) -> BOOL);
 windows_link::link!("user32.dll" "system" fn GetClipboardData(uformat : UINT) -> HANDLE);
+windows_link::link!("kernel32.dll" "system" fn GetComputerNameW(lpbuffer : PWSTR, nsize : LPDWORD) -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn GetConsoleMode(hconsolehandle : HANDLE, lpmode : LPDWORD) -> BOOL);
 windows_link::link!("kernel32.dll" "system" fn GetConsoleProcessList(lpdwprocesslist : LPDWORD, dwprocesscount : DWORD) -> DWORD);
 windows_link::link!("kernel32.dll" "system" fn GetConsoleScreenBufferInfo(hconsoleoutput : HANDLE, lpconsolescreenbufferinfo : PCONSOLE_SCREEN_BUFFER_INFO) -> BOOL);
@@ -717,6 +718,7 @@ pub type LPSTARTUPINFOW = *mut STARTUPINFOW;
 pub type LPVOID = *mut core::ffi::c_void;
 pub type LRESULT = isize;
 pub type LSTATUS = i32;
+pub const MAX_COMPUTERNAME_LENGTH: i32 = 15;
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MINMAXINFO {

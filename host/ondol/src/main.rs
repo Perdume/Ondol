@@ -6,6 +6,7 @@
 mod args;
 mod builtin;
 mod cell;
+mod choice;
 mod client;
 mod daemon;
 mod doctor;
