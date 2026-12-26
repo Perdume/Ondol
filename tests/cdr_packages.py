@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Can the decoders that Ondol Drop needs be had, unmodified and signed?  (Revision 3.1, for v5)
 
-    python3 tests/cdr_packages.py DIR    fetch them into DIR, with what they need, and check the signatures
+    python3 tests/cdr_packages.py DIR [PACKAGE...]    fetch them (or others) into DIR, with what they need, and check the signatures
 
 They come from the same release of Alpine Linux as targets_v3/apk.
 """
@@ -34,11 +34,11 @@ def index(part):
             yield p["P"], (part, p)
 
 
-def main(folder):
+def main(folder, *wanted):
     os.makedirs(folder, exist_ok=True)
     known = dict([*index("community"), *index("main")])
     provides = {re.split("[<>=~]", w)[0]: n for n, (_, p) in known.items() for w in p.get("p", "").split()}
-    found, todo = [], list(WANTED)
+    found, todo = [], list(wanted or WANTED)
     while todo:
         need = re.split("[<>=~]", todo.pop())[0]
         name = need if need in known else provides.get(need)
@@ -60,4 +60,4 @@ def main(folder):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

@@ -116,6 +116,34 @@ v1~v3의 이미지 배치도 그대로 부팅되어야 한다(부트 섹터를 �
 | 파일 `file.rs` | 0~8 16~21 23 32 33 40 sendfile 72~95 132 133 137 138 155 pivot_root 161 162 165 mount 166 umount2 167 swapon 168 swapoff 187 188~199(xattr) 217 221 235 257~271 277 280 285 292 295 296 306 316 326 327 328 332 436 437 439 452 |
 | 소켓 `net.rs` | 41 socket 42 connect 43 accept 44 sendto 45 recvfrom 46 sendmsg 47 recvmsg 48 shutdown 49 bind 50 listen 51 getsockname 52 getpeername 53 socketpair 54 setsockopt 55 getsockopt 288 accept4 299 recvmmsg 307 sendmmsg |
 
+## 7. 채널 (`virtio-console` 포트 `ondol.ch0`, `ondol.ch1`, `ondol.ch2`)
+
+CH1과 CH2, 그리고 프레임의 머리(16바이트, 몸은 1 MiB 이하)는 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md) 4절에 있다. CH0은 여기 있다.
+id는 세션의 번호이고 호스트가 정한다(0은 기계 자체). 글자열은 u32 길이와 바이트. 모르는 종류, 없는 세션의 프레임은 버린다.
+
+| 호스트 → 게스트 | 몸 |
+|---|---|
+| 1 Open | u8 깃발(1 = 터미널), u16 줄, u16 칸, u32 수와 환경 변수들(`이름=값`), u32 수와 인자들(0개면 셸) |
+| 2 In | 표준 입력. 호스트가 받은 몫(Credit)만큼만 보냄 |
+| 3 InEnd | 입력의 끝 |
+| 4 Resize | u16 줄, u16 칸 |
+| 5 Signal | u32 번호. 세션 전체에 |
+| 6 Credit | u32 바이트. 게스트가 Out과 Err을 합해 이만큼 더 보내도 된다 |
+| 7 Close | 부탁한 쪽이 사라짐. 세션 전체에 `SIGHUP`, 1초 뒤 `SIGKILL` |
+| 8 Snap, 9 Rewind | 이름 |
+| 10 Snaps, 11 PowerOff | 없음 |
+
+| 게스트 → 호스트 | 몸 |
+|---|---|
+| 129 Ready | u16 판(1), u8 0 |
+| 130 Out, 131 Err | 표준 출력, 표준 오류. 터미널은 Out만 |
+| 132 Credit | u32 바이트. 입력을 이만큼 더 받을 수 있다 |
+| 133 Exit | u32 종료 코드(시그널이면 128 + 번호). 이 뒤로 그 세션은 없다. Out과 Err을 다 보낸 뒤에만 |
+| 134 Done | u32 0 또는 errno. 8, 9, 11의 답 |
+| 135 Names | u32 수와 이름들. 10의 답 |
+
+몫은 처음에 두 방향 모두 세션마다 256 KiB다. 포트 하나를 여럿이 나눠 쓰므로 몫이 없는 데이터는 절대 보내지 않는다(안 읽는 세션 하나가 나머지를 막지 않게).
+
 ## 6. 코드 규칙
 
 - 커널의 외부 크레이트는 `vendor/`에 넣어 둔 smoltcp와 그것이 쓰는 것뿐([vendor/README.md](vendor/README.md)). 컴파일 경고 0개, `todo!()` 없음, 거짓 성공 없음. `unsafe`마다 `// SAFETY:`.
