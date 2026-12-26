@@ -8,7 +8,7 @@ use super::lock::Locks;
 use super::place::Place;
 use super::proc::PNode;
 use super::tmpfs::{self, Tmp};
-use super::{CLOSING, Handle, Ino, edit, overlay, path, volume};
+use super::{CLOSING, Handle, Ino, edit, overlay, path, share, volume};
 use crate::errno::{Errno, Res};
 use crate::mm::memcg::Charge;
 use crate::mm::user::{Pinned, Uio};
@@ -24,7 +24,7 @@ use ondol_fs::SetAttr;
 
 const PAGE: usize = 4096;
 /// Bytes that one call to the filesystem writes, at most.
-const AT_ONCE: usize = 16 * PAGE;
+pub(super) const AT_ONCE: usize = 16 * PAGE;
 
 /// Names a file without keeping it alive. Disk numbers are only stable while the tree of names is locked,
 /// if they were found in it, or while an `Arc<Inode>` for them exists.
@@ -36,6 +36,8 @@ pub enum Node {
     Tmp(u32, Ino),
     /// A file of an overlay, whose number comes first.
     Over(u32, u64),
+    /// A file of the folder that the host shares, by its handle.
+    Host(u64),
     /// Something that is made up when somebody looks. The number says whom a /proc shows: `proc::PidNs::view`.
     Proc(u32, PNode),
 }
@@ -92,7 +94,7 @@ pub struct Inode {
 }
 
 /// What an inode needs outside of itself: its line in the table, and a name with its place in `names`.
-const BESIDES: usize = 2 * size_of::<((u32, Ino), Weak<Inode>)>() + size_of::<Name>() + 64;
+const BESIDES: usize = 2 * size_of::<(Key, Weak<Inode>)>() + size_of::<Name>() + 64;
 
 /// Where the contents are.
 pub(super) enum Data {
@@ -102,6 +104,8 @@ pub(super) enum Data {
     Disk(Handle),
     /// In another inode, `Inode::behind`, which changes when the file is copied.
     Over(Arc<overlay::Entry>),
+    /// The host has them.
+    Host(Arc<share::Entry>),
 }
 
 /// A name in a directory. It follows the file when that is renamed.
@@ -113,13 +117,40 @@ impl Name {
     }
 }
 
+/// The number of a volume and that of the file, for a file with an index of pages of its own.
+pub(super) type Key = (u32, u64);
+
+/// In the place of the number of a volume.
+const HOST: u32 = u32::MAX;
+
+pub(super) fn key(node: Node) -> Option<Key> {
+    match node {
+        Node::Disk(on, ino) => Some((on, ino as u64)),
+        Node::Host(file) => Some((HOST, file)),
+        _ => None,
+    }
+}
+
 struct Table {
-    inodes: BTreeMap<(u32, Ino), Weak<Inode>>,
+    inodes: BTreeMap<Key, Weak<Inode>>,
     /// How many have left the table, by the low bits of their number.
     gone: [u64; 64],
 }
 
 static TABLE: KCell<Table> = KCell::new(Table { inodes: BTreeMap::new(), gone: [0; 64] });
+
+impl Table {
+    fn get(&self, key: Key) -> Option<Arc<Inode>> {
+        self.inodes.get(&key).and_then(Weak::upgrade)
+    }
+
+    /// Takes this one out. Somebody may have opened the file again already, and then that inode is in the table.
+    fn remove(&mut self, key: Key, i: *const Inode) {
+        if self.inodes.get(&key).is_some_and(|w| core::ptr::eq(w.as_ptr(), i)) {
+            self.inodes.remove(&key);
+        }
+    }
+}
 
 impl Drop for Inode {
     fn drop(&mut self) {
@@ -127,14 +158,12 @@ impl Drop for Inode {
             (Node::Tmp(_, ino), Data::Tmp(t)) => t.forget(ino, self),
             (Node::Disk(on, ino), Data::Disk(volume)) => {
                 TABLE.with(|t| {
-                    // Somebody may have opened the file again already, and then that inode is in the table.
-                    if t.inodes.get(&(on, ino)).is_some_and(|w| core::ptr::eq(w.as_ptr(), self)) {
-                        t.inodes.remove(&(on, ino));
-                    }
+                    t.remove((on, ino as u64), self);
                     t.gone[ino as usize % 64] += 1;
                 });
                 CLOSING.with(|c| c.push(volume, ino));
             }
+            (Node::Host(file), Data::Host(_entry)) => TABLE.with(|t| t.remove((HOST, file), self)),
             _ => {}
         }
     }
@@ -146,11 +175,12 @@ pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
         Node::Proc(_, p) => return Ok(Arc::new(Inode::new(node, p.mode() & S_IFMT, p.rdev(), 0, Data::No)?)),
         Node::Tmp(fs, ino) => return tmpfs::of(fs)?.get(ino),
         Node::Over(fs, id) => return overlay::of(fs)?.entry(id)?.inode(),
+        Node::Host(file) => return inode_on_host(file),
         Node::Disk(on, ino) => (on, ino),
     };
+    let key = (on, ino as u64);
     loop {
-        let (known, gone) =
-            TABLE.with(|t| (t.inodes.get(&(on, ino)).and_then(Weak::upgrade), t.gone[ino as usize % 64]));
+        let (known, gone) = TABLE.with(|t| (t.get(key), t.gone[ino as usize % 64]));
         if let Some(i) = known {
             return Ok(i);
         }
@@ -166,9 +196,9 @@ pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
         let mine = Arc::new(mine);
         let entered = TABLE.with(|t| {
             // Somebody else's inode may have come, changed the size and gone since we looked.
-            let ok = t.gone[ino as usize % 64] == gone && t.inodes.get(&(on, ino)).is_none_or(|w| w.strong_count() == 0);
+            let ok = t.gone[ino as usize % 64] == gone && t.inodes.get(&key).is_none_or(|w| w.strong_count() == 0);
             if ok {
-                t.inodes.insert((on, ino), Arc::downgrade(&mine));
+                t.inodes.insert(key, Arc::downgrade(&mine));
             }
             ok
         });
@@ -178,17 +208,35 @@ pub(crate) fn inode_of(node: Node) -> Res<Arc<Inode>> {
     }
 }
 
+fn inode_on_host(file: u64) -> Res<Arc<Inode>> {
+    let key = (HOST, file);
+    if let Some(i) = TABLE.with(|t| t.get(key)) {
+        return Ok(i);
+    }
+    let e = share::entry(file)?;
+    let mine = Arc::new(Inode::new(e.node(), e.kind(), 0, e.attr()?.size, Data::Host(e))?);
+    // Whoever opens the file asks for its length again, so it does not matter how old this one is.
+    let faster = TABLE.with(|t| {
+        let faster = t.get(key);
+        if faster.is_none() {
+            t.inodes.insert(key, Arc::downgrade(&mine));
+        }
+        faster
+    });
+    Ok(faster.unwrap_or(mine))
+}
+
 /// The inode, if anybody has the file open.
 fn known(node: Node) -> Option<Arc<Inode>> {
     match node {
-        Node::Disk(on, ino) => TABLE.with(|t| t.inodes.get(&(on, ino)).and_then(Weak::upgrade)),
+        Node::Disk(..) | Node::Host(_) => TABLE.with(|t| t.get(key(node)?)),
         Node::Tmp(..) | Node::Over(..) => inode_of(node).ok(),
         Node::Proc(..) => None,
     }
 }
 
-/// The open inode with the next higher number, for going through all of them.
-pub(super) fn next_inode(after: (u32, Ino)) -> Option<Arc<Inode>> {
+/// The open inode with the next higher key, for going through all of them.
+pub(super) fn next_inode(after: Key) -> Option<Arc<Inode>> {
     TABLE.with(|t| t.inodes.range((Bound::Excluded(after), Bound::Unbounded)).find_map(|(_, w)| w.upgrade()))
 }
 
@@ -231,6 +279,7 @@ pub(crate) fn stat_node(node: Node) -> Res<Stat> {
         Node::Disk(on, ino) => disk_stat(on, ino),
         Node::Tmp(fs, ino) => tmpfs::of(fs)?.get(ino)?.stat(),
         Node::Over(fs, id) => overlay::of(fs)?.entry(id)?.stat(),
+        Node::Host(file) => share::entry(file)?.stat(),
         Node::Proc(view, p) => p.stat(view),
     }
 }
@@ -274,6 +323,17 @@ impl Inode {
             Data::Tmp(t) => Some(t),
             _ => None,
         }
+    }
+
+    pub(super) fn host(&self) -> Option<&Arc<share::Entry>> {
+        match &self.data {
+            Data::Host(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn is_on_host(&self) -> bool {
+        self.host().is_some()
     }
 
     /// The inode with the contents, if it is another one.
@@ -328,6 +388,7 @@ impl Inode {
                 Data::Over(e) => e.dev_ino(),
                 _ => (makedev(0, fs) as u64, id),
             },
+            Node::Host(file) => self.host().map_or((0, file), |e| e.dev_ino()),
             Node::Proc(view, p) => (p.fs().dev as u64, p.ino(view)),
         }
     }
@@ -336,6 +397,7 @@ impl Inode {
         match &self.data {
             Data::Tmp(t) => Ok(t.stat(self)),
             Data::Over(e) => e.stat(),
+            Data::Host(e) => e.stat(),
             _ => stat_node(self.node),
         }
     }
@@ -350,7 +412,7 @@ impl Inode {
 
     pub fn map_kind(&self) -> MapKind {
         match (self.kind, self.node) {
-            (S_IFREG, Node::Disk(..) | Node::Tmp(..) | Node::Over(..)) => MapKind::File,
+            (S_IFREG, Node::Disk(..) | Node::Tmp(..) | Node::Over(..) | Node::Host(_)) => MapKind::File,
             (S_IFCHR, _) if self.rdev == makedev(1, 5) => MapKind::Zero,
             _ => MapKind::No,
         }
@@ -361,6 +423,7 @@ impl Inode {
         match self.node {
             Node::Tmp(..) => Ok(()),
             Node::Over(..) => self.behind().map_or(Ok(()), |real| real.fsync()),
+            Node::Host(_) => self.host().map_or(Ok(()), |e| e.sync()),
             _ => {
                 let (fs, ino) = self.disk()?;
                 Ok(fs.fsync(ino)?)
@@ -402,7 +465,7 @@ impl Inode {
             return real.read_uio(u, off);
         }
         // The end is checked before the user's memory: reading there returns 0 even with a bad buffer.
-        let end = self.size();
+        let end = self.size_from(off)?;
         let mut done = 0;
         while off + (done as u64) < end {
             let at = off + done as u64;
@@ -442,6 +505,9 @@ impl Inode {
             return real.write_uio(u, off, sync);
         }
         let one_writer = self.wlock.lock();
+        if off.is_none() {
+            self.ask_for_size()?;
+        }
         let start = off.unwrap_or_else(|| self.size());
         let limit = path::file_size_limit();
         self.drop_privileges()?;
@@ -502,6 +568,13 @@ impl Inode {
     }
 
     fn store(&self, at: u64, pieces: &[&[u8]]) -> Res<usize> {
+        if let Some(e) = self.host() {
+            // Programs may change it on the way. The host and the cached pages have to get the same.
+            let data = pieces.concat();
+            let n = e.write(at, &data)?;
+            self.index.overwrite(at, &data[..n]);
+            return Ok(n);
+        }
         let Some(t) = self.tmp() else {
             let (fs, ino) = self.disk()?;
             return Ok(fs.write_pieces(ino, at, pieces)?);
@@ -583,17 +656,59 @@ impl Inode {
             t.cut(first);
             t.written();
             (Ok(()), len)
+        } else if let Some(e) = self.host() {
+            let r = e.truncate(len);
+            (r, if r.is_ok() { len } else { e.attr().map_or(old, |a| a.size) })
         } else {
             let (fs, ino) = self.disk()?;
             let r = fs.truncate(ino, len);
-            (r, if r.is_ok() { len } else { fs.attr(ino).map_or(old, |a| a.size) })
+            (r.map_err(Errno::from), if r.is_ok() { len } else { fs.attr(ino).map_or(old, |a| a.size) })
         };
         self.size.store(now, Ordering::Release);
         if len < old {
             self.index.cut(first);
+            if self.host().is_some() {
+                self.index.clear_behind(len);
+            }
             mm::space::truncated(self, len);
         }
-        Ok(r?)
+        r
+    }
+
+    /// The host may have changed the file. Whoever opens it wants to see it as it is now.
+    pub(super) fn refresh(self: &Arc<Self>) -> Res<()> {
+        if self.host().is_none() || self.kind != S_IFREG {
+            return Ok(());
+        }
+        let _one_writer = self.wlock.lock();
+        let old = self.size();
+        self.ask_for_size()?;
+        self.index.cut(0);
+        if self.size() < old {
+            mm::space::truncated(self, self.size());
+        }
+        Ok(())
+    }
+
+    /// Asks the host how long the file is now. With `wlock` held.
+    fn ask_for_size(&self) -> Res<()> {
+        let Some(e) = self.host() else { return Ok(()) };
+        let (old, new) = (self.size(), e.attr()?.size);
+        if new != old {
+            self.size.store(new, Ordering::Release);
+            // The last page had nothing behind the end.
+            self.index.cut(old.min(new) / PAGE as u64);
+        }
+        Ok(())
+    }
+
+    /// The length for somebody who has got as far as `at`. If that is all, somebody on the host may have written more.
+    pub fn size_from(&self, at: u64) -> Res<u64> {
+        if at >= self.size() && self.host().is_some() {
+            let _one_writer = self.wlock.lock();
+            self.ask_for_size()?;
+        }
+        Ok(self.size())
     }
 
     /// `truncate` for somebody who has not opened the file for writing.
@@ -608,6 +723,9 @@ impl Inode {
     pub fn allocate(&self, off: u64, len: u64, keep_size: bool) -> Res<()> {
         if let Some(real) = self.behind() {
             return real.allocate(off, len, keep_size);
+        }
+        if self.host().is_some() {
+            return Err(Errno::EOPNOTSUPP);
         }
         let _one_writer = self.wlock.lock();
         let end = off.checked_add(len).filter(|&e| e <= i64::MAX as u64).ok_or(Errno::EFBIG)?;
@@ -644,7 +762,11 @@ impl Inode {
     }
 
     pub(crate) fn end_write(&self) {
-        self.writers.fetch_sub(1, Ordering::AcqRel);
+        if self.writers.fetch_sub(1, Ordering::AcqRel) == 1
+            && let Some(e) = self.host()
+        {
+            e.close();
+        }
     }
 }
 

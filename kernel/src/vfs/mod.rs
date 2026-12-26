@@ -29,6 +29,7 @@ pub mod poll;
 mod proc;
 mod ranges;
 mod runs;
+mod share;
 mod tmpfs;
 mod tree;
 mod volume;
@@ -43,6 +44,7 @@ pub use overlay::provide;
 pub(crate) use overlay::{Layers, Paths};
 pub use path::open_program;
 pub use place::Place;
+pub use share::now as questions;
 
 pub(crate) use block::disk_of;
 pub(crate) use file::{Entry, Opening, access_of, find_or_create, group_for, make, open_node};
@@ -191,6 +193,10 @@ pub fn tick() {
         overlay::tidy();
         return tick();
     }
+    if share::is_crowded() {
+        share::tidy();
+    }
+    share::settle();
     if volume::may_retire() {
         volume::retire();
     }
@@ -217,8 +223,7 @@ fn finish() {
 /// Gives clean cached pages back to the frame allocator. If there are not enough, the disks are told to
 /// make more of them clean, which `wait_for_home` waits for.
 pub fn shrink(pages: usize) -> usize {
-    index::release(pages);
-    let mut freed = 0;
+    let mut freed = index::release(pages).1;
     for v in volumes() {
         if freed < pages {
             let (n, more) = v.give_back(pages - freed);

@@ -317,6 +317,8 @@ pub fn open_program(ctx: &FsCtx, path: &[u8]) -> Res<Exe> {
         return Err(Errno::EACCES);
     }
     may(&base.cred, &file.stat()?, 1)?;
+    drop(g);
+    file.refresh()?;
     Exe::new(file)
 }
 

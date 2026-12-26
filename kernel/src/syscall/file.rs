@@ -394,7 +394,7 @@ fn getdents(fd: i32, va: u64, size: u32, old: bool) -> Res {
 fn copy_pages(from: &Inode, mut pos: u64, count: u64, mut write: impl FnMut(&mut Uio) -> Res) -> Res {
     let mut done = 0;
     while done < count.min(MAX_RW) && !proc::breathe() {
-        let want = (count.min(MAX_RW) - done).min(from.size().saturating_sub(pos)).min(16 * 4096);
+        let want = (count.min(MAX_RW) - done).min(from.size_from(pos)?.saturating_sub(pos)).min(16 * 4096);
         if want == 0 {
             break;
         }
@@ -491,7 +491,7 @@ fn copy_file_range(input: i32, off_in: u64, out: i32, off_out: u64, len: u64, fl
         return Err(Errno::EBADF);
     }
     let (at, put) = (position(&from, off_in)?, position(&to, off_out)?);
-    let len = len.min(MAX_RW).min(src.size().saturating_sub(at));
+    let len = len.min(MAX_RW).min(src.size_from(at)?.saturating_sub(at));
     if Arc::ptr_eq(src, dst) && at < put.saturating_add(len) && put < at.saturating_add(len) {
         return Err(Errno::EINVAL);
     }

@@ -9,7 +9,7 @@ use super::overlay::{self, Layers, Mounted, OverFs};
 use super::place::{Place, Spot};
 use super::proc as pseudo;
 use super::tmpfs::{self, Options, TmpFs};
-use super::{Handle, Names, Node, disk_of, edit, volume};
+use super::{Handle, Names, Node, disk_of, edit, share, volume};
 use crate::drivers::Partition;
 use crate::errno::{Errno, Res};
 use crate::mm::memcg::Charge;
@@ -67,6 +67,8 @@ enum Source {
     Disk(Handle),
     Memory(Arc<TmpFs>),
     Over(Arc<Mounted>),
+    /// There is only one, and it stays.
+    Host,
 }
 
 pub struct Mount {
@@ -140,6 +142,7 @@ impl Mount {
             Node::Disk(_, ino) => ino == ondol_fs::ROOT,
             Node::Tmp(_, ino) => ino == tmpfs::ROOT,
             Node::Over(_, id) => id == overlay::ROOT,
+            Node::Host(file) => file == share::ROOT,
             Node::Proc(_, p) => p.is_root(),
         }
     }
@@ -575,6 +578,13 @@ pub(crate) fn mount(at: Arc<Place>, from: Option<Arc<Place>>, r: Request) -> Res
             }
             disk_mount(disk, what, flags)?
         }
+        b"hostfs" => {
+            // That it is there does not mean that a container may have it.
+            if !proc::rules_machine() {
+                return Err(Errno::EPERM);
+            }
+            Mount::new(share::root()?, None, Source::Host, what.into(), flags)?
+        }
         kind => pseudo_mount(kind, what, flags)?,
     };
     fits(&m.top)?;
@@ -702,6 +712,7 @@ fn lines(ns: &MountNs, root: &Place) -> Vec<Line> {
         let (kind, options) = match (&m.source, m.top.node) {
             (Source::Memory(fs), _) => ("tmpfs", fs.options()),
             (Source::Over(m), _) => ("overlay", m.0.options()),
+            (Source::Host, _) => ("hostfs", String::new()),
             (_, Node::Proc(_, p)) => (p.fs().name, String::new()),
             _ => ("ondolfs", "dirsync,noatime".into()),
         };

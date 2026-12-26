@@ -15,6 +15,7 @@ bench = false
 
 [dependencies]
 ondol-fs = { path = "../fs" }
+ondol-proto = { path = "../proto" }
 # The state machine of TCP (docs/NET.md). Unchanged, in vendor/.
 smoltcp = { version = "=0.14.0", default-features = false, features = [
     "alloc", "medium-ip", "proto-ipv4", "socket-tcp", "socket-tcp-reno", "assembler-max-segment-count-32",

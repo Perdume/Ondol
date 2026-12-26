@@ -16,13 +16,14 @@ use crate::arch::TrapFrame;
 use crate::errno::{Errno, Res};
 use crate::proc::space;
 use crate::mm::reserve;
-use crate::vfs;
+use crate::{sched, vfs};
 
 /// Runs the system call that `tf` asks for and leaves its result in rax.
 pub fn dispatch(tf: &mut TrapFrame) {
     if !reserve::admit_syscall() {
         return; // killed
     }
+    sched::current().begin(vfs::questions());
     let a = [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9];
     let result = call(tf, &a);
     // `rt_sigreturn` has just replaced all registers, rax included.

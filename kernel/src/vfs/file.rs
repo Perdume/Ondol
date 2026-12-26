@@ -225,7 +225,7 @@ impl File for RegFile {
     }
     fn seek(&self, off: i64, whence: u32) -> Res<u64> {
         let mut pos = self.pos.lock();
-        let size = self.file.size();
+        let size = if whence == SEEK_END { self.file.size_from(u64::MAX)? } else { self.file.size() };
         *pos = seek_to(*pos, size, off, whence)?;
         Ok(*pos)
     }
@@ -499,6 +499,7 @@ pub(crate) fn open_node(at: &Arc<Place>, flags: u32) -> Res<Arc<dyn File>> {
             Ok(Arc::new(ProcFile { st, file, node, view, pos: SleepMutex::new(0), text: KCell::new(Arc::default()) }))
         }
         (S_IFREG, _) => {
+            inode.refresh()?;
             if st.writable() {
                 file.mount.begin_write()?;
                 file.begin_write().inspect_err(|_| file.mount.end_write())?;

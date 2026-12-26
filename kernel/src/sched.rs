@@ -128,6 +128,8 @@ pub struct Task {
     reclaiming: AtomicBool,
     /// How many locks of the file system it holds (`mm::reclaim::NoFs`).
     fs_locks: AtomicU32,
+    /// Which question to the host was the next one when its system call began (`vfs::questions`).
+    began: AtomicU64,
     _paid: Charge,
 }
 
@@ -151,6 +153,15 @@ impl Task {
     #[track_caller]
     pub fn th(&self) -> &Thread {
         &self.user.as_ref().expect("a kernel task has no thread data").1
+    }
+
+    /// Its system call begins.
+    pub fn begin(&self, questions: u64) {
+        self.began.store(questions, Ordering::Relaxed);
+    }
+
+    pub fn began(&self) -> u64 {
+        self.began.load(Ordering::Relaxed)
     }
 
     pub fn tid(&self) -> u32 {
@@ -682,6 +693,8 @@ fn new(tid: u32, user: Option<(Arc<Process>, Thread)>, space: Arc<Space>, start:
         stime: AtomicU64::new(0),
         reclaiming: AtomicBool::new(false),
         fs_locks: AtomicU32::new(0),
+        // Outside of a system call nothing is new enough.
+        began: AtomicU64::new(u64::MAX),
         _paid: paid,
     }))
 }

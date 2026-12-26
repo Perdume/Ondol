@@ -724,7 +724,7 @@ fn top(t: Top, view: u32) -> String {
             };
             volumes().map(line).collect()
         }
-        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\nnodev\ttmpfs\nnodev\toverlay\nnodev\tcgroup2\n\tondolfs\n".into(),
+        Top::Filesystems => "nodev\tproc\nnodev\tsysfs\nnodev\tdevpts\nnodev\ttmpfs\nnodev\toverlay\nnodev\thostfs\nnodev\tcgroup2\n\tondolfs\n".into(),
         Top::Loadavg => {
             let l = sched::load();
             let part = |x: u64| format!("{}.{:02}", x >> 16, ((x & 0xffff) * 100) >> 16);

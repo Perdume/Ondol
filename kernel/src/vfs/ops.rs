@@ -6,7 +6,7 @@
 use super::abi::*;
 use super::inode::renamed;
 use super::proc::PNode;
-use super::{Entry, Handle, Names, Node, cgroup, overlay, stat_node, tmpfs, volume};
+use super::{Entry, Handle, Names, Node, cgroup, overlay, share, stat_node, tmpfs, volume};
 use crate::errno::{Errno, Res};
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -34,6 +34,7 @@ impl Names {
                 (Node::Tmp(fs, ino), kind)
             }
             Node::Over(fs, d) => overlay::of(fs)?.find(self, d, name)?,
+            Node::Host(d) => share::find(d, name)?,
             Node::Proc(view, p) => {
                 let c = p.lookup(view, name).ok_or(Errno::ENOENT)?;
                 (Node::Proc(view, c), c.mode() & S_IFMT)
@@ -47,6 +48,7 @@ impl Names {
             Node::Disk(on, d) => Node::Disk(on, volume(on)?.lookup(d, b"..")?.0),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.parent(d)?),
             Node::Over(fs, d) => overlay::of(fs)?.above(d)?,
+            Node::Host(d) => share::above(d)?,
             Node::Proc(view, p) => Node::Proc(view, p.parent()),
         })
     }
@@ -73,6 +75,9 @@ impl Names {
         }
         if let Node::Over(fs, id) = node {
             return overlay::of(fs)?.name_of(id);
+        }
+        if let Node::Host(file) = node {
+            return share::name_of(file);
         }
         let up = self.above(node)?;
         let name = match (up, node) {
@@ -103,6 +108,7 @@ impl Names {
             }
             Node::Tmp(fs, d) => tmpfs::of(fs)?.readdir(d, cookie, each)?,
             Node::Over(fs, d) => overlay::of(fs)?.list(self, d, cookie, each)?,
+            Node::Host(d) => share::list(d, cookie, each)?,
             Node::Proc(view, p) => {
                 for (name, node, cookie) in p.list(view)?.into_iter().filter(|e| e.2 > cookie) {
                     if !each(&name, node.ino(view), dt_of(node.mode()), cookie) {
@@ -120,6 +126,7 @@ impl Names {
             Node::Disk(on, ino) => Ok(volume(on)?.readlink(ino)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.readlink(ino),
             Node::Over(fs, id) => overlay::of(fs)?.readlink(self, id),
+            Node::Host(_) => Err(Errno::EINVAL),
             Node::Proc(view, p) => p.readlink(view),
         }
     }
@@ -132,6 +139,7 @@ impl Names {
             // That would be a whiteout.
             Node::Over(..) if mode & S_IFMT == S_IFCHR && rdev == 0 => return Err(Errno::EPERM),
             Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.create(dir, name, mode, rdev, owner))?,
+            Node::Host(d) => share::create(d, name, mode)?,
             Node::Proc(_, PNode::Group(_)) => return Err(if mode & S_IFMT == S_IFREG { Errno::EACCES } else { Errno::EPERM }),
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
@@ -142,6 +150,7 @@ impl Names {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.mkdir(d, name, mode, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFDIR | mode, 0, owner, b"")?),
             Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.mkdir(dir, name, mode, owner))?,
+            Node::Host(d) => share::create(d, name, S_IFDIR | mode)?,
             Node::Proc(view, PNode::Group(g)) => Node::Proc(view, PNode::Group(cgroup::mkdir(g, name)?)),
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
@@ -152,7 +161,7 @@ impl Names {
             Node::Disk(on, d) => Node::Disk(on, self.on_disk(on)?.symlink(d, name, target, owner.0, owner.1)?),
             Node::Tmp(fs, d) => Node::Tmp(fs, tmpfs::of(fs)?.make(d, name, S_IFLNK | 0o777, 0, owner, target)?),
             Node::Over(fs, d) => overlay::of(fs)?.make(self, d, name, |dir, name| self.symlink(dir, name, target, owner))?,
-            Node::Proc(_, PNode::Group(_)) => return Err(Errno::EPERM),
+            Node::Proc(_, PNode::Group(_)) | Node::Host(_) => return Err(Errno::EPERM),
             Node::Proc(..) => return Err(Errno::ENOENT),
         })
     }
@@ -162,6 +171,7 @@ impl Names {
             (Node::Disk(a, i), Node::Disk(b, d)) if a == b => Ok(self.on_disk(a)?.link(i, d, name)?),
             (Node::Tmp(a, i), Node::Tmp(b, d)) if a == b => tmpfs::of(a)?.link(i, d, name),
             (Node::Over(a, i), Node::Over(b, d)) if a == b => overlay::of(a)?.link(self, i, d, name),
+            (Node::Host(_), Node::Host(_)) => Err(Errno::EPERM),
             _ => Err(Errno::EXDEV),
         }
     }
@@ -171,6 +181,7 @@ impl Names {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.unlink(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.unlink(d, name),
             Node::Over(fs, d) => overlay::of(fs)?.unlink(self, d, name),
+            Node::Host(d) => share::unlink(d, name, false),
             Node::Proc(..) => Err(Errno::EPERM),
         }
     }
@@ -180,6 +191,7 @@ impl Names {
             Node::Disk(on, d) => Ok(self.on_disk(on)?.rmdir(d, name)?),
             Node::Tmp(fs, d) => tmpfs::of(fs)?.rmdir(d, name),
             Node::Over(fs, d) => overlay::of(fs)?.rmdir(self, d, name),
+            Node::Host(d) => share::unlink(d, name, true),
             Node::Proc(_, PNode::Group(g)) => cgroup::rmdir(g, name),
             Node::Proc(..) => Err(Errno::EPERM),
         }
@@ -193,6 +205,7 @@ impl Names {
             (Node::Disk(on, a), Node::Disk(o, b)) if on == o => self.on_disk(on)?.rename(a, from.1, b, to.1, flags)?,
             (Node::Tmp(a, d), Node::Tmp(b, e)) if a == b => tmpfs::of(a)?.rename((d, from.1), (e, to.1), flags)?,
             (Node::Over(a, d), Node::Over(b, e)) if a == b => overlay::of(a)?.rename(self, (d, from.1), (e, to.1), flags)?,
+            (Node::Host(d), Node::Host(e)) => share::rename((d, from.1), (e, to.1), flags)?,
             (Node::Proc(..), Node::Proc(..)) => return Err(Errno::EPERM),
             _ => return Err(Errno::EXDEV),
         }
@@ -208,6 +221,7 @@ impl Names {
             Node::Disk(on, ino) => Ok(volume(on)?.set_attr(ino, set)?),
             Node::Tmp(fs, ino) => tmpfs::of(fs)?.set_attr(ino, set),
             Node::Over(fs, id) => overlay::of(fs)?.set_attr(self, id, set),
+            Node::Host(file) => share::set_attr(file, set),
             Node::Proc(..) => Err(Errno::EPERM),
         }
     }
@@ -232,6 +246,7 @@ impl Names {
             Node::Disk(on, _) => (ONDOL, volume(on)?.statfs()),
             Node::Tmp(fs, _) => (tmpfs::MAGIC, tmpfs::of(fs)?.statfs()),
             Node::Over(fs, _) => (overlay::MAGIC, overlay::of(fs)?.statfs(self)?),
+            Node::Host(_) => (share::MAGIC, share::statfs()?),
             Node::Proc(_, p) => (p.fs().magic, StatFs::default()),
         })
     }

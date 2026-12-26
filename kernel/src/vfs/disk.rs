@@ -24,7 +24,7 @@ impl Page for Frame {
         }
         reclaim::wake();
         // The cache is about to look for pages that nobody else holds, and will ask again.
-        if super::index::release(RELEASE) > 0 {
+        if super::index::release(RELEASE).0 > 0 {
             return None;
         }
         // It may have none. The caller holds a lock of the file system, so all that can help here

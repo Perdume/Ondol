@@ -98,6 +98,13 @@ pub fn mmap([addr, len, prot, flags, fd, off]: [u64; 6]) -> Res<u64> {
                 }
                 how = how | MapFlags::RDONLY_FD;
             }
+            if file.inode().is_some_and(|i| i.is_on_host()) {
+                // The host would not hear of what a program stores there.
+                if prot.w() {
+                    return Err(Errno::ENODEV);
+                }
+                how = how | MapFlags::RDONLY_FD;
+            }
         }
         _ => return Err(Errno::EINVAL),
     }

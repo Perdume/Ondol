@@ -25,7 +25,7 @@ fn against_a_map() {
                 }
                 1 => {
                     // It may forget what it likes, but has to tell how many.
-                    let gone = runs.reap(rnd(100) as usize);
+                    let gone = runs.reap(rnd(100) as usize, |_| true);
                     let before = model.len();
                     model.retain(|p, _| Rc::strong_count(&frames[*p as usize]) == 2);
                     assert_eq!(before - model.len(), gone);
@@ -49,11 +49,11 @@ fn reaping_goes_round() {
         r.put(p, p);
     }
     let n = r.held();
-    assert_eq!(r.reap(usize::MAX), 0);
+    assert_eq!(r.reap(usize::MAX, |_| true), 0);
     r.get(37 * 5);
-    assert_eq!(r.reap(usize::MAX), n - 1);
+    assert_eq!(r.reap(usize::MAX, |_| true), n - 1);
     assert_eq!(r.get(37 * 5), Some(37 * 5));
-    r.reap(usize::MAX);
-    assert_eq!(r.reap(usize::MAX), 1);
+    r.reap(usize::MAX, |_| true);
+    assert_eq!(r.reap(usize::MAX, |_| true), 1);
     assert_eq!(r.held(), 0);
 }

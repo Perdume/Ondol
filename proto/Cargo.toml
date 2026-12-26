@@ -1,0 +1,12 @@
+# What host and guest say to each other through the channels (docs/CHANNELS.md). The kernel, the programs in the
+# guest and `ondol` itself use this.
+[package]
+name = "ondol-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

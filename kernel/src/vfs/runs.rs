@@ -81,8 +81,8 @@ impl<F: Clone> Runs<F> {
     }
 
     /// Forgets about `want` pages that have not been used since the last time round, going on where
-    /// it stopped before, up to the last page at most. Returns how many.
-    pub fn reap(&mut self, want: usize) -> usize {
+    /// it stopped before, up to the last page at most. Those that may not go stay. Returns how many are gone.
+    pub fn reap(&mut self, want: usize, may_go: impl Fn(&F) -> bool) -> usize {
         let mut gone = 0;
         while gone < want {
             let next = self.runs.range_mut(self.hand..).next();
@@ -91,8 +91,9 @@ impl<F: Clone> Runs<F> {
                 break;
             };
             let mut left = false;
-            for (i, slot) in run.slots.iter_mut().enumerate().filter(|(_, s)| s.is_some()) {
-                if run.used >> i & 1 != 0 {
+            for (i, slot) in run.slots.iter_mut().enumerate() {
+                let Some(f) = slot else { continue };
+                if run.used >> i & 1 != 0 || !may_go(f) {
                     left = true;
                 } else {
                     *slot = None;
