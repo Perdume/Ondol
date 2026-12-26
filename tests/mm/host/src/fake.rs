@@ -713,6 +713,11 @@ pub mod vfs {
     }
 
     impl Inode {
+        /// Here there is no other computer.
+        pub fn is_on_host(&self) -> bool {
+            false
+        }
+
         pub fn new(kind: MapKind) -> Arc<Inode> {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             Arc::new(Inode {

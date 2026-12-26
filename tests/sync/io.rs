@@ -691,10 +691,10 @@ fn bells(n: usize, t: Duration) {
             let before = me.rings.load(SeqCst);
             set(arch::now_ns() + 1 + rng.below(40_000) as u64);
             if rng.below(4) == 0 {
-                // Never mind. If another CPU has taken it out already, it still rings.
+                // Never mind. If another CPU has taken it out already, it still rings, as soon as this computer has
+                // time for that thread.
                 set(0);
-                let start = arch::now_ns();
-                while arch::now_ns() < start + 50_000 {
+                while alloc::sync::Arc::weak_count(&me) > 0 || alloc::sync::Arc::strong_count(&me) > 1 {
                     alarm::tick(arch::now_ns());
                 }
                 assert!(me.rings.load(SeqCst) - before <= 1);
