@@ -6,11 +6,11 @@
 
 ## 지금
 
-- 마일스톤: **3 (v5), 구현.** 검증기를 내장 엔진에 맞춰 다시 잠갔다(`v5-phase1-locked`). 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
+- 마일스톤 1, 2, 3(v3, v4, v5)이 모두 끝났다. 판정은 **`LINUX_STAGE_PASS (G1~G17-L, 2/2)`, `G17-W: PENDING_WINDOWS_RUNNER`** 이다(2026-12-26 19:30 KST, 커밋 f078d5b, 기록은 `verification_report_commercial_rev3_1.log`).
+- 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
 - **사용자의 새 요구(2026-12-26): QEMU도 가상화도 없이 실행돼야 한다.** Revision 3.1의 QEMU 기반보다 우선한다. 엔진은 `host/engine`([docs/ENGINE.md](docs/ENGINE.md)), 실행기에는 `host/ondol/src/builtin.rs`로 끼웠다. QEMU는 가상화까지 쓸 수 있을 때만 저절로 고르고, `ONDOL_ENGINE=qemu|builtin`이 이긴다.
-- 구현은 끝났고 `verify_os_v5.py`가 통과했다(G16, G17-L. G17-W는 `PENDING_WINDOWS_RUNNER`). 저장소의 시험도 모두 통과했다.
-- 남은 것: `verify_commercial.py` 2회 연속(G18)과 `v5-pass`, 보고.
-- 첫 연속 실행(5b01f17, 2026-12-26 18시 KST)은 G11의 검사 하나로 떨어졌다. 아래 "G18의 첫 시도"에 적었다.
+- 남은 것: 실제 Windows 11에서 G17-W. 사용자가 묶음 안의 `verify_windows_g17w.ps1`을 돌려야 하고, `G17-W PASS`가 나와야 `COMMERCIAL_PASS`다. Windows 쪽은 지금까지 Wine에서만 돌았다.
+- 첫 연속 실행(5b01f17)은 G11의 검사 하나로 떨어졌다. 아래 "G18의 첫 시도"에 적었다.
 - `tests/v5/devlock.sh`는 이제 돌리지 않는다. 잠근 파일을 바꾸게 된다.
 - v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).
 
@@ -23,7 +23,7 @@
 | `v4-phase1-locked` | 5f38943 | 기준 리눅스 G13·G14·G15 통과, 고장 낸 구현 50가지가 모두 떨어짐([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 3절) |
 | `v4-pass` | d483c91의 코드 | 2026-12-26 KST. `verify_os_v4.py` PASS(G13 42개, G14 74개, G15 147개, 345초), `verify_os_v3.py` PASS(814초), `verify_os.py` PASS(29초), `verify_os_v2.py` PASS(182초, G6 배율 2.94와 3.39). 저장소의 시험 모두, `mutate.py`는 심은 버그 58개를 모두 잡음 |
 | `v5-phase1-locked` | e3dd6fb(다시 잠금, 아래) | 모형은 `engine`과 켜지는 시간 말고 모두 통과, 고장 낸 구현 126가지가 모두 떨어짐([REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md)의 3절). 처음 잠금은 442a6cb |
-| `v5-pass` | 아직 | |
+| `v5-pass` | f078d5b | 2026-12-26 KST. `verify_commercial.py` 2회 연속 통과(3739초). 회마다 v1~v5의 잠금 확인 뒤 G1~G17-L. G6의 가장 낮은 배율 2.40. G17-W는 `PENDING_WINDOWS_RUNNER` |
 
 표식을 원격에 올리는 것은 이 작업 환경의 git 통로가 막는다(HTTP 403, 정해진 브랜치에만 밀 수 있음). 표식은 로컬에 찍고, 이 표에 커밋을 적는다.
 원격에도 필요하면 사용자가 `git push origin v3-phase1-locked`처럼 직접 밀면 된다. 새로 받은 저장소에서는 `git tag -a 이름 커밋`으로 다시 만든다.
