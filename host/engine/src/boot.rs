@@ -16,6 +16,8 @@ const HIGH: u64 = 0x10_0000;
 
 pub struct Boot {
     entry: u64,
+    #[cfg(test)]
+    instead: Option<fn(&mut Cpu, &mut State)>,
 }
 
 fn part<const N: usize>(b: &[u8], at: u64) -> Result<[u8; N], String> {
@@ -117,11 +119,25 @@ impl Boot {
         info.extend([0, LINE, TABLES, MAP].iter().flat_map(|v| v.to_le_bytes()));
         info.extend([3u32, 0].iter().flat_map(|v| v.to_le_bytes()));
         put(INFO, &info)?;
-        Ok(Boot { entry })
+        Ok(Boot {
+            entry,
+            #[cfg(test)]
+            instead: None,
+        })
+    }
+
+    /// Lets a test say how the first processor begins.
+    #[cfg(test)]
+    pub fn for_test(instead: fn(&mut Cpu, &mut State)) -> Boot {
+        Boot { entry: 0, instead: Some(instead) }
     }
 
     /// The first processor begins in 32 bits, without paging.
     pub fn start(&self, c: &mut Cpu, s: &mut State) {
+        #[cfg(test)]
+        if let Some(f) = self.instead {
+            return f(c, s);
+        }
         c.cr0 = 0x11;
         c.cs = Segment { selector: 8, base: 0, long: false, big: true };
         c.data = [Segment { selector: 16, base: 0, long: false, big: true }; 6];

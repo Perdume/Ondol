@@ -103,6 +103,11 @@ pub fn code_index(pc: u64) -> usize {
     (pc ^ pc >> 12) as usize & (CODES - 1)
 }
 
+/// Where the code goes that has been at this place, when other code comes there.
+pub const fn other_code(i: usize) -> usize {
+    i ^ 1 << (CODE_BITS - 1)
+}
+
 /// A tag for place `i` that no address of this place is near.
 pub fn no_tag(i: usize) -> u64 {
     ((i ^ 1) as u64) << 12

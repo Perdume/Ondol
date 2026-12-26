@@ -329,6 +329,7 @@ fn two(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<bool> {
             }
             s.regs[1] = i.next();
             s.regs[11] = c.rflags(s) & !RF;
+            c.traced = false;
             let flags = s.regs[11] & !c.sfmask;
             c.user = false;
             c.cs = Segment { selector: (c.star >> 32) as u16 & !3, base: 0, long: true, big: false };

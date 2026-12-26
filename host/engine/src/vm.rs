@@ -1,11 +1,12 @@
 //! What the processors of the guest share: memory, the board, and how they reach each other.
 
-use crate::End;
+use crate::{End, Registers};
 use crate::board::Board;
 use crate::os::Pages;
 use crate::state::PAGE;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release, SeqCst};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU32, AtomicU64};
+use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 use std::thread::Thread;
 
@@ -72,6 +73,8 @@ pub struct Mailbox {
     pub init: AtomicBool,
     /// The page to start at, plus one byte that says that there is one.
     pub start: AtomicU32,
+    /// Somebody wants to know what it is doing.
+    pub look: Mutex<Option<Sender<Registers>>>,
     /// Pages whose code has changed.
     pub stale: Mutex<Vec<u64>>,
     /// How often others have asked it to forget where it may write, and how often it has done so.
@@ -89,6 +92,7 @@ impl Mailbox {
             nmi: AtomicBool::new(false),
             init: AtomicBool::new(false),
             start: AtomicU32::new(0),
+            look: Mutex::new(None),
             stale: Mutex::new(Vec::new()),
             forget: AtomicU64::new(0),
             forgotten: AtomicU64::new(0),
@@ -113,7 +117,6 @@ pub struct Vm {
     pub board: Board,
     pub stopping: AtomicBool,
     end: OnceLock<End>,
-    pub awake: AtomicU8,
 }
 
 impl Vm {
@@ -124,7 +127,6 @@ impl Vm {
             board,
             stopping: AtomicBool::new(false),
             end: OnceLock::new(),
-            awake: AtomicU8::new(0),
         }
     }
 

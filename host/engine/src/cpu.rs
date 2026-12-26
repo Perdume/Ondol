@@ -5,7 +5,7 @@ use crate::emit::Asm;
 use crate::state::*;
 use crate::translate::{Access, Common, Mode, NOTE, ROOM, Translator};
 use crate::vm::Vm;
-use crate::{End, os};
+use crate::{End, Registers, os};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
@@ -155,7 +155,8 @@ pub struct Cpu {
     pub waits_for_start: bool,
     /// No interrupt before the next instruction is done.
     pub shadow: bool,
-    traced: bool,
+    /// An exception comes after the instruction, unless that leads into the kernel.
+    pub traced: bool,
     in_nmi: bool,
     pub apic: crate::apic::Apic,
     pub counts: Counts,
@@ -472,7 +473,7 @@ impl Cpu {
     /// Up to a page. Either all of it or nothing is written.
     pub fn write(&mut self, s: &mut State, va: u64, from: &[u8], user: bool) -> Res<()> {
         for (va, _) in Self::pieces(va, from.len()).skip(1) {
-            self.host(s, va, true, user)?;
+            let _ = self.host(s, va, true, user)?;
         }
         for (va, part) in Self::pieces(va, from.len()) {
             let from = &from[part];
@@ -531,10 +532,23 @@ impl Cpu {
             }
             Err(f) => {
                 s.rip = pc;
+                let nowhere = f == protection(0) && !canonical(s.address);
+                let f = if nowhere && self.is_on_stack(pc) { Fault { vector: 12, ..f } } else { f };
                 self.raise(s, f);
                 false
             }
         }
+    }
+
+    /// Does the instruction at `pc` get to its operand through the stack segment?
+    fn is_on_stack(&mut self, pc: u64) -> bool {
+        let mut b = [0; crate::decode::LONGEST];
+        let first = b.len().min((PAGE - pc % PAGE) as usize);
+        self.peek(pc, &mut b[..first]);
+        if first < b.len() {
+            self.peek(pc + first as u64, &mut b[first..]);
+        }
+        crate::decode::decode(&b, pc).is_some_and(|i| i.is_on_stack())
     }
 
     fn make_reachable(&mut self, s: &mut State, _pc: u64, access: Access) -> Res<bool> {
@@ -566,7 +580,7 @@ impl Cpu {
         let mut b = [0u8; 32];
         if access.writes() {
             for (va, _) in Self::pieces(va, size) {
-                self.host(s, va, true, user)?;
+                let _ = self.host(s, va, true, user)?;
             }
             self.pending = Some((va, size));
         }
@@ -689,6 +703,7 @@ impl Cpu {
         }
         s.regs[4] = sp;
         s.rip = to;
+        self.traced = false;
         if vector == 2 {
             self.in_nmi = true;
         }
@@ -719,6 +734,18 @@ impl Cpu {
         let stale = core::mem::take(&mut *mail.stale.lock().unwrap());
         for frame in stale {
             self.drop_page(s, frame);
+        }
+        if let Some(to) = mail.look.lock().unwrap().take() {
+            let _ = to.send(Registers {
+                rip: s.rip,
+                rsp: s.regs[4],
+                cr0: self.cr0,
+                cr3: self.cr3,
+                cr4: self.cr4,
+                efer: self.efer,
+                user: self.user,
+                halted: self.halted || self.waits_for_start,
+            });
         }
         if mail.init.swap(false, SeqCst) {
             self.waits_for_start = true;
@@ -851,8 +878,13 @@ impl Cpu {
     fn remember(&mut self, s: &mut State, at: usize, link: Option<(u64, u64, u64)>) {
         let table = if self.user { USER } else { KERNEL };
         let i = code_index(s.rip);
-        s.codes[table][i] = Code { pc: s.rip, at: at as u64 };
+        let old = core::mem::replace(&mut s.codes[table][i], Code { pc: s.rip, at: at as u64 });
         self.used_codes[table] |= 1 << (i / (CODES / 64));
+        if old.pc != NO_CODE.pc && old.pc != s.rip {
+            let i = other_code(i);
+            s.codes[table][i] = old;
+            self.used_codes[table] |= 1 << (i / (CODES / 64));
+        }
         // An interrupt may have come between, and led elsewhere.
         if let Some((hole, generation, to)) = link
             && generation == self.generation

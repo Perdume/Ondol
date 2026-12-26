@@ -70,10 +70,6 @@ impl Asm {
         self.len - self.at
     }
 
-    pub fn here(&self) -> usize {
-        self.base as usize + self.at
-    }
-
     pub fn address(&self, at: usize) -> usize {
         self.base as usize + at
     }

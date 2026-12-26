@@ -123,6 +123,9 @@ pub struct Board {
     timer: Mutex<Timer>,
     clock_register: Mutex<u8>,
     pci_address: Mutex<u32>,
+    /// What can be read at port 0x511 by its number, which one has been chosen, and how far it has been read.
+    texts: Vec<(u16, Vec<u8>)>,
+    text: Mutex<(u16, usize)>,
 }
 
 const SERIAL_LINE: usize = 4;
@@ -135,6 +138,7 @@ pub struct Parts {
     pub serial: Option<Box<dyn Write + Send>>,
     pub log: Option<Box<dyn Write + Send>>,
     pub words: Option<Box<dyn Write + Send>>,
+    pub texts: Vec<(String, String)>,
 }
 
 impl Board {
@@ -154,6 +158,8 @@ impl Board {
             timer: Mutex::new(Timer { low: None, count: 0, started: None, gate: 0 }),
             clock_register: Mutex::new(0),
             pci_address: Mutex::new(0),
+            texts: directory(p.texts),
+            text: Mutex::default(),
         };
         for d in p.disks {
             let d = Arc::new(d);
@@ -231,6 +237,12 @@ impl Board {
             }
             0x71 => read_clock(*lock(&self.clock_register) & 0x7f) as u32,
             0xe8 | 0xe9 => port as u32,
+            0x511 if !self.texts.is_empty() => {
+                let mut t = lock(&self.text);
+                t.1 += 1;
+                let b = self.texts.iter().find(|x| x.0 == t.0).and_then(|x| x.1.get(t.1 - 1));
+                b.copied().unwrap_or(0) as u32
+            }
             0xcf8 if size == 4 => *lock(&self.pci_address),
             0xcfc..=0xcff => {
                 let shift = 8 * (port as u32 & 3);
@@ -268,6 +280,7 @@ impl Board {
                 }
             }
             0x61 => lock(&self.timer).gate = b,
+            0x510 => *lock(&self.text) = (v as u16, 0),
             0x70 => *lock(&self.clock_register) = b,
             0xcf8 if size == 4 => *lock(&self.pci_address) = v,
             0xcf9 if b & 4 != 0 => vm.stop(End::Reset),
@@ -384,6 +397,24 @@ pub fn type_from(vm: Weak<Vm>, mut from: Box<dyn Read + Send>) {
 }
 
 const HOST_BRIDGE: [u32; 4] = [0x1237_8086, 0, 0x0600_0002, 0];
+
+/// The texts as QEMU's `fw_cfg` has them: 0 is a signature, 0x19 the list.
+fn directory(texts: Vec<(String, String)>) -> Vec<(u16, Vec<u8>)> {
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let mut list = (texts.len() as u32).to_be_bytes().to_vec();
+    let mut all = vec![(0, b"QEMU".to_vec())];
+    for (n, (name, text)) in (0x20..).zip(texts) {
+        list.extend((text.len() as u32).to_be_bytes());
+        list.extend((n as u16).to_be_bytes());
+        list.extend([0; 2]);
+        list.extend(name.bytes().chain(core::iter::repeat(0)).take(56));
+        all.push((n, text.into_bytes()));
+    }
+    all.push((0x19, list));
+    all
+}
 
 /// A register of the battery-backed clock: UTC, 24 hours, in decimal.
 fn read_clock(reg: u8) -> u8 {

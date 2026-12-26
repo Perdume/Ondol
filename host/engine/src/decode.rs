@@ -1,9 +1,12 @@
 //! What an instruction of 64-bit mode is made of, and what `translate` has to know about it.
 
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+use std::sync::OnceLock;
+
 /// The arithmetic flags, as sets.
 pub const CF: u8 = 1;
 pub const PF: u8 = 2;
-pub const AF: u8 = 4;
+// 4 is AF, which only goes along with the others.
 pub const ZF: u8 = 8;
 pub const SF: u8 = 16;
 pub const OF: u8 = 32;
@@ -145,6 +148,44 @@ pub const fn condition(cc: u8) -> u8 {
     [OF, CF, ZF, CF | ZF, SF, PF, SF | OF, ZF | SF | OF][(cc >> 1 & 7) as usize]
 }
 
+/// What this processor has of what not every one has.
+#[derive(Clone, Copy)]
+struct Features {
+    sse3: bool,
+    ssse3: bool,
+    sse41: bool,
+    sse42: bool,
+    popcnt: bool,
+    cx16: bool,
+    aes: bool,
+    pclmul: bool,
+    sha: bool,
+    rdrand: bool,
+    rdseed: bool,
+}
+
+fn features() -> Features {
+    static ONCE: OnceLock<Features> = OnceLock::new();
+    *ONCE.get_or_init(|| {
+        let c = __cpuid(1).ecx;
+        let b = if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+        let has = |word: u32, bit: u32| word >> bit & 1 != 0;
+        Features {
+            sse3: has(c, 0),
+            pclmul: has(c, 1),
+            ssse3: has(c, 9),
+            cx16: has(c, 13),
+            sse41: has(c, 19),
+            sse42: has(c, 20),
+            popcnt: has(c, 23),
+            aes: has(c, 25),
+            rdrand: has(c, 30),
+            rdseed: has(b, 18),
+            sha: has(b, 29),
+        }
+    })
+}
+
 struct Reader<'a>(&'a [u8], usize);
 
 impl Reader<'_> {
@@ -202,6 +243,9 @@ pub fn decode(bytes: &[u8], pc: u64) -> Option<Inst> {
             i.map = if i.op == 0x38 { 2 } else { 3 };
             i.op = r.u8()?;
         }
+    }
+    if i.map == 1 && matches!(i.op, 0xbc | 0xbd) {
+        i.rep = 0; // `tzcnt` and `lzcnt` do not exist here, whatever this processor thinks
     }
     i.rm = i.op & 7 | (rex & 1) << 3;
     i.has_modrm = has_modrm(i.map, i.op);
@@ -304,12 +348,102 @@ impl Inst {
         }
     }
 
+    /// What does not exist, or not on this processor, is `Undefined`: it must not get into the translation, where it
+    /// would end us and not the program.
     pub fn info(&self) -> Info {
+        if self.lock && !self.can_lock() || !self.exists() {
+            return Info { act: Act::Undefined, ..Default::default() };
+        }
         match self.map {
             0 => self.info_one(),
             1 => self.info_0f(),
             2 => self.info_38(),
             _ => self.info_3a(),
+        }
+    }
+
+    /// Through RSP or RBP, whether they are named or not.
+    pub fn is_on_stack(&self) -> bool {
+        use Act::*;
+        match self.info().act {
+            Push | PushImm | Pop | Leave | Call | Return => true,
+            _ => self.seg == Seg::None && matches!(self.base, Some(4 | 5)),
+        }
+    }
+
+    fn can_lock(&self) -> bool {
+        let sub = self.reg & 7;
+        !self.is_reg
+            && match (self.map, self.op) {
+                (0, 0x00..=0x37) => self.op & 7 < 2,
+                (0, 0x80 | 0x81 | 0x83) => sub != 7,
+                (0, 0x86 | 0x87) => true,
+                (0, 0xf6 | 0xf7) => sub == 2 || sub == 3,
+                (0, 0xfe | 0xff) => sub < 2,
+                (1, 0xab | 0xb3 | 0xbb | 0xb0 | 0xb1 | 0xc0 | 0xc1) => true,
+                (1, 0xba) => sub > 4,
+                (1, 0xc7) => sub == 1,
+                _ => false,
+            }
+    }
+
+    /// Does this prefix go with this opcode, on this processor? Only for what gets there as it is.
+    fn exists(&self) -> bool {
+        const N: u8 = 1;
+        const P66: u8 = 2;
+        const F3: u8 = 4;
+        const F2: u8 = 8;
+        let prefix = match self.rep {
+            0xf3 => F3,
+            0xf2 => F2,
+            _ if self.p66 => P66,
+            _ => N,
+        };
+        let (reg, sub, rm) = (self.is_reg, self.reg & 7, self.rm & 7);
+        let ok = |prefixes: u8| prefix & prefixes != 0;
+        let has = features();
+        match (self.map, self.op) {
+            (0, 0xd8..=0xdf) if reg => match (self.op, sub) {
+                (0xd9, 2) | (0xdf, 4) => rm == 0,
+                (0xd9, 4) => matches!(rm, 0 | 1 | 4 | 5),
+                (0xd9, 5) => rm < 7,
+                (0xda, 5) | (0xde, 3) => rm == 1,
+                (0xda, 4..) | (0xdb, 7) | (0xdd, 6..) | (0xdf, 7) => false,
+                (0xdb, 4) => matches!(rm, 2 | 3),
+                _ => true,
+            },
+            (0, 0xdb | 0xdd | 0xdf) if sub == 1 => has.sse3,
+            (1, 0x12) => (ok(N) || ok(P66) && !reg) || ok(F3 | F2) && has.sse3,
+            (1, 0x16) => (ok(N) || ok(P66) && !reg) || ok(F3) && has.sse3,
+            (1, 0x13 | 0x17 | 0x2b | 0xe7) => !reg && ok(N | P66),
+            (1, 0x14 | 0x15 | 0x28 | 0x29 | 0x2e | 0x2f | 0x54..=0x57 | 0x60..=0x6b | 0x6e | 0x74..=0x76 | 0xc4 | 0xc6) => ok(N | P66),
+            (1, 0x50 | 0xc5 | 0xd7) => reg && ok(N | P66),
+            (1, 0x52 | 0x53) => ok(N | F3),
+            (1, 0x5b | 0x6f | 0x7e | 0x7f) => ok(N | P66 | F3),
+            (1, 0x6c | 0x6d) => ok(P66),
+            (1, 0x71 | 0x72) => reg && ok(N | P66) && matches!(sub, 2 | 4 | 6),
+            (1, 0x73) => reg && (ok(N | P66) && matches!(sub, 2 | 6) || ok(P66) && matches!(sub, 3 | 7)),
+            (1, 0x77) => ok(N),
+            (1, 0x7c | 0x7d | 0xd0) => ok(P66 | F2) && has.sse3,
+            (1, 0xae) if reg || matches!(sub, 2 | 3) => ok(N),
+            (1, 0xb8) => ok(F3) && has.popcnt,
+            (1, 0xc3) => !reg && ok(N),
+            (1, 0xc7) if reg => if sub == 6 { has.rdrand } else { has.rdseed },
+            (1, 0xc7) => !self.w || has.cx16,
+            (1, 0xd6) => ok(P66) || reg && ok(F2 | F3),
+            (1, 0xe6) => ok(P66 | F2 | F3),
+            (1, 0xf0) => !reg && ok(F2) && has.sse3,
+            (1, 0xd1..=0xfe) => ok(N | P66),
+            (2, 0x00..=0x0b | 0x1c..=0x1e) | (3, 0x0f) => ok(N | P66) && has.ssse3,
+            (2, 0x2a) => ok(P66) && !reg && has.sse41,
+            (2, 0x37) => ok(P66) && has.sse42,
+            (2, 0xc8..=0xcd) | (3, 0xcc) => ok(N) && has.sha,
+            (2, 0xdb..=0xdf) | (3, 0xdf) => ok(P66) && has.aes,
+            (2, 0xf0 | 0xf1) => ok(F2) && has.sse42,
+            (3, 0x44) => ok(P66) && has.pclmul,
+            (3, 0x60..=0x63) => ok(P66) && has.sse42,
+            (2 | 3, _) => ok(P66) && has.sse41,
+            _ => true,
         }
     }
 
@@ -365,7 +499,7 @@ impl Inst {
             0x8d if !self.is_reg => act(Lea),
             0x8e => act(StepAway),
             0x8f if sub == 0 => act(PopRm),
-            0x90 if self.rm == 0 => act(if self.rep == 0xf3 { Verbatim } else { Nop }),
+            0x90 if self.rep == 0xf3 || self.rm == 0 => act(Nop), // `pause` is one, too
             0x90..=0x97 => act(XchgAx),
             0x98 | 0x99 => act(Verbatim),
             0x9b => act(Verbatim),
@@ -381,14 +515,16 @@ impl Inst {
             0xc0 | 0xc1 | 0xd0..=0xd3 => {
                 let i = one(if self.op & 1 == 0 { 1 } else { v }, Use::Both);
                 let by = match self.op {
-                    0xc0 | 0xc1 => Some(self.imm as u8 & if v == 8 { 63 } else { 31 }),
+                    0xc0 | 0xc1 => Some(self.imm as u8 & if self.op & 1 == 1 && v == 8 { 63 } else { 31 }),
                     0xd0 | 0xd1 => Some(1),
                     _ => None,
                 };
                 let carry = if matches!(sub, 2 | 3) { CF } else { 0 };
                 match (by, sub) {
                     (Some(0) | None, _) => flags(i, carry, 0, ALL),
-                    (_, 0..=3) => flags(i, carry, CF | OF, ALL),
+                    // For more than one bit nobody promises anything about OF, and processors differ.
+                    (Some(1), 0..=3) => flags(i, carry, CF | OF, ALL),
+                    (_, 0..=3) => flags(i, carry, CF, ALL),
                     _ => flags(i, 0, ALL, ALL),
                 }
             }

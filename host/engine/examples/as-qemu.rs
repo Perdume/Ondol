@@ -1,0 +1,253 @@
+//! Takes the place of `qemu-system-x86_64` in the tests of this repository, so that they try the engine: the options
+//! that they use, and as much of QMP. `tests/as-qemu` belongs in front of PATH for that. Not for anything else.
+//!
+//! A machine that would start from its disk gets the kernel in `ONDOL_KERNEL` instead, because the engine has no BIOS.
+
+#[cfg(not(unix))]
+fn main() {}
+
+#[cfg(unix)]
+fn main() -> std::process::ExitCode {
+    unix::main()
+}
+
+#[cfg(unix)]
+mod unix {
+    use ondol_engine::{Disk, End, Machine, Port, Registers, Remote, run};
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::process::ExitCode;
+    use std::sync::{Arc, Mutex};
+
+    /// `a=b,c=d,e` with `,,` for a comma.
+    fn parts(v: &str) -> HashMap<String, String> {
+        let v = v.replace(",,", "\0");
+        v.split(',').map(|p| p.split_once('=').unwrap_or(("", p))).map(|(k, v)| (k.into(), v.replace('\0', ","))).collect()
+    }
+
+    fn output(path: &str) -> Box<dyn Write + Send> {
+        Box::new(File::options().append(true).create(true).open(path).unwrap_or_else(|e| panic!("{path}: {e}")))
+    }
+
+    #[derive(Default)]
+    struct Options {
+        drives: HashMap<String, HashMap<String, String>>,
+        characters: HashMap<String, HashMap<String, String>>,
+        disks: Vec<String>,
+        ports: Vec<(String, String)>,
+        qmp: Option<String>,
+        log: Option<String>,
+        debug_port: u16,
+        debug: Option<String>,
+        restarts: bool,
+        copies: Vec<std::path::PathBuf>,
+        kernel: Option<String>,
+    }
+
+    fn number(s: &str) -> u16 {
+        s.strip_prefix("0x").map_or_else(|| s.parse().ok(), |h| u16::from_str_radix(h, 16).ok()).expect("a number")
+    }
+
+    fn sink(m: &mut Machine, port: u16, to: Box<dyn Write + Send>) {
+        *(if port == 0xe8 { &mut m.words } else { &mut m.log }) = Some(to);
+    }
+
+    fn machine(o: &mut Options, args: &[String]) -> Machine {
+        let mut m = Machine::default();
+        let mut serial = "stdio".to_string();
+        let mut consoles = Vec::new();
+        let mut args = args.iter();
+        while let Some(a) = args.next() {
+            let mut value = || args.next().unwrap_or_else(|| panic!("{a} needs a value")).as_str();
+            match a.as_str() {
+                "-nographic" | "-nodefaults" | "-no-user-config" => {}
+                "-no-reboot" => o.restarts = false,
+                "-machine" | "-accel" | "-cpu" | "-monitor" | "-nic" | "-display" | "-d" | "-rtc" => _ = value(),
+                "-m" => m.memory_mib = value().trim_end_matches('M').parse().expect("MiB"),
+                "-smp" => m.cpus = value().split(',').next().unwrap().parse().expect("a number"),
+                "-kernel" => o.kernel = Some(value().into()),
+                "-append" => m.command_line = value().into(),
+                "-serial" => serial = value().into(),
+                "-debugcon" => o.debug = Some(value().strip_prefix("file:").expect("a file").into()),
+                "-global" => o.debug_port = value().strip_prefix("isa-debugcon.iobase=").map(number).expect("a port"),
+                "-qmp" => o.qmp = Some(value().strip_prefix("unix:").and_then(|v| v.split(',').next()).expect("a socket").into()),
+                "-D" => o.log = Some(value().into()),
+                "-fw_cfg" => {
+                    let p = parts(value());
+                    m.texts.push((p["name"].clone(), p["string"].clone()));
+                }
+                "-drive" => {
+                    let p = parts(value());
+                    o.drives.insert(p["id"].clone(), p);
+                }
+                "-chardev" => {
+                    let p = parts(value());
+                    o.characters.insert(p["id"].clone(), p);
+                }
+                "-device" => {
+                    let p = parts(value());
+                    match p[""].as_str() {
+                        "virtio-blk-pci" => o.disks.push(p["drive"].clone()),
+                        "isa-debugcon" => {
+                            let to = output(&o.characters[&p["chardev"]]["path"]);
+                            sink(&mut m, number(&p["iobase"]), to);
+                        }
+                        "virtio-serial-pci" => {}
+                        "virtserialport" => consoles.push((p["name"].clone(), p["chardev"].clone())),
+                        d => panic!("no such device here: {d}"),
+                    }
+                }
+                _ => panic!("no such option here: {a}"),
+            }
+        }
+        if let Some(d) = &o.debug {
+            let _ = File::create(d);
+            sink(&mut m, o.debug_port, output(d));
+        }
+        if let Some(path) = serial.strip_prefix("file:") {
+            let _ = File::create(path);
+            m.serial_out = Some(output(path));
+        } else {
+            m.serial_out = Some(Box::new(std::io::stdout()));
+            m.serial_in = Some(Box::new(std::io::stdin()));
+        }
+        for d in &o.disks {
+            let p = &o.drives[d];
+            let mut path: std::path::PathBuf = p["file"].clone().into();
+            if p.get("snapshot").is_some_and(|s| s == "on") {
+                let copy = std::env::temp_dir().join(format!("as-qemu-{}-{d}", std::process::id()));
+                std::fs::copy(&path, &copy).expect("a copy of the disk");
+                o.copies.push(copy.clone());
+                path = copy;
+            }
+            m.disks.push(Disk { path, read_only: p.get("readonly").is_some_and(|s| s == "on") });
+        }
+        o.ports = consoles;
+        for (name, character) in &o.ports {
+            let stream = UnixStream::connect(&o.characters[character]["path"]).expect("the other end of a port");
+            m.ports.push(Port { name: name.clone(), stream: Arc::new(stream) });
+        }
+        let kernel = o.kernel.clone().or_else(|| std::env::var("ONDOL_KERNEL").ok()).expect("ONDOL_KERNEL");
+        m.kernel = std::fs::read(&kernel).unwrap_or_else(|e| panic!("{kernel}: {e}"));
+        m
+    }
+
+    /// The text of the monitor's `info registers`, as far as anybody reads it.
+    fn describe(n: usize, r: &Registers) -> String {
+        let Registers { rip, rsp, cr0, cr3, cr4, efer, .. } = r;
+        let (cpl, hlt) = (if r.user { 3 } else { 0 }, r.halted as u8);
+        format!(
+            "\\r\\nCPU#{n}\\r\\nRSP={rsp:016x}\\r\\nRIP={rip:016x} RFL=00000202 [-------] CPL={cpl} II=0 A20=1 SMM=0 HLT={hlt}\\r\\n\
+             CR0={cr0:08x} CR2=0000000000000000 CR3={cr3:016x} CR4={cr4:08x}\\r\\nEFER={efer:016x}\\r\\n"
+        )
+    }
+
+    /// The threads of the processors, by the names that the engine gives them.
+    fn threads() -> Vec<(usize, u32)> {
+        let mut all = Vec::new();
+        for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+            let name = std::fs::read_to_string(t.path().join("comm")).unwrap_or_default();
+            if let (Some(n), Ok(id)) = (name.trim().strip_prefix("cpu "), t.file_name().to_string_lossy().parse()) {
+                all.push((n.parse().unwrap(), id));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    fn answer(line: &str, remote: &Remote) -> String {
+        let asks = |name: &str| line.contains(&format!("\"{name}\""));
+        if asks("human-monitor-command") {
+            let all = remote.look();
+            let many = if line.contains("registers -a") { all.len() } else { 1 };
+            return format!("\"{}\"", all.iter().take(many).enumerate().filter_map(|(n, r)| r.map(|r| describe(n, &r))).collect::<String>());
+        }
+        if asks("query-blockstats") {
+            let one = |f: u64| format!("{{\"stats\": {{\"flush_operations\": {f}}}}}");
+            return format!("[{}]", remote.flushes().into_iter().map(one).collect::<Vec<_>>().join(", "));
+        }
+        if asks("query-block") {
+            return "[{\"inserted\": {\"cache\": {\"writeback\": true}}}]".into();
+        }
+        if asks("query-cpus-fast") {
+            let one = |(n, id): (usize, u32)| format!("{{\"cpu-index\": {n}, \"thread-id\": {id}}}");
+            return format!("[{}]", threads().into_iter().map(one).collect::<Vec<_>>().join(", "));
+        }
+        if asks("inject-nmi") {
+            remote.nmi();
+        }
+        if asks("quit") {
+            remote.stop();
+        }
+        "{}".into()
+    }
+
+    type Clients = Arc<Mutex<Vec<UnixStream>>>;
+
+    fn serve(path: &str, remote: Remote) -> Clients {
+        let _ = std::fs::remove_file(path);
+        let all = UnixListener::bind(path).expect("the QMP socket");
+        let clients = Clients::default();
+        let known = clients.clone();
+        std::thread::spawn(move || {
+            for c in all.incoming().flatten() {
+                let (mut to, from) = (c.try_clone().unwrap(), BufReader::new(c.try_clone().unwrap()));
+                let _ = to.write_all(b"{\"QMP\": {\"version\": {}, \"capabilities\": []}}\n");
+                known.lock().unwrap().push(c);
+                for line in from.lines() {
+                    let Ok(line) = line else { break };
+                    if to.write_all(format!("{{\"return\": {}}}\n", answer(&line, &remote)).as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        clients
+    }
+
+    pub fn main() -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let mut o = Options { debug_port: 0xe9, restarts: true, ..Options::default() };
+        let mut m = machine(&mut o, &args);
+        let clients = o.qmp.as_ref().map(|path| serve(path, m.remote.clone()));
+        let end = loop {
+            let remote = m.remote.clone();
+            let end = run(m);
+            for c in &o.copies {
+                let _ = std::fs::remove_file(c);
+            }
+            if !matches!(end, Ok(End::Reset)) || !o.restarts {
+                break end;
+            }
+            o.copies.clear();
+            o.disks.clear();
+            m = machine(&mut o, &args);
+            m.remote = remote;
+        };
+        let reason = match &end {
+            Ok(End::PowerOff) => "guest-shutdown",
+            Ok(End::Reset) => "guest-reset",
+            _ => "host-error",
+        };
+        for mut c in clients.iter().flat_map(|c| c.lock().unwrap().drain(..).collect::<Vec<_>>()) {
+            let _ = c.write_all(format!("{{\"event\": \"SHUTDOWN\", \"data\": {{\"guest\": true, \"reason\": \"{reason}\"}}}}\n").as_bytes());
+            let _ = c.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(log) = &o.log {
+            let mut text = String::new();
+            if let Some(d) = &o.debug {
+                let _ = File::open(d).and_then(|mut f| f.read_to_string(&mut text));
+            }
+            let _ = std::fs::write(log, if text.contains("triple fault") { "Triple fault\n" } else { "" });
+        }
+        match end {
+            Ok(End::PowerOff | End::Reset | End::Stopped) => ExitCode::SUCCESS,
+            other => {
+                eprintln!("as-qemu: {other:?}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+}

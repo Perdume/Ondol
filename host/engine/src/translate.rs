@@ -8,7 +8,7 @@
 //! The flags of the guest are in the flags of the processor or in `State::flags`, or nowhere if nobody looks
 //! at them any more.
 
-use crate::decode::{ALL, Act, Info, Inst, Kind, LONGEST, Seg, Use, condition, decode};
+use crate::decode::{ALL, Act, Info, Inst, Kind, LONGEST, Seg, Use, decode};
 use crate::emit::{Asm, Hole, Op, RAX, RBP, RBX, RCX, RDX, RSP, Rm, at, op, op_w};
 use crate::state::*;
 use core::mem::offset_of;
@@ -86,10 +86,12 @@ enum Aside {
     Slow { from: Vec<(Hole, bool)>, tag: usize, pc: u64, access: Access, back: usize },
     /// Goes to a constant address, and comes to us on the way.
     Go { from: Hole, to: u64 },
+    /// The same, if the address is not in the other place where its code may be found either.
+    Far { from: Hole, to: u64, code: usize },
     /// Goes there on the shortest way. What was known about the flags, and which of them count.
     Branch { from: Hole, to: u64, now: Inst, here: bool, after: u8 },
-    /// Goes to the address in RBP.
-    GoRbp { from: Vec<Hole> },
+    /// Goes to the address in RBP. RBX has its place in the table, if the first of these jumps is not taken.
+    GoRbp { kicked: Hole, other: Hole, table: usize },
     /// Lets `step` do the instruction, after which nothing is known.
     Step { from: Hole, pc: u64 },
 }
@@ -400,7 +402,8 @@ impl<'a> Translator<'a> {
             self.a.set(RBP, to);
             self.a.rm(op_w(0x3b), RBP, s(code));
             let from = self.a.jump_if(5);
-            self.asides.push(Aside::Go { from, to });
+            let table = code - code_index(to) * size_of::<Code>();
+            self.asides.push(Aside::Far { from, to, code: table + other_code(code_index(to)) * size_of::<Code>() });
             self.a.rm(op(0xff), 4, s(code + offset_of!(Code, at)));
         } else if let Some(at) = (self.find)(to) {
             self.a.jump_to(at);
@@ -424,16 +427,16 @@ impl<'a> Translator<'a> {
         let user = if self.mode.user { USER } else { KERNEL };
         let table = offset_of!(State, codes) + user * size_of::<[Code; CODES]>();
         self.a.alu(false, 7, s(offset_of!(State, kick)), 0);
-        let mut from = vec![self.a.jump_if(5)];
+        let kicked = self.a.jump_if(5);
         self.a.mov(RBX, RBP);
         self.a.shift(true, 5, RBX, 12);
         self.a.rm(op(0x33), RBX, Rm::Reg(RBP));
         self.a.alu(false, 4, Rm::Reg(RBX), CODES as i32 - 1);
         self.a.shift(false, 4, RBX, size_of::<Code>().trailing_zeros() as u8);
         self.a.rm(op_w(0x3b), RBP, Rm::Mem(RSP, Some((RBX, 0)), table as i32));
-        from.push(self.a.jump_if(5));
+        let other = self.a.jump_if(5);
         self.a.rm(op(0xff), 4, Rm::Mem(RSP, Some((RBX, 0)), (table + offset_of!(Code, at)) as i32));
-        self.asides.push(Aside::GoRbp { from });
+        self.asides.push(Aside::GoRbp { kicked, other, table });
     }
 
     /// Lets `step` do the instruction at `pc`. The flags are in the state.
@@ -470,8 +473,24 @@ impl<'a> Translator<'a> {
                     self.set_rip(to, RBP);
                     self.exit(Why::Go);
                 }
-                Aside::GoRbp { from } => {
-                    from.into_iter().for_each(|h| self.a.fill_here(h));
+                Aside::Far { from, to, code } => {
+                    self.a.fill_here(from);
+                    self.a.rm(op_w(0x3b), RBP, s(code));
+                    let none = self.a.jump_if(5);
+                    self.a.rm(op(0xff), 4, s(code + offset_of!(Code, at)));
+                    self.a.fill_here(none);
+                    self.set_rip(to, RBP);
+                    self.exit(Why::Go);
+                }
+                Aside::GoRbp { kicked, other, table } => {
+                    self.a.fill_here(other);
+                    let place = |at: usize| Rm::Mem(RSP, Some((RBX, 0)), (table + at) as i32);
+                    self.a.alu(false, 6, Rm::Reg(RBX), other_code(0) as i32 * size_of::<Code>() as i32);
+                    self.a.rm(op_w(0x3b), RBP, place(0));
+                    let none = self.a.jump_if(5);
+                    self.a.rm(op(0xff), 4, place(offset_of!(Code, at)));
+                    self.a.fill_here(none);
+                    self.a.fill_here(kicked);
                     self.a.store(s(offset_of!(State, rip)), RBP);
                     self.exit(Why::Go);
                 }
@@ -796,6 +815,9 @@ impl<'a> Translator<'a> {
             Act::Step => {
                 let needed = self.before(info) | if info.changes != 0 { self.after } else { 0 };
                 self.put_away(needed);
+                if matches!(i.op, 0xa4 | 0xa5 | 0xaa | 0xab) && i.map == 0 {
+                    return self.fill_or_copy(i);
+                }
                 self.go_step(i.pc);
             }
             Act::StepAway | Act::Undefined | Act::SwapGs | Act::ClearAc => {
@@ -888,6 +910,64 @@ impl<'a> Translator<'a> {
         if info.rm_use.writes() {
             self.written();
         }
+    }
+
+    /// `stos` and `movs`, forwards and within a page. Everything else is left to `step`.
+    fn fill_or_copy(&mut self, i: &Inst) {
+        let copies = i.op < 0xa8;
+        if self.mode.careful || i.short || i.rep == 0xf2 || copies && i.seg != Seg::None {
+            return self.go_step(i.pc);
+        }
+        const RSI: u8 = 6;
+        const RDI: u8 = 7;
+        let scale = if i.op & 1 == 0 { 0 } else { i.width().trailing_zeros() as u8 };
+        let delta = |n: usize| s(offset_of!(State, scratch) + 8 * n);
+        let mut unusual = Vec::new();
+        self.a.rm(op(0x80), 7, s(offset_of!(State, direction)));
+        self.a.b(0);
+        unusual.push(self.a.jump_if(5));
+        if i.rep != 0 {
+            self.a.alu(true, 7, Rm::Reg(RCX), PAGE as i32 >> scale);
+            unusual.push(self.a.jump_if(7));
+        }
+        let table = offset_of!(State, tlb) + if self.mode.user { USER } else { KERNEL } * size_of::<[Entry; TLB]>();
+        for (n, r, tag) in [(0, RDI, offset_of!(Entry, write)), (1, RSI, offset_of!(Entry, read))] {
+            if r == RSI && !copies {
+                continue;
+            }
+            let entry = |offset: usize| Rm::Mem(RSP, Some((RBX, 0)), (table + offset) as i32);
+            self.a.rm(op(0x8b), RBX, Rm::Reg(r));
+            self.a.shift(false, 5, RBX, 12 - size_of::<Entry>().trailing_zeros() as u8);
+            self.a.alu(false, 4, Rm::Reg(RBX), ((TLB - 1) * size_of::<Entry>()) as i32);
+            self.a.mov(RBP, r);
+            self.a.rm(op_w(0x2b), RBP, entry(tag));
+            if i.rep != 0 {
+                self.a.alu(true, 7, Rm::Reg(RBP), PAGE as i32);
+                unusual.push(self.a.jump_if(3));
+                self.a.lea(RBP, Rm::Mem(RBP, Some((RCX, scale)), 0));
+                self.a.alu(true, 7, Rm::Reg(RBP), PAGE as i32);
+            } else {
+                self.a.alu(true, 7, Rm::Reg(RBP), PAGE as i32 - (1 << scale));
+            }
+            unusual.push(self.a.jump_if(7));
+            self.a.load(RBP, entry(offset_of!(Entry, host)));
+            self.a.rm(op_w(0x2b), RBP, entry(tag));
+            self.a.store(delta(n), RBP);
+        }
+        // For a moment the registers have our addresses.
+        self.a.rm(op_w(0x03), RDI, delta(0));
+        if copies {
+            self.a.rm(op_w(0x03), RSI, delta(1));
+        }
+        self.a.head(Self::same(i), 0, 0, 0);
+        self.a.rm(op_w(0x2b), RDI, delta(0));
+        if copies {
+            self.a.rm(op_w(0x2b), RSI, delta(1));
+        }
+        let over = self.a.jump();
+        unusual.into_iter().for_each(|h| self.a.fill_here(h));
+        self.go_step(i.pc);
+        self.a.fill_here(over);
     }
 
     /// Would stop us, not the guest, if the result does not fit. Everything unusual is left to `step`.

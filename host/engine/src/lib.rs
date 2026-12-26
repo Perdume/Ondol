@@ -16,6 +16,8 @@ mod legacy;
 mod os;
 mod state;
 mod step;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 mod translate;
 mod virtio;
 mod vm;
@@ -28,7 +30,10 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
+use std::sync::atomic::Ordering::SeqCst;
+use std::sync::mpsc::channel;
 use std::thread;
+use std::time::Duration;
 
 /// Why a machine has ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,17 +57,61 @@ pub struct Port {
     pub stream: Arc<dyn Stream>,
 }
 
-/// Ends a machine from outside, like pulling the plug.
-#[derive(Clone, Default)]
-pub struct Stop(Arc<Mutex<(bool, Weak<vm::Vm>)>>);
+/// What a processor of the guest is doing.
+#[derive(Clone, Copy, Debug)]
+pub struct Registers {
+    pub rip: u64,
+    pub rsp: u64,
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub efer: u64,
+    pub user: bool,
+    pub halted: bool,
+}
 
-impl Stop {
-    pub fn now(&self) {
-        let mut s = virtio::lock(&self.0);
-        s.0 = true;
-        if let Some(vm) = s.1.upgrade() {
+/// For others than the thread that calls `run`. Without a running machine nothing happens.
+#[derive(Clone, Default)]
+pub struct Remote(Arc<Mutex<(bool, Weak<vm::Vm>)>>);
+
+impl Remote {
+    fn vm(&self) -> Option<Arc<vm::Vm>> {
+        virtio::lock(&self.0).1.upgrade()
+    }
+
+    /// Ends the machine, like pulling the plug. Counts also if it has not begun yet.
+    pub fn stop(&self) {
+        virtio::lock(&self.0).0 = true;
+        if let Some(vm) = self.vm() {
             vm.stop(End::Stopped);
         }
+    }
+
+    /// Gives every processor an NMI.
+    pub fn nmi(&self) {
+        for mail in self.vm().iter().flat_map(|vm| &vm.cpus) {
+            mail.nmi.store(true, SeqCst);
+            mail.kick();
+        }
+    }
+
+    /// What each processor is doing now. Nothing about one that does not answer.
+    pub fn look(&self) -> Vec<Option<Registers>> {
+        let Some(vm) = self.vm() else { return Vec::new() };
+        let ask = |mail: &vm::Mailbox| {
+            let (to, from) = channel();
+            *virtio::lock(&mail.look) = Some(to);
+            mail.kick();
+            from
+        };
+        let asked: Vec<_> = vm.cpus.iter().map(ask).collect();
+        asked.iter().map(|from| from.recv_timeout(Duration::from_secs(1)).ok()).collect()
+    }
+
+    /// How often the guest has asked to have what it wrote on each disk for good, and got that.
+    pub fn flushes(&self) -> Vec<u64> {
+        let Some(vm) = self.vm() else { return Vec::new() };
+        vm.board.disks.iter().flatten().map(|d| d.flushes_done.load(SeqCst)).collect()
     }
 }
 
@@ -82,7 +131,9 @@ pub struct Machine {
     pub log: Option<Box<dyn Write + Send>>,
     /// The guest's words to the launcher, of a byte each (docs/UPDATE.md, section 5).
     pub words: Option<Box<dyn Write + Send>>,
-    pub stop: Stop,
+    /// Named texts that a guest finds at port 0x510, as with QEMU: the kernel's selftest does.
+    pub texts: Vec<(String, String)>,
+    pub remote: Remote,
     /// Called at the end with what each processor has done.
     pub report: Option<fn(&[Counts])>,
 }
@@ -100,7 +151,8 @@ impl Default for Machine {
             serial_in: None,
             log: None,
             words: None,
-            stop: Stop::default(),
+            texts: Vec::new(),
+            remote: Remote::default(),
             report: None,
         }
     }
@@ -134,7 +186,7 @@ pub fn run(m: Machine) -> io::Result<End> {
     let streams: Vec<_> = m.ports.iter().map(|p| p.stream.clone()).collect();
     let ports: Vec<_> = m.ports.into_iter().map(|p| (p.name, p.stream)).collect();
     let console = (!ports.is_empty()).then(|| console::Console::new(ports));
-    let parts = Parts { disks, console, serial: m.serial_out, log: m.log, words: m.words };
+    let parts = Parts { disks, console, serial: m.serial_out, log: m.log, words: m.words, texts: m.texts };
     let vm = Arc::new(vm::Vm::new(memory, m.cpus, Board::new(m.cpus, boot, parts)));
     os::fine_timer();
 
@@ -146,14 +198,16 @@ pub fn run(m: Machine) -> io::Result<End> {
         let t = thread::Builder::new().name(name.into()).stack_size(256 << 10).spawn(move || f(&vm));
         t.map(|t| helpers.push(t))
     };
-    let mut start = || {
+    let start = || {
         help("clock", Box::new(|vm| vm.board.clock.run(vm)))?;
         help("serial", Box::new(|vm| vm.board.serial.run(&vm.stopping)))?;
         help("log", Box::new(|vm| vm.board.log.run(&vm.stopping)))?;
         help("words", Box::new(|vm| vm.board.words.run(&vm.stopping)))?;
         for i in 0..vm.board.devices.len() {
             if let Some(d) = vm.board.disks[i].clone() {
-                help("disk", Box::new(move |vm| d.run(vm, &vm.board.devices[i])))?;
+                let too = d.clone();
+                help("disk", Box::new(move |vm| d.work(vm, &vm.board.devices[i])))?;
+                help("flush", Box::new(move |vm| too.run(vm, &vm.board.devices[i])))?;
             }
             for port in 0..vm.board.console(i).map_or(0, |c| c.count()) {
                 help("port", Box::new(move |vm| vm.board.console(i).unwrap().send(vm, &vm.board.devices[i], port)))?;
@@ -170,7 +224,7 @@ pub fn run(m: Machine) -> io::Result<End> {
     let mut runs = Vec::new();
     let mut started: io::Result<()> = start();
     if started.is_ok() {
-        let mut s = virtio::lock(&m.stop.0);
+        let mut s = virtio::lock(&m.remote.0);
         s.1 = Arc::downgrade(&vm);
         if s.0 {
             vm.stop(End::Stopped);

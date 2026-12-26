@@ -9,6 +9,7 @@ use crate::vm::Vm;
 use std::fs::File;
 use std::io;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::SeqCst;
 
 const READ: u32 = 0;
@@ -36,6 +37,8 @@ pub struct Disk {
     /// Requests to flush: in which life of the device, the first descriptor, and where the answer goes.
     flushes: Mutex<Vec<(u16, u16, u64)>>,
     bell: Bell,
+    requests: Bell,
+    pub flushes_done: AtomicU64,
 }
 
 impl Disk {
@@ -46,7 +49,7 @@ impl Disk {
         config[12..16].copy_from_slice(&126u32.to_le_bytes());
         config[20..].copy_from_slice(&(SECTOR as u32).to_le_bytes());
         let (buffer, flushes) = (Mutex::new(vec![0; PIECE]), Mutex::default());
-        Ok(Disk { file, read_only, sectors, config, buffer, flushes, bell: Bell::default() })
+        Ok(Disk { file, read_only, sectors, config, buffer, flushes, bell: Bell::default(), requests: Bell::default(), flushes_done: AtomicU64::new(0) })
     }
 
     /// Moves the data of a request. Returns how much has been written to memory.
@@ -110,6 +113,25 @@ impl Disk {
         Some(r.unwrap_or(0) + 1)
     }
 
+    /// Does what the guest asks for until the machine ends.
+    pub fn work(&self, vm: &Vm, me: &Device) {
+        while !vm.stopping.load(SeqCst) {
+            self.requests.wait();
+            loop {
+                let Some(c) = me.queue(0).as_mut().and_then(|q| q.pop(&vm.memory)) else { break };
+                let (head, life) = (c.head, me.life.load(SeqCst));
+                let Some(len) = self.serve(vm, life, c) else { continue };
+                let mut q = me.queue(0);
+                if let Some(q) = &mut *q
+                    && life == me.life.load(SeqCst)
+                    && q.push(vm, head, len)
+                {
+                    me.interrupt(vm);
+                }
+            }
+        }
+    }
+
     /// Does the flushes until the machine ends.
     pub fn run(&self, vm: &Vm, me: &Device) {
         loop {
@@ -123,6 +145,7 @@ impl Disk {
             }
             // One is enough for all that were asked for before it.
             let r = if self.file.sync_data().is_ok() { OK } else { FAILED };
+            self.flushes_done.fetch_add(all.len() as u64, SeqCst);
             let mut q = me.queue(0);
             let Some(ring) = &mut *q else { continue };
             let mut tell = false;
@@ -164,24 +187,14 @@ impl Backend for Disk {
         1
     }
 
-    fn notify(&self, vm: &Vm, me: &Device, _: usize) {
-        let mut q = me.queue(0);
-        let Some(ring) = &mut *q else { return };
-        let mut tell = false;
-        while let Some(c) = ring.pop(&vm.memory) {
-            let head = c.head;
-            if let Some(len) = self.serve(vm, me.life.load(SeqCst), c) {
-                tell |= ring.push(vm, head, len);
-            }
-        }
-        if tell {
-            me.interrupt(vm);
-        }
+    fn notify(&self, _: &Vm, _: &Device, _: usize) {
+        self.requests.ring();
     }
 
     fn reset(&self) {}
 
     fn stop(&self) {
+        self.requests.ring();
         self.bell.ring();
     }
 }
