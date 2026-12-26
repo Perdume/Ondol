@@ -117,7 +117,10 @@ pub fn no_entry(i: usize) -> Entry {
     Entry { read: no_tag(i), write: no_tag(i), host: 0, frame: u64::MAX }
 }
 
-/// No code is at an address that is not canonical.
-pub const NO_CODE: Code = Code { pc: 1 << 62, at: 0 };
+/// Says that there is none. A program may jump to any address at all, even one that is not canonical, so this one must
+/// be an address that nobody looks for at place `i`.
+pub fn no_code(i: usize) -> Code {
+    Code { pc: (i ^ 1) as u64, at: 0 }
+}
 
 const _: () = assert!(core::mem::offset_of!(State, media) % 16 == 0 && core::mem::offset_of!(State, tlb) % 32 == 0);

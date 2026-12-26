@@ -22,6 +22,8 @@ const TO_DRIVER: usize = 2;
 const TO_DEVICE: usize = 3;
 
 const PIECE: usize = 64 << 10;
+/// As many messages to a driver may wait for it to make room. One that behaves has fewer.
+const MOST_MESSAGES: usize = 1 << 10;
 
 /// Something to talk through. Reading and writing happen in different threads at the same time.
 pub trait Stream: Send + Sync {
@@ -94,7 +96,10 @@ impl Console {
         m.extend(what.to_le_bytes());
         m.extend(value.to_le_bytes());
         m.extend(name.as_bytes());
-        lock(&self.messages).push_back(m);
+        let mut all = lock(&self.messages);
+        if all.len() < MOST_MESSAGES {
+            all.push_back(m);
+        }
     }
 
     /// Hands over what there is to say, as far as there is room.
@@ -121,9 +126,8 @@ impl Console {
         let Some(ring) = &mut *q else { return };
         let mut tell = false;
         while let Some(c) = ring.pop(&vm.memory) {
-            let mut m = Vec::new();
-            gather(&vm.memory, &c, &mut m);
-            if let Some(m) = m.first_chunk::<8>() {
+            let mut m = [0; 8];
+            if gather(&vm.memory, &c, &mut m) == m.len() {
                 let port = u32::from_le_bytes([m[0], m[1], m[2], m[3]]) as usize;
                 self.hear(port.wrapping_sub(1), u16::from_le_bytes([m[4], m[5]]), u16::from_le_bytes([m[6], m[7]]));
             }
@@ -167,17 +171,25 @@ impl Console {
     /// Takes what the guest sends until the machine ends.
     pub fn send(&self, vm: &Vm, me: &Device, port: usize) {
         let p = &self.ports[port];
-        let mut b = Vec::with_capacity(PIECE);
+        let mut b = vec![0; PIECE];
         loop {
             p.output.wait();
             loop {
                 let Some(c) = me.queue(queues_of(port).1).as_mut().and_then(|q| q.pop(&vm.memory)) else { break };
                 let life = me.life.load(SeqCst);
-                b.clear();
-                gather(&vm.memory, &c, &mut b);
-                // What nobody wants to have is thrown away, as with a line that has been cut.
-                if p.connected.load(SeqCst) && p.stream.write_all(&b).is_err() {
-                    self.hang_up(vm, me, port);
+                // The guest may offer all of its memory, many times over, so it goes piece by piece.
+                for &(pa, len) in &c.from {
+                    for at in (0..len as usize).step_by(PIECE) {
+                        // What nobody wants to have is thrown away, as with a line that has been cut.
+                        if !p.connected.load(SeqCst) || vm.stopping.load(SeqCst) {
+                            break;
+                        }
+                        let b = &mut b[..PIECE.min(len as usize - at)];
+                        vm.memory.read(pa + at as u64, b);
+                        if p.stream.write_all(b).is_err() {
+                            self.hang_up(vm, me, port);
+                        }
+                    }
                 }
                 let mut q = me.queue(queues_of(port).1);
                 if let Some(q) = &mut *q
@@ -244,12 +256,15 @@ pub fn receive(vm: Weak<Vm>, stream: Arc<dyn Stream>, device: usize, port: usize
     }
 }
 
-pub fn gather(m: &Memory, c: &Chain, to: &mut Vec<u8>) {
+/// Copies the beginning of what the guest sends. Returns how much that is.
+pub fn gather(m: &Memory, c: &Chain, to: &mut [u8]) -> usize {
+    let mut done = 0;
     for &(pa, len) in &c.from {
-        let at = to.len();
-        to.resize(at + len as usize, 0);
-        m.read(pa, &mut to[at..]);
+        let n = (to.len() - done).min(len as usize);
+        m.read(pa, &mut to[done..done + n]);
+        done += n;
     }
+    done
 }
 
 /// Returns how much there was room for.

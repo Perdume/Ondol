@@ -6,6 +6,7 @@ use crate::decode::{Inst, LONGEST, Seg, decode};
 use crate::state::{PAGE, State};
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid, __cpuid_count};
+use std::sync::atomic::Ordering::Relaxed;
 
 /// x87 as after `fninit`, and MXCSR with all exceptions masked.
 pub fn reset_media() {
@@ -70,7 +71,7 @@ fn privileged(c: &Cpu) -> Res<()> {
     if c.user { Err(protection(0)) } else { Ok(()) }
 }
 
-/// Does the instruction at `rip`. True if translated code goes on behind it, false if `rip` says where.
+/// Does the instruction at `rip`, and leaves there where to go on. True if translated code may do that by itself.
 pub fn step(c: &mut Cpu, s: &mut State) -> Res<bool> {
     let mut b = [0u8; LONGEST];
     let first = LONGEST.min((PAGE - s.rip % PAGE) as usize);
@@ -83,11 +84,15 @@ pub fn step(c: &mut Cpu, s: &mut State) -> Res<bool> {
     if i.lock {
         return Err(UNDEFINED);
     }
-    match i.map {
+    let goes_on = match i.map {
         0 => one(c, s, &i),
         1 => two(c, s, &i),
         _ => unknown(c, s, &i, &b),
+    }?;
+    if goes_on {
+        s.rip = i.next();
     }
+    Ok(goes_on)
 }
 
 fn unknown(c: &Cpu, s: &State, _i: &Inst, b: &[u8]) -> Res<bool> {
@@ -134,7 +139,11 @@ fn one(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<bool> {
                 c.write(s, a, &s.regs[0].to_le_bytes()[..size as usize], c.user)?;
             }
         }
-        0xa4..=0xa7 | 0xaa..=0xaf => string(c, s, i)?,
+        0xa4..=0xa7 | 0xaa..=0xaf => {
+            if !string(c, s, i)? {
+                return Ok(false); // the same again, after a look at who wants something of us
+            }
+        }
         0xca | 0xcb => {
             let n = if i.w { 8 } else { 4 };
             let mut b = [0; 16];
@@ -601,7 +610,8 @@ fn cpuid(c: &Cpu, leaf: u32, sub: u32) -> [u32; 4] {
 
 // --- strings ------------------------------------------------------------------------------------
 
-fn string(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<()> {
+/// False if it has only done a part, because somebody has knocked.
+fn string(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<bool> {
     let size = if i.op & 1 == 0 { 1u64 } else { i.width() as u64 };
     if i.short {
         return Err(UNDEFINED);
@@ -610,9 +620,13 @@ fn string(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<()> {
     let repeats = i.rep != 0;
     let source = segment_base(i, s);
     let user = c.user;
+    // At least one turn, whatever happens, or there would be no end to it.
+    let first = s.regs[1];
     let (moves, compares) = (matches!(i.op, 0xa4 | 0xa5), matches!(i.op, 0xa6 | 0xa7 | 0xae | 0xaf));
-    let mut turns = 0u32;
     while !repeats || s.regs[1] != 0 {
+        if repeats && s.kick.load(Relaxed) != 0 && s.regs[1] != first {
+            return Ok(false);
+        }
         // As many as fit before either address reaches the end of its page.
         let (from, to) = (s.regs[6].wrapping_add(source), s.regs[7]);
         let room = |a: u64| (PAGE - a % PAGE) / size;
@@ -685,10 +699,8 @@ fn string(c: &mut Cpu, s: &mut State, i: &Inst) -> Res<()> {
         if compares && finished {
             break;
         }
-        turns += 1;
-        debug_assert!(turns < u32::MAX);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Sets the flags like `cmp a, b`. Returns whether they are equal.

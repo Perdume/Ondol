@@ -72,17 +72,15 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use super::*;
+    use core::ffi::c_char;
     use std::os::windows::fs::FileExt;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn VirtualAlloc(at: *mut u8, len: usize, kind: u32, protect: u32) -> *mut u8;
         fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
-    }
-
-    #[link(name = "winmm")]
-    unsafe extern "system" {
-        fn timeBeginPeriod(ms: u32) -> u32;
+        fn LoadLibraryExW(name: *const u16, unused: *mut u8, how: u32) -> *mut u8;
+        fn GetProcAddress(library: *mut u8, name: *const c_char) -> Option<unsafe extern "system" fn() -> isize>;
     }
 
     impl Pages {
@@ -116,8 +114,18 @@ mod sys {
 
     /// Lets sleeping threads wake up to the millisecond instead of 64 times a second.
     pub fn fine_timer() {
-        // SAFETY: no memory involved. Windows takes it back when the process ends.
-        unsafe { timeBeginPeriod(1) };
+        type BeginPeriod = unsafe extern "system" fn(u32) -> u32;
+        const SYSTEM32: u32 = 0x800;
+        // If it were simply linked, Windows would take a file of this name in the folder of the program for it.
+        let name: Vec<u16> = "winmm.dll\0".encode_utf16().collect();
+        // SAFETY: the library is one of Windows, and nowhere else is it looked for. The function has the type that
+        // Microsoft's documentation gives it, and only takes a number. Windows takes it back when the process ends.
+        unsafe {
+            let library = LoadLibraryExW(name.as_ptr(), core::ptr::null_mut(), SYSTEM32);
+            if !library.is_null() && let Some(f) = GetProcAddress(library, c"timeBeginPeriod".as_ptr()) {
+                core::mem::transmute::<unsafe extern "system" fn() -> isize, BeginPeriod>(f)(1);
+            }
+        }
     }
 }
 

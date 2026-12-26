@@ -410,7 +410,9 @@ impl Cpu {
         while used != 0 {
             let part = used.trailing_zeros() as usize;
             used &= used - 1;
-            s.codes[table][part * n..(part + 1) * n].fill(NO_CODE);
+            for i in part * n..(part + 1) * n {
+                s.codes[table][i] = no_code(i);
+            }
         }
         self.fetches.iter_mut().filter(|f| f.user == (table == USER)).for_each(|f| f.page = 1);
     }
@@ -619,13 +621,13 @@ impl Cpu {
     /// True if translated code goes on after the instruction.
     fn step(&mut self, s: &mut State) -> bool {
         // SAFETY: as in `slow`.
-        let pc = unsafe { (s.back as *const u64).read_unaligned() };
+        let (pc, note) = unsafe { ((s.back as *const u64).read_unaligned(), Access((s.back as *const u32).add(2).read_unaligned())) };
         s.back += NOTE as u64;
         s.rip = pc;
         s.why = Why::Go as u32;
         self.counts.steps += 1;
         match crate::step::step(self, s) {
-            Ok(goes_on) => goes_on,
+            Ok(goes_on) => goes_on && !note.is_last(),
             Err(f) => {
                 s.rip = pc;
                 self.raise(s, f);
@@ -919,7 +921,7 @@ impl Cpu {
         let i = code_index(s.rip);
         let old = core::mem::replace(&mut s.codes[table][i], Code { pc: s.rip, at: at as u64 });
         self.used_codes[table] |= 1 << (i / (CODES / 64));
-        if old.pc != NO_CODE.pc && old.pc != s.rip {
+        if old.at != 0 && old.pc != s.rip {
             let i = other_code(i);
             s.codes[table][i] = old;
             self.used_codes[table] |= 1 << (i / (CODES / 64));

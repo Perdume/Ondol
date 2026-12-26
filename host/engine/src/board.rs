@@ -23,7 +23,7 @@ pub struct Sink {
     bell: Bell,
 }
 
-/// More than this makes the serial port busy.
+/// More than this makes the serial port busy. Twice as much is thrown away: whoever writes on has not looked.
 const MUCH: usize = 1 << 20;
 
 impl Sink {
@@ -34,7 +34,9 @@ impl Sink {
     fn put(&self, b: &[u8]) {
         let mut w = lock(&self.waiting);
         let first = w.is_empty();
-        w.extend_from_slice(b);
+        if w.len() < 2 * MUCH {
+            w.extend_from_slice(b);
+        }
         drop(w);
         if first {
             self.bell.ring();

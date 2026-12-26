@@ -59,6 +59,15 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// None if it is not all in memory, or not where the standard allows it: the rest relies on that.
+    fn new(m: &Memory, s: &Setup) -> Option<Queue> {
+        let [desc, avail, used] = s.at;
+        let n = s.size as usize;
+        let fits = |at: u64, len: usize, align: u64| at % align == 0 && m.at(at, len).is_some();
+        (fits(desc, 16 * n, 16) && fits(avail, 6 + 2 * n, 2) && fits(used, 6 + 8 * n, 4))
+            .then_some(Queue { size: s.size, desc, avail, used, seen: 0, done: 0 })
+    }
+
     pub fn pop(&mut self, m: &Memory) -> Option<Chain> {
         let index = m.word::<u16>(self.avail + 2)?;
         if index == self.seen {
@@ -272,8 +281,7 @@ impl Device {
                 r.status = v as u8;
                 if started {
                     for (q, s) in self.queues.iter().zip(&r.setup).filter(|(_, s)| s.on) {
-                        let [desc, avail, used] = s.at;
-                        *lock(q) = Some(Queue { size: s.size, desc, avail, used, seen: 0, done: 0 });
+                        *lock(q) = Queue::new(&vm.memory, s);
                     }
                 }
             }

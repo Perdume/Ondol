@@ -31,7 +31,7 @@ pub struct Mode {
 }
 
 /// About an access, for `slow`. In the code it follows the call.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Access(pub u32);
 
 impl Access {
@@ -53,7 +53,13 @@ impl Access {
     pub fn careful(self) -> bool {
         self.0 & 1 << 11 != 0
     }
+    /// For `step`: there is no translated code behind it to come back to.
+    pub fn is_last(self) -> bool {
+        self == LAST
+    }
 }
+
+const LAST: Access = Access(1 << 12);
 
 /// After a call to `slow` or `step`: the address of the instruction, and an `Access`.
 pub const NOTE: usize = 12;
@@ -183,7 +189,7 @@ impl<'a> Translator<'a> {
         let Some(&(last, info)) = self.list.last() else {
             // Bytes that are no instruction, or one that goes on where there is no page.
             self.now = Inst { pc, ..Default::default() };
-            self.go_step(pc);
+            self.leave_to_step(pc);
             self.finish();
             return begin;
         };
@@ -441,9 +447,19 @@ impl<'a> Translator<'a> {
 
     /// Lets `step` do the instruction at `pc`. The flags are in the state.
     fn go_step(&mut self, pc: u64) {
+        self.call_step(pc, Access(0));
+    }
+
+    /// The same for an instruction that never comes back here. Another processor may have made another one of it by
+    /// then, which would, so `step` has to know.
+    fn leave_to_step(&mut self, pc: u64) {
+        self.call_step(pc, LAST);
+    }
+
+    fn call_step(&mut self, pc: u64, note: Access) {
         self.a.rm(op(0xff), 2, s(offset_of!(State, to_step)));
         self.a.q(pc);
-        self.a.d(0);
+        self.a.d(note.0);
     }
 
     fn finish(&mut self) {
@@ -496,7 +512,7 @@ impl<'a> Translator<'a> {
                 }
                 Aside::Step { from, pc } => {
                     self.a.fill_here(from);
-                    self.go_step(pc);
+                    self.leave_to_step(pc);
                 }
             }
         }
@@ -638,7 +654,7 @@ impl<'a> Translator<'a> {
     /// `step` raises the exception.
     fn undefined(&mut self) {
         self.put_away(self.after);
-        self.go_step(self.now.pc);
+        self.leave_to_step(self.now.pc);
     }
 
     fn instruction(&mut self, i: &Inst, info: &Info) {
@@ -822,7 +838,7 @@ impl<'a> Translator<'a> {
             }
             Act::StepAway | Act::Undefined | Act::SwapGs | Act::ClearAc => {
                 self.put_away(ALL);
-                self.go_step(i.pc); // does not come back
+                self.leave_to_step(i.pc);
             }
         }
     }

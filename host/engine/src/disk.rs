@@ -27,6 +27,8 @@ const HAS_FLUSH: u64 = 1 << 9;
 
 const SECTOR: u64 = 512;
 const PIECE: usize = 128 << 10;
+/// As many as fit into a queue. A driver that asks for more at once has not waited for the answers.
+const MOST_FLUSHES: usize = 256;
 
 /// Bytes that stay. What has been written may be lost with the host's power until `flush` returns.
 pub trait Store: Send + Sync {
@@ -130,9 +132,13 @@ impl Disk {
             WRITE => self.transfer(vm, true, sector, &c.from),
             FLUSH if self.read_only => Ok(0),
             FLUSH => {
-                lock(&self.flushes).push((life, c.head, status));
-                self.bell.ring();
-                return None;
+                let mut all = lock(&self.flushes);
+                if all.len() < MOST_FLUSHES {
+                    all.push((life, c.head, status));
+                    self.bell.ring();
+                    return None;
+                }
+                Err(FAILED)
             }
             _ => Err(UNKNOWN),
         };

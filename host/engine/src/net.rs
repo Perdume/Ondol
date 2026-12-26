@@ -41,7 +41,8 @@ impl Card {
 
     /// Takes what the guest sends until the machine ends.
     pub fn send(&self, vm: &Vm, me: &Device) {
-        let mut b = Vec::with_capacity(HEADER + LARGEST);
+        // One more than may be, to see that a frame is too long.
+        let mut b = [0; HEADER + LARGEST + 1];
         loop {
             self.output.wait();
             loop {
@@ -50,13 +51,9 @@ impl Card {
                 }
                 let life = me.life.load(SeqCst);
                 let Some(c) = me.queue(FROM_GUEST).as_mut().and_then(|q| q.pop(&vm.memory)) else { break };
-                b.clear();
-                // The guest says how long it is, so this may be anything.
-                if c.from.iter().map(|p| p.1 as usize).sum::<usize>() <= HEADER + LARGEST {
-                    gather(&vm.memory, &c, &mut b);
-                }
-                if b.len() > HEADER {
-                    self.wire.send(&b[HEADER..]);
+                let n = gather(&vm.memory, &c, &mut b);
+                if n > HEADER && n < b.len() {
+                    self.wire.send(&b[HEADER..n]);
                 }
                 let mut q = me.queue(FROM_GUEST);
                 if let Some(q) = &mut *q

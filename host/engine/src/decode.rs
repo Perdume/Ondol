@@ -428,7 +428,7 @@ impl Inst {
             (1, 0xae) if reg || matches!(sub, 2 | 3) => ok(N),
             (1, 0xb8) => ok(F3) && has.popcnt,
             (1, 0xc3) => !reg && ok(N),
-            (1, 0xc7) if reg => if sub == 6 { has.rdrand } else { has.rdseed },
+            (1, 0xc7) if reg => ok(N | P66) && if sub == 6 { has.rdrand } else { has.rdseed },
             (1, 0xc7) => !self.w || has.cx16,
             (1, 0xd6) => ok(P66) || reg && ok(F2 | F3),
             (1, 0xe6) => ok(P66 | F2 | F3),
