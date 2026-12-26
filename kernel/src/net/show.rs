@@ -51,6 +51,55 @@ impl NetFile {
     ];
 }
 
+/// What /sys/class/net/NAME tells.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum IfaceFile {
+    Address,
+    Carrier,
+    Flags,
+    Index,
+    Mtu,
+    State,
+    Type,
+}
+
+impl IfaceFile {
+    pub const ALL: &[(&str, IfaceFile)] = &[
+        ("address", IfaceFile::Address),
+        ("carrier", IfaceFile::Carrier),
+        ("flags", IfaceFile::Flags),
+        ("ifindex", IfaceFile::Index),
+        ("mtu", IfaceFile::Mtu),
+        ("operstate", IfaceFile::State),
+        ("type", IfaceFile::Type),
+    ];
+}
+
+/// The number and the name of each interface.
+pub fn ifaces(ns: &NetNs) -> Vec<(u32, String)> {
+    ns.ifaces.with(|l| l.list.iter().map(|i| (i.index, i.name.clone())).collect())
+}
+
+/// Nothing if the interface is gone.
+pub fn iface_text(ns: &NetNs, index: u32, f: IfaceFile) -> Option<String> {
+    const ETHERNET: u32 = 1;
+    const LOOPBACK: u32 = 772;
+    ns.ifaces.with(|l| {
+        let i = l.by_index(index)?;
+        let [a, b, c, d, e, g] = i.mac;
+        Some(match f {
+            IfaceFile::Address => format!("{a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{g:02x}\n"),
+            IfaceFile::Carrier => format!("{}\n", i.up as u32),
+            IfaceFile::Flags => format!("{:#x}\n", i.flags()),
+            IfaceFile::Index => format!("{index}\n"),
+            IfaceFile::Mtu => format!("{}\n", i.mtu),
+            // Nobody can say it of the loopback interface.
+            IfaceFile::State => format!("{}\n", if i.is_loopback() { "unknown" } else if i.up { "up" } else { "down" }),
+            IfaceFile::Type => format!("{}\n", if i.is_loopback() { LOOPBACK } else { ETHERNET }),
+        })
+    })
+}
+
 pub fn text(ns: &NetNs, f: NetFile) -> String {
     match f {
         NetFile::Arp => arp(ns),

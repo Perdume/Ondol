@@ -1,0 +1,16 @@
+# /sbin/ondold: PID 1 of a machine that the launcher has started. It runs programs for the host, keeps the snapshots,
+# and shows /mnt/host. docs/GUEST.md.
+[package]
+name = "ondold"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ondol-calls = { path = "../calls" }
+ondol-proto = { path = "../proto" }

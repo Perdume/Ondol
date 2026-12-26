@@ -17,6 +17,8 @@ pub struct Format {
     pub journal: Option<u32>,
     /// Number of inodes. Chosen from the disk size when `None`.
     pub inodes: Option<u32>,
+    /// The disk reads as zeros all over, so that nobody has to write them.
+    pub blank: bool,
 }
 
 /// What mounting had to repair.
@@ -59,7 +61,8 @@ pub fn format<P: Page, D: Disk<P>>(disk: &D, options: &Format) -> Res {
     disk.write(&[(0, zero.clone()), (g.blocks as u64 - 1, zero.clone())])?;
     disk.flush()?;
 
-    for start in (g.table_start..g.data_start).step_by(256) {
+    let table = if options.blank { g.data_start } else { g.table_start };
+    for start in (table..g.data_start).step_by(256) {
         let run: Vec<_> = (start..g.data_start.min(start + 256)).map(|b| (b as u64, zero.clone())).collect();
         disk.write(&run)?;
     }
@@ -256,7 +259,7 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
     }
 }
 
-/// Reads the whole inode table once. Notes the free ones and gives those without a name.
+/// Reads the inode table once, as far as it has ever been used. Notes the free ones and gives those without a name.
 fn scan_inodes<P: Page, D: Disk<P>>(disk: &D, core: &mut Core<P>) -> Res<Vec<Ino>> {
     let g = core.geo;
     let mut orphans = Vec::new();
@@ -264,11 +267,19 @@ fn scan_inodes<P: Page, D: Disk<P>>(disk: &D, core: &mut Core<P>) -> Res<Vec<Ino
     for _ in 0..g.table_len.min(32) {
         pages.push(P::zeroed().ok_or(Errno::ENOMEM)?);
     }
+    let mut looked = false;
     for start in (0..g.table_len).step_by(pages.len()) {
         let run = pages.len().min((g.table_len - start) as usize);
         disk.read((g.table_start + start) as u64, &pages[..run])?;
         for (p, block) in pages.iter().zip(start..).take(run) {
             let first = block * INODES_PER_BLOCK + 1;
+            if !looked && is_blank(p) {
+                looked = true;
+                if is_unused_from(disk, &g, block)? {
+                    (first..=g.inodes).for_each(|ino| core.give_inode(ino));
+                    return Ok(orphans);
+                }
+            }
             if !table_block_ok(first, p.bytes()) {
                 return Err(Errno::EIO);
             }
@@ -282,4 +293,24 @@ fn scan_inodes<P: Page, D: Disk<P>>(disk: &D, core: &mut Core<P>) -> Res<Vec<Ino
         }
     }
     Ok(orphans)
+}
+
+fn is_blank<P: Page>(p: &P) -> bool {
+    p.bytes().iter().all(|b| *b == 0)
+}
+
+/// Whether no block of the table has ever been used from this one on, which is blank itself. That follows from it: a
+/// new file gets the lowest free number, and what is left of a removed one is never blank. But a disk that has lost a
+/// block must not lose all files behind it as well, so some of the others are looked at.
+fn is_unused_from<P: Page, D: Disk<P>>(disk: &D, g: &Geometry, block: u32) -> Res<bool> {
+    let p = P::zeroed().ok_or(Errno::ENOMEM)?;
+    let mut step = 1;
+    while step < g.table_len - block {
+        disk.read((g.table_start + block + step) as u64, core::slice::from_ref(&p))?;
+        if !is_blank(&p) {
+            return Ok(false);
+        }
+        step *= 2;
+    }
+    Ok(true)
 }

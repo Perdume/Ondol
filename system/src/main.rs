@@ -8,7 +8,6 @@
 //! docs/UPDATE.md has the whole story.
 
 mod boot;
-mod copy;
 mod init;
 mod update;
 

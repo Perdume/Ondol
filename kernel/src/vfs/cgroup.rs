@@ -21,6 +21,7 @@ use alloc::vec::Vec;
 pub enum File {
     Controllers,
     Events,
+    Freeze,
     Kill,
     Procs,
     Stat,
@@ -31,9 +32,10 @@ pub enum File {
 }
 
 /// Names, modes, and whether the root has them.
-const OWN: [(&str, File, u32, bool); 7] = [
+const OWN: [(&str, File, u32, bool); 8] = [
     ("cgroup.controllers", File::Controllers, 0o444, true),
     ("cgroup.events", File::Events, 0o444, false),
+    ("cgroup.freeze", File::Freeze, 0o644, false),
     ("cgroup.kill", File::Kill, 0o200, false),
     ("cgroup.procs", File::Procs, 0o644, true),
     ("cgroup.stat", File::Stat, 0o444, true),
@@ -85,7 +87,12 @@ pub fn read(serial: u32, f: File) -> Res<String> {
     let g = memcg::with_serial(serial).ok_or(Errno::ENODEV)?;
     Ok(match f {
         File::Controllers => list(g.controllers()),
-        File::Events => format!("populated {}\nfrozen 0\n", !everybody(&g).is_empty() as u32),
+        File::Events => {
+            let all = everybody(&g);
+            let frozen = memcg::is_frozen(g.id()) && all.iter().all(|p| signal::rests(p));
+            format!("populated {}\nfrozen {}\n", !all.is_empty() as u32, frozen as u32)
+        }
+        File::Freeze => format!("{}\n", g.is_to_freeze() as u32),
         File::Kill => return Err(Errno::EINVAL),
         File::Procs => {
             // By the numbers of whoever asks. Those that he cannot see are 0, as on Linux.
@@ -119,7 +126,9 @@ pub fn write(serial: u32, f: File, text: &str) -> Res<()> {
                 0 => me,
                 n => me.id.ns.who(n).and_then(proc::find).ok_or(Errno::ESRCH)?,
             };
-            memcg::attach(&g, &p)
+            memcg::attach(&g, &p)?;
+            signal::frost(&p);
+            Ok(())
         }
         File::SubtreeControl => {
             let mut change = Vec::new();
@@ -132,6 +141,17 @@ pub fn write(serial: u32, f: File, text: &str) -> Res<()> {
                 change.push((Controller::named(&word[1..]).ok_or(Errno::EINVAL)?, on));
             }
             memcg::hand_down(&g, &change)
+        }
+        File::Freeze => {
+            let on = match text.parse::<i32>().map_err(|_| Errno::EINVAL)? {
+                0 => false,
+                1 => true,
+                _ => return Err(Errno::ERANGE),
+            };
+            memcg::freeze(&g, on)?;
+            // Who comes in from now on finds out by himself.
+            everybody(&g).iter().for_each(|p| signal::frost(p));
+            Ok(())
         }
         File::Kill if text == "1" => {
             // It is no mistake if there is nobody.

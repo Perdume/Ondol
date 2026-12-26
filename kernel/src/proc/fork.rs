@@ -6,7 +6,7 @@ use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 
 use super::ns::{self, Pid, Spaces};
 use super::signal::{self, SigAction};
-use super::{Process, TREE, Thread, wait_killable};
+use super::{Process, TREE, Thread, rest_until};
 use crate::arch::TrapFrame;
 use crate::errno::{Errno, Res};
 use crate::mm::memcg::Charge;
@@ -178,7 +178,7 @@ pub fn clone(tf: &TrapFrame, flags: u64, stack: u64, parent_tid: u64, child_tid:
     }
     sched::start(&task);
     if let Some(gate) = gate {
-        wait_killable(&gate.queue, || gate.open.load(SeqCst).then_some(()));
+        rest_until(&gate.queue, || gate.open.load(SeqCst));
     }
     Ok(number)
 }

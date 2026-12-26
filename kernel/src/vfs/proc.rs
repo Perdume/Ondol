@@ -15,7 +15,7 @@ use crate::drivers::{MAJOR, Partition, all_disks};
 use crate::errno::{Errno, Res};
 use crate::mm::space::{MapInfo, MapKind};
 use crate::mm::{frame, memcg, reclaim, reserve, swap};
-use crate::net::{self, NetFile};
+use crate::net::{self, IfaceFile, NetFile};
 use crate::proc::ns::of_view;
 use crate::proc::{self, Process};
 use crate::sched::{self, Counters};
@@ -119,6 +119,10 @@ pub enum PNode {
     MyThread,
     /// /sys and /proc/sys and everything in them
     Tree(tree::Entry),
+    /// /sys/class/net, an interface of the network namespace of whoever looks, and a file about it
+    Ifaces,
+    Iface(u32),
+    IfaceFile(u32, IfaceFile),
     /// /proc/net, which leads to the /proc/PID/net of the process that looks, and the files in that
     Net,
     NetDir(u32),
@@ -204,6 +208,11 @@ static KINDS: [Kind; 4] = [
     Kind { name: "cgroup2", dev: DEV_CGROUP, magic: 0x6367_7270, root: || PNode::Group(0) },
 ];
 
+/// /sys/class
+fn is_class(e: tree::Entry) -> bool {
+    tree::entry("sys/class") == Some(e)
+}
+
 /// The file system with this name.
 pub fn kind(name: &[u8]) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.name.as_bytes() == name)
@@ -216,6 +225,7 @@ impl PNode {
             PNode::Pts | PNode::Pty(_) => &KINDS[2],
             PNode::Group(_) | PNode::GroupFile(..) => &KINDS[3],
             PNode::Tree(e) if tree::is_in_sys(e) => &KINDS[1],
+            PNode::Ifaces | PNode::Iface(_) | PNode::IfaceFile(..) => &KINDS[1],
             _ => &KINDS[0],
         }
     }
@@ -247,11 +257,12 @@ impl PNode {
             PNode::Pty(_) => S_IFCHR | 0o620,
             PNode::File(_, Pf::OomScoreAdj | Pf::Comm) => S_IFREG | 0o644,
             PNode::Root | PNode::Pid(_) | PNode::Tasks(_) | PNode::Task(..) | PNode::NetDir(_) => S_IFDIR | 0o555,
+            PNode::Ifaces | PNode::Iface(_) => S_IFDIR | 0o555,
             PNode::Spaces(_) => S_IFDIR | 0o511,
             PNode::Fds(_) => S_IFDIR | 0o500,
             PNode::File(_, Pf::Mem) | PNode::TaskFile(_, _, Pf::Mem) => S_IFREG | 0o600,
             PNode::File(_, Pf::Auxv | Pf::Environ) | PNode::TaskFile(_, _, Pf::Auxv | Pf::Environ) => S_IFREG | 0o400,
-            PNode::Top(_) | PNode::File(..) | PNode::TaskFile(..) | PNode::NetFile(..) => S_IFREG | 0o444,
+            PNode::Top(_) | PNode::File(..) | PNode::TaskFile(..) | PNode::NetFile(..) | PNode::IfaceFile(..) => S_IFREG | 0o444,
             PNode::Me | PNode::MyThread | PNode::Net | PNode::Link(..) | PNode::Space(..) => S_IFLNK | 0o777,
             PNode::Fd(pid, fd) => {
                 let (r, w) = open_file(pid, fd).map_or((false, false), |f| (f.status().readable(), f.status().writable()));
@@ -277,6 +288,9 @@ impl PNode {
             PNode::MyThread => 3,
             PNode::Pts => 4,
             PNode::Net => 5,
+            PNode::Ifaces => 6,
+            PNode::Iface(i) => 1 << 40 | (i as u64) << 8,
+            PNode::IfaceFile(i, f) => 1 << 40 | (i as u64) << 8 | 1 + f as u64,
             PNode::Pty(n) => 0x1000 + n as u64,
             PNode::Group(g) => (g as u64) << 8 | 1,
             PNode::GroupFile(g, f) => (g as u64) << 8 | 1 + cgroup::number(f),
@@ -317,7 +331,8 @@ impl PNode {
             PNode::Tasks(_) => 3,
             // Somebody may still be in a directory that has been removed.
             PNode::Group(g) => memcg::with_serial(g).map_or(0, |g| 2 + memcg::children(&g).len() as u32),
-            PNode::Tree(e) if mode & S_IFMT == S_IFDIR => 2 + tree::list(e).filter(|&e| matches!(tree::what(e), What::Dir)).count() as u32,
+            PNode::Ifaces => 2 + net::ifaces(&net::current_ns()).len() as u32,
+            PNode::Tree(e) if mode & S_IFMT == S_IFDIR => 2 + is_class(e) as u32 + tree::list(e).filter(|&e| matches!(tree::what(e), What::Dir)).count() as u32,
             _ if mode & S_IFMT == S_IFDIR => 2,
             _ => 1,
         };
@@ -339,6 +354,9 @@ impl PNode {
                     None => pick(TOP, name).map(PNode::Top),
                 },
             },
+            PNode::Tree(e) if is_class(e) => (name == b"net").then_some(PNode::Ifaces),
+            PNode::Ifaces => net::ifaces(&net::current_ns()).into_iter().find(|i| i.1.as_bytes() == name).map(|i| PNode::Iface(i.0)),
+            PNode::Iface(i) => pick(IfaceFile::ALL, name).map(|f| PNode::IfaceFile(i, f)),
             PNode::Tree(e) => tree::list(e).find(|&e| tree::name(e).as_bytes() == name).map(PNode::Tree),
             PNode::Pts => number(name).filter(|&n| pty::number(n).is_some()).map(PNode::Pty),
             PNode::Group(g) => {
@@ -379,6 +397,9 @@ impl PNode {
     pub fn parent(self) -> PNode {
         match self {
             PNode::Tree(e) => tree::parent(e).map_or(PNode::Root, PNode::Tree),
+            PNode::Ifaces => tree::entry("sys/class").map_or(PNode::Ifaces, PNode::Tree),
+            PNode::Iface(_) => PNode::Ifaces,
+            PNode::IfaceFile(i, _) => PNode::Iface(i),
             PNode::Pts | PNode::Pty(_) => PNode::Pts,
             PNode::Group(g) => PNode::Group(memcg::with_serial(g).and_then(|g| g.above().map(|a| a.serial())).unwrap_or(0)),
             PNode::GroupFile(g, _) => PNode::Group(g),
@@ -408,7 +429,9 @@ impl PNode {
             PNode::Fds(_) => "fd".into(),
             PNode::Fd(_, fd) => fd.to_string(),
             PNode::Tasks(_) => "task".into(),
-            PNode::Net | PNode::NetDir(_) => "net".into(),
+            PNode::Net | PNode::NetDir(_) | PNode::Ifaces => "net".into(),
+            PNode::Iface(n) => net::ifaces(&net::current_ns()).into_iter().find(|i| i.0 == n).map_or(String::new(), |i| i.1),
+            PNode::IfaceFile(_, f) => name_of(IfaceFile::ALL, &f).into(),
             PNode::Spaces(_) => "ns".into(),
             PNode::Space(_, k) => name_of(SPACES, &k).into(),
             PNode::NetFile(_, f) => name_of(NetFile::ALL, &f).into(),
@@ -426,6 +449,8 @@ impl PNode {
                 nodes.extend([PNode::Me, PNode::MyThread, PNode::Net]);
                 nodes.extend(["proc/ondol", "proc/sys"].into_iter().filter_map(tree::entry).map(PNode::Tree));
             }
+            PNode::Tree(e) if is_class(e) => nodes.push(PNode::Ifaces),
+            PNode::Iface(i) => nodes.extend(IfaceFile::ALL.iter().map(|f| PNode::IfaceFile(i, f.1))),
             PNode::Tree(e) if matches!(tree::what(e), What::Dir) => nodes.extend(tree::list(e).map(PNode::Tree)),
             PNode::Pid(p) => {
                 find(p)?;
@@ -447,7 +472,7 @@ impl PNode {
                 }
             }
             PNode::Task(p, t) => nodes.extend(PID.iter().map(|f| PNode::TaskFile(p, t, f.1))),
-            PNode::Fds(_) | PNode::Tasks(_) | PNode::Pts => {}
+            PNode::Fds(_) | PNode::Tasks(_) | PNode::Pts | PNode::Ifaces => {}
             _ => return Err(Errno::ENOTDIR),
         }
         let mut out: Vec<Entry> = [(b".".to_vec(), self, 1), (b"..".to_vec(), self.parent(), 2)].into();
@@ -466,6 +491,7 @@ impl PNode {
                 below.sort_unstable();
                 below
             }
+            PNode::Ifaces => net::ifaces(&net::current_ns()).into_iter().map(|(n, _)| (n as u64, PNode::Iface(n))).collect(),
             PNode::Pts => pty::list().into_iter().map(|n| (n as u64, PNode::Pty(n))).collect(),
             PNode::Fds(p) => {
                 allowed(p)?;
@@ -527,6 +553,7 @@ impl PNode {
             PNode::NetFile(p, f) => {
                 net::text(&find(p)?.spaces().net, f)
             }
+            PNode::IfaceFile(i, f) => net::iface_text(&net::current_ns(), i, f).ok_or(Errno::ENODEV)?,
             PNode::File(p, f) => of_process(&*find(p)?, view, p, f)?,
             PNode::TaskFile(p, t, f) => of_process(&*find(p)?, view, t, f)?,
             _ => return Err(Errno::EISDIR),

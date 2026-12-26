@@ -165,9 +165,41 @@ impl<'a> Dec<'a> {
     }
 }
 
+/// What has arrived of a stream of frames.
+#[derive(Default)]
+pub struct Inbox {
+    bytes: Vec<u8>,
+    /// The first that belongs to a frame which has not been handed out.
+    at: usize,
+}
+
+impl Inbox {
+    /// Lets `f` put up to `most` bytes behind the others. It says how many.
+    pub fn fill<E>(&mut self, most: usize, f: impl FnOnce(&mut [u8]) -> core::result::Result<usize, E>) -> core::result::Result<usize, E> {
+        self.bytes.drain(..self.at);
+        self.at = 0;
+        let had = self.bytes.len();
+        self.bytes.resize(had + most, 0);
+        let got = f(&mut self.bytes[had..]);
+        self.bytes.truncate(had + got.as_ref().map_or(0, |n| *n));
+        got
+    }
+
+    /// The next whole frame, if there is one.
+    pub fn next(&mut self) -> Result<Option<(Header, &[u8])>> {
+        let rest = &self.bytes[self.at..];
+        let Some(head) = rest.first_chunk::<HEADER>() else { return Ok(None) };
+        let h = Header::parse(head)?;
+        let Some(body) = rest.get(HEADER..HEADER + h.len as usize) else { return Ok(None) };
+        self.at += HEADER + body.len();
+        Ok(Some((h, body)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn a_header_comes_back_and_a_wrong_one_does_not() {
@@ -195,6 +227,30 @@ mod tests {
         assert_eq!(d.end(), Err(Bad));
         assert_eq!(d.rest(), b"end");
         assert_eq!((d.end(), d.u8()), (Ok(()), Err(Bad)));
+    }
+
+    #[test]
+    fn frames_come_out_of_a_stream_however_it_is_cut() {
+        let stream: Vec<u8> = (0..5u32).flat_map(|i| Enc::frame().raw(&[i as u8; 9][..i as usize * 2]).end(9, i, 0)).collect();
+        for step in 1..stream.len() + 1 {
+            let (mut inbox, mut got) = (Inbox::default(), Vec::new());
+            for piece in stream.chunks(step) {
+                let n = inbox.fill(100, |b| {
+                    b[..piece.len()].copy_from_slice(piece);
+                    Ok::<_, ()>(piece.len())
+                });
+                assert_eq!(n, Ok(piece.len()));
+                while let Some((h, body)) = inbox.next().unwrap() {
+                    got.push((h.id, body.to_vec()));
+                }
+            }
+            assert_eq!(got, (0..5u32).map(|i| (i, vec![i as u8; i as usize * 2])).collect::<Vec<_>>());
+        }
+        let mut inbox = Inbox::default();
+        assert_eq!(inbox.fill(16, |_| Err::<usize, _>("nothing")), Err("nothing"));
+        assert_eq!(inbox.next(), Ok(None));
+        inbox.fill(16, |b| Ok::<_, ()>(b.len())).unwrap();
+        assert_eq!(inbox.next(), Err(Bad));
     }
 
     #[test]

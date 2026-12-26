@@ -2,7 +2,7 @@
 # tools and launcher for the host. The others are libraries.
 [workspace]
 resolver = "3"
-members = ["ab", "calls", "fs", "host/engine", "host/hostfs", "kernel", "launcher", "proto", "store", "system", "tools"]
+members = ["ab", "calls", "fs", "host/engine", "host/hostfs", "host/ondol", "host/sys", "image", "kernel", "launcher", "ondold", "proto", "store", "system", "tools"]
 
 [workspace.package]
 version = "0.1.0"

@@ -57,6 +57,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 
 [[package]]
+name = "ondol"
+version = "0.1.0"
+dependencies = [
+ "ondol-hostfs",
+ "ondol-image",
+ "ondol-proto",
+ "ondol-sys",
+]
+
+[[package]]
 name = "ondol-ab"
 version = "0.1.0"
 dependencies = [
@@ -80,6 +90,13 @@ name = "ondol-hostfs"
 version = "0.1.0"
 dependencies = [
  "ondol-proto",
+]
+
+[[package]]
+name = "ondol-image"
+version = "0.1.0"
+dependencies = [
+ "ondol-fs",
 ]
 
 [[package]]
@@ -111,6 +128,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ondol-sys"
+version = "0.1.0"
+
+[[package]]
 name = "ondol-system"
 version = "0.1.0"
 dependencies = [
@@ -123,7 +144,15 @@ name = "ondol-tools"
 version = "0.1.0"
 dependencies = [
  "ondol-ab",
- "ondol-fs",
+ "ondol-image",
+]
+
+[[package]]
+name = "ondold"
+version = "0.1.0"
+dependencies = [
+ "ondol-calls",
+ "ondol-proto",
 ]
 
 [[package]]

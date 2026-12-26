@@ -192,6 +192,8 @@ pub struct Thread {
     halted: AtomicBool,
     /// Sleeping where ordinary signals have to wait: only the thread's end interrupts it.
     parked: AtomicBool,
+    /// Does nothing, and will be at the edge of user mode when it goes on: as good as frozen.
+    rests: AtomicBool,
 }
 
 /// No wait status looks like this.
@@ -216,6 +218,7 @@ impl Thread {
             exiting: AtomicI32::new(STAYS),
             halted: AtomicBool::new(false),
             parked: AtomicBool::new(false),
+            rests: AtomicBool::new(false),
         }
     }
 
@@ -335,6 +338,14 @@ fn wait_killable<R>(q: &WaitQueue, mut cond: impl FnMut() -> Option<R>) -> Optio
     };
     t.th().parked.store(false, SeqCst);
     r
+}
+
+/// `wait_killable` for somebody who does nothing afterwards but go back to user mode.
+fn rest_until(q: &WaitQueue, mut cond: impl FnMut() -> bool) {
+    let t = sched::current();
+    t.th().rests.store(true, SeqCst);
+    wait_killable(q, || cond().then_some(()));
+    t.th().rests.store(false, SeqCst);
 }
 
 impl Tree {

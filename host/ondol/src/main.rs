@@ -1,0 +1,112 @@
+//! `ondol`: starts a small machine and works with it. docs/HOST.md.
+//!
+//! The first command for an instance starts a process in the background (`daemon`), to which the machine belongs and
+//! which talks to `ondold` in it. All commands talk to that process, and to nobody else.
+
+mod args;
+mod client;
+mod daemon;
+mod doctor;
+mod folder;
+mod install;
+mod json;
+mod link;
+mod machine;
+mod qemu;
+mod session;
+
+use args::{Args, Command};
+use folder::Folder;
+use json::Json;
+use std::process::ExitCode;
+
+/// Why a command has not done what it was asked for, for a person.
+pub enum Fail {
+    /// The command line makes no sense.
+    Usage(String),
+    /// Something else is wrong.
+    Trouble(String),
+}
+
+impl From<String> for Fail {
+    fn from(s: String) -> Fail {
+        Fail::Trouble(s)
+    }
+}
+
+/// To the person who has typed the command.
+pub fn say(text: &str) {
+    eprintln!("ondol: {text}");
+}
+
+fn main() -> ExitCode {
+    match args::parse(std::env::args_os().skip(1)).and_then(run) {
+        Ok(code) => ExitCode::from(code),
+        Err(Fail::Usage(why)) => {
+            say(&why);
+            eprintln!("쓰는 법은 `ondol help`에 있습니다.");
+            ExitCode::from(2)
+        }
+        Err(Fail::Trouble(why)) => {
+            say(&why);
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(a: Args) -> Result<u8, Fail> {
+    let folder = Folder::here()?;
+    let name = &a.instance;
+    let code = match a.command {
+        Command::Help => {
+            print!("{}", args::HELP);
+            0
+        }
+        Command::Version => {
+            println!("ondol {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Command::Up(options) => {
+            client::up(&folder, name, &options)?;
+            0
+        }
+        Command::Down => {
+            client::down(&folder, name)?;
+            0
+        }
+        Command::Status { json } => {
+            client::status(&folder, name, json)?;
+            0
+        }
+        Command::Shell => session::shell(&folder, name)?,
+        Command::Run { args } => session::run(&folder, name, &args)?,
+        Command::Snap(snapshot) => {
+            client::snap(&folder, name, &snapshot)?;
+            0
+        }
+        Command::Rewind(snapshot) => {
+            client::rewind(&folder, name, &snapshot)?;
+            0
+        }
+        Command::Snaps { json } => {
+            let names = client::snaps(&folder, name)?;
+            if json {
+                println!("{}", Json::List(names.into_iter().map(|n| Json::object([("name", n.into())])).collect()));
+            } else {
+                names.iter().for_each(|n| println!("{n}"));
+            }
+            0
+        }
+        Command::Doctor { json } => doctor::doctor(&folder, json),
+        Command::Install { to } => {
+            install::install(&folder, to.as_deref())?;
+            0
+        }
+        Command::Uninstall => {
+            install::uninstall(&folder)?;
+            0
+        }
+        Command::Serve(options) => daemon::serve(&folder, name, options),
+    };
+    Ok(code)
+}

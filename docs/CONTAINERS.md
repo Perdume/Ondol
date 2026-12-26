@@ -60,7 +60,7 @@
 
 | 파일 | |
 |---|---|
-| `cgroup.` | `controllers`, `events`, `kill`, `procs`, `stat`, `subtree_control`, `type` |
+| `cgroup.` | `controllers`, `events`, `freeze`, `kill`, `procs`, `stat`, `subtree_control`, `type` |
 | `memory.` | `current`, `peak`, `max`, `high`, `stat`, `events`, `swap.current`, `swap.max`, `swap.events` |
 | `pids.` | `current`, `max`, `events` |
 
@@ -68,5 +68,7 @@
 - `memory.max`에 닿으면 그 그룹의 것을 스왑으로 내보내고, 안 되면 그 그룹에서 하나를 죽인다. 밖의 프로세스는 고르지 않는다.
 - `memory.high`를 넘으면 유저 모드로 돌아가는 길에 조금씩 쉬게 한다.
 - 페이지 캐시는 세지 않는다. 필요하면 언제든 버릴 수 있고, 더러운 것은 디스크마다 상한이 있다. `memory.stat`의 `file`은 공유 메모리만이다.
+
+- `cgroup.freeze`에 1을 쓰면 그 아래의 모든 스레드가 유저 모드로 돌아가는 길목에서 쉰다. 시스콜 한가운데서 멈추는 스레드는 없다: 잠자던 시스콜은 신호를 받은 때처럼 물러났다가 녹으면 다시 하고, 디스크를 기다리던 것은 끝까지 간다. 그래서 `cgroup.events`의 `frozen 1`을 본 뒤의 파일은 어느 시스콜의 중간도 아니다. 어는지는 그룹마다 비트 하나(`memcg::FROZEN`)라서, 얼리는 사이에 생긴 프로세스도 스스로 멈춘다. 끝내는 신호는 언 채로도 듣는다.
 
 무엇이 메모리로 세어지는지는 [SWAP.md](SWAP.md) 6절에 있다.
