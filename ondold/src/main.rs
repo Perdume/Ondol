@@ -60,7 +60,7 @@ fn start() -> Result<Never, String> {
     if let Err(e) = calls::swap_on(Path::new(SWAP_DISK)) {
         eprintln!("ondold: {SWAP_DISK}: {e}");
     }
-    let shares = Path::new("/sys/class/virtio-ports").exists() && has("ondol.share");
+    let shares = has("ondol.share");
     if shares {
         fs::create_dir("/run/host").map_err(|e| format!("/run/host: {e}"))?;
         mount("host", "/run/host", "hostfs", "")?;
@@ -73,7 +73,7 @@ fn start() -> Result<Never, String> {
 
 /// What QEMU has for every guest. The name server is in the system's /etc/resolv.conf.
 fn network() -> Result<(), String> {
-    for words in ["ip addr add 10.0.2.15/24 dev eth0", "ip link set eth0 up", "ip route add default via 10.0.2.2"] {
+    for words in ["ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up", "route add default gw 10.0.2.2"] {
         let end = std::process::Command::new("/bin/busybox").args(words.split(' ')).status();
         if !end.as_ref().is_ok_and(|s| s.success()) {
             return Err(format!("{words}: {end:?}"));

@@ -785,3 +785,47 @@ fn opaque_directories() {
     assert_eq!(fs.attr(d).unwrap().mode, 0o041700);
     assert!(!fs.attr(d).unwrap().opaque);
 }
+
+/// The inode table's first block, as the superblock says.
+fn table_start(image: &Image) -> usize {
+    u32::from_le_bytes(image[0][36..40].try_into().unwrap()) as usize
+}
+
+#[test]
+fn a_mount_knows_which_inodes_were_never_used() {
+    let (disk, fs) = fresh(4096);
+    let made: Vec<_> = (0..100).map(|i| fs.create(ROOT, format!("{i}").as_bytes(), 0, 0, 0, 0).unwrap()).collect();
+    // A block of the table in which nothing is in use any more, but was.
+    (15..31).for_each(|i| fs.unlink(ROOT, format!("{i}").as_bytes()).unwrap());
+    let free = fs.statfs().free_inodes;
+    fs.unmount().unwrap();
+    let (disk2, fs2, _) = remount(disk.image());
+    assert_eq!(fs2.statfs().free_inodes, free);
+    checked(&fs2, &disk2);
+    assert_eq!(fs2.create(ROOT, b"new", 0, 0, 0, 0).unwrap(), made[15]);
+}
+
+#[test]
+fn a_lost_block_of_inodes_does_not_take_the_others_with_it() {
+    let (disk, fs) = fresh(4096);
+    let made: Vec<_> = (0..200).map(|i| fs.create(ROOT, format!("{i}").as_bytes(), 0, 0, 0, 0).unwrap()).collect();
+    fs.unmount().unwrap();
+    let mut image = disk.image();
+    let lost = table_start(&image) + 3;
+    image[lost] = std::sync::Arc::new([0; BLOCK]);
+    let (_, fs, _) = remount(image);
+    for ino in made {
+        assert_eq!(fs.attr(ino).is_ok(), !(49..65).contains(&ino), "inode {ino}");
+    }
+    assert_eq!(fs.create(ROOT, b"new", 0, 0, 0, 0).unwrap(), 49);
+    assert!(fs.create(ROOT, b"another", 0, 0, 0, 0).unwrap() < 65);
+}
+
+#[test]
+fn a_blank_disk_needs_no_zeros() {
+    let disk = SimDisk::new(4096);
+    format::<Mem, _>(&disk, &Format { blank: true, ..Default::default() }).unwrap();
+    let (fs, _) = TestFs::mount(disk.clone(), PLENTY).unwrap();
+    fs.create(ROOT, b"f", 0, 0, 0, 0).unwrap();
+    checked(&fs, &disk);
+}

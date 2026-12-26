@@ -90,6 +90,8 @@ static TREE: &[(&str, What)] = &[
     ("sys/block/vda/vda1/dev", Value(|| "254:1".into())),
     ("sys/block/vda/vda1/partition", Value(|| "1".into())),
     ("sys/block/vda/vda1/size", Value(|| (volume::root().part.blocks() * 8).to_string())),
+    // Holds what no table can tell: /sys/class/net.
+    ("sys/class", Dir),
     ("sys/devices", Dir),
     ("sys/devices/system", Dir),
     ("sys/devices/system/cpu", Dir),

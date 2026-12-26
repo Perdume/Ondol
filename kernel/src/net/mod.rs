@@ -31,7 +31,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 pub use addr::{AF_UNIX, End, Ip};
 pub use packet::Packet;
 pub use options::LARGEST_BUFFER;
-pub use show::{NetFile, PORTS, text};
+pub use show::{IfaceFile, NetFile, PORTS, iface_text, ifaces, text};
 pub use socket::{Message, SockFile, socket, socketpair};
 pub use ip::{MOST_INCOMPLETE, PATIENCE as PIECES_WAIT, PIECES};
 pub use queue::most_pages;

@@ -10,7 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 ondol-ab = { path = "../ab" }
-ondol-fs = { path = "../fs" }
+ondol-image = { path = "../image" }
 
 [lints]
 workspace = true

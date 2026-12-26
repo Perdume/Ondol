@@ -1,0 +1,17 @@
+# `ondol`: starts a small machine and works with it, on Linux and Windows (docs/HOST.md).
+[package]
+name = "ondol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+ondol-hostfs = { path = "../hostfs" }
+ondol-image = { path = "../../image" }
+ondol-proto = { path = "../../proto" }
+ondol-sys = { path = "../sys" }

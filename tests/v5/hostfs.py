@@ -12,6 +12,9 @@ import time
 
 from channels import TARGET, Console, boot, run
 
+# The server runs as it is shipped. Two C libraries, and the standard library, do not do everything alike.
+MUSL = "x86_64-unknown-linux-musl"
+
 SCRIPT = r"""
 ok() { echo "ok: $1"; }
 no() { echo "WRONG: $1"; }
@@ -111,13 +114,13 @@ def fill(folder):
 
 def main():
     script = open(sys.argv[1]).read() if len(sys.argv) > 1 else SCRIPT
-    run("cargo", "build", "--release", "--offline", "-q", "-p", "ondol-hostfs", "--examples")
+    run("cargo", "build", "--release", "--offline", "-q", "-p", "ondol-hostfs", "--examples", "--target", MUSL)
     with tempfile.TemporaryDirectory(prefix="ondol-hostfs-") as folder:
         shared = folder + "/shared"
         os.mkdir(shared)
         fill(shared)
         qemu, (ch0, ch1) = boot(folder, script, ["ondol.ch0", "ondol.ch1"])
-        server = subprocess.Popen([TARGET + "/release/examples/serve", shared, "2000"], stdin=ch1, stdout=ch1)
+        server = subprocess.Popen([TARGET + "/" + MUSL + "/release/examples/serve", shared, "2000"], stdin=ch1, stdout=ch1)
         ch1.close()
         try:
             c = Console(qemu)

@@ -1,10 +1,11 @@
 //! Root filesystem builder: formats the partition and fills it (docs/FS.md section 7).
 
 use ondol_fs::{BLOCK, Disk, Errno, Event, Format, Fs, Host, Ino, Io, Limits, Lock, Page, ROOT, S_IFBLK, S_IFCHR, S_IFREG, SetAttr};
+use crate::{read_at, write_at};
 use std::cell::UnsafeCell;
 use std::fs::File;
-use std::io::{self, Read};
-use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::hash::{BuildHasher, RandomState};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -112,12 +113,12 @@ impl Disk<Buf> for Partition<'_> {
     fn read(&self, at: u64, pages: &[Buf]) -> Result<(), Io> {
         for (block, p) in (at..).zip(pages) {
             // SAFETY: the filesystem hands over pages that nobody else is using.
-            self.image.read_exact_at(unsafe { p.bytes_mut() }, self.offset(block)?).map_err(|_| Io)?;
+            read_at(self.image, unsafe { p.bytes_mut() }, self.offset(block)?).map_err(|_| Io)?;
         }
         Ok(())
     }
     fn write(&self, pages: &[(u64, Buf)]) -> Result<(), Io> {
-        pages.iter().try_for_each(|(block, p)| self.image.write_all_at(p.bytes(), self.offset(*block)?).map_err(|_| Io))
+        pages.iter().try_for_each(|(block, p)| write_at(self.image, p.bytes(), self.offset(*block)?).map_err(|_| Io))
     }
     fn flush(&self) -> Result<(), Io> {
         // The image only counts once it is finished and renamed, so the order does not matter.
@@ -224,6 +225,17 @@ fn bring(fs: &RootFs, dest: &str, src: &Path, mode: u32) -> io::Result<()> {
     at(fs, dest, |fs, dir, name| put(fs, dir, name, mode, &content))
 }
 
+#[cfg(unix)]
+fn mode_of(m: &std::fs::Metadata) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777
+}
+
+/// Nobody makes a system here.
+#[cfg(windows)]
+fn mode_of(_: &std::fs::Metadata) -> u32 {
+    0o755
+}
+
 /// What a folder here has in it, by its path in the guest.
 #[derive(Default)]
 pub struct Tree {
@@ -250,7 +262,7 @@ impl Tree {
         for name in names {
             let (from, name) = (here.join(&name), name.to_str().ok_or_else(|| io::Error::other(format!("{name:?} is not UTF-8")))?);
             let (path, m) = (format!("{there}/{name}"), from.symlink_metadata()?);
-            let mode = m.permissions().mode() & 0o7777;
+            let mode = mode_of(&m);
             if m.is_dir() {
                 self.dirs.push((path.clone(), mode));
                 self.walk(&from, &path)?;
@@ -326,10 +338,12 @@ pub fn build_empty(image: &File, first_block: u64, blocks: u64, dirs: &[&str]) -
     fs.unmount().map_err(|e| failed("finishing", e))
 }
 
+/// The image is new.
 fn format(part: &Partition, options: Format) -> io::Result<()> {
-    let mut uuid = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut uuid)?;
-    ondol_fs::format(part, &Format { uuid, now: Tool::now(), ..options })
+    // The keys of these are random. The number only has to be another one for every disk.
+    let halves = [0, 1].map(|n: u8| RandomState::new().hash_one(n).to_le_bytes());
+    let uuid = std::array::from_fn(|i| halves[i / 8][i % 8]);
+    ondol_fs::format(part, &Format { uuid, now: Tool::now(), blank: true, ..options })
         .map_err(|e| failed(&format!("formatting {} blocks", part.blocks), e))
 }
 
@@ -392,7 +406,7 @@ mod tests {
         let built = build(&image, FIRST, blocks, &list, &[("/sbin/link".into(), "bin")]);
         for at in [0, FIRST - 1, FIRST + blocks, FIRST + blocks + 6] {
             let mut b = [1; BLOCK];
-            image.read_exact_at(&mut b, at * BLOCK as u64)?;
+            read_at(&image, &mut b, at * BLOCK as u64)?;
             assert!(b.iter().all(|&x| x == 0), "block {at} is outside the partition and was written");
         }
         built?;

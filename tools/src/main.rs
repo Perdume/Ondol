@@ -2,11 +2,10 @@
 //! builds the kernel and the boot code. The image format is specified in docs/BOOT.md.
 
 mod kernel;
-mod layout;
-mod rootfs;
 
 use ondol_ab::disk::{Bytes, lay_out};
 use ondol_ab::package::{Part, hash};
+use ondol_image::{layout, rootfs};
 use ondol_ab::{BLOCK, Header, Meta, Package, PublicKey, Refusal, Region, SecretKey};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};

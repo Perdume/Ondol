@@ -7,7 +7,7 @@ use ondol_proto::files::{Attr, Kind};
 use std::ffi::{CString, OsStr, c_char, c_int, c_long, c_uint};
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirEntryExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -18,10 +18,12 @@ const O_NOCTTY: c_int = 0o400;
 const O_NONBLOCK: c_int = 0o4000;
 const O_DIRECTORY: c_int = 0o200000;
 const O_NOFOLLOW: c_int = 0o400000;
+const O_CLOEXEC: c_int = 0o2000000;
 const O_PATH: c_int = 0o10000000;
 const ELOOP: i32 = 40;
 
 unsafe extern "C" {
+    fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     /// The structure has 14 words, or a few less.
     fn fstatvfs(fd: c_int, to: *mut [u64; 16]) -> c_int;
@@ -54,9 +56,17 @@ fn to(fd: RawFd) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{fd}"))
 }
 
-fn name_only(path: &Path) -> io::Result<File> {
-    // The standard library wants to know how, but with O_PATH it does not count.
-    OpenOptions::new().read(true).custom_flags(O_PATH | O_NOFOLLOW).open(path)
+/// Does not touch the file: a pipe would wait for its other end. (The standard library cannot do this: with musl it
+/// drops O_PATH from the flags.)
+fn name_only(path: &Path, flags: c_int) -> io::Result<File> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: the path ends with a zero.
+    let fd = unsafe { open(path.as_ptr(), O_PATH | O_CLOEXEC | flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: it is new, and nobody else knows it.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 fn kind_of(m: &Metadata) -> Result<Kind> {
@@ -70,7 +80,7 @@ fn kind_of(m: &Metadata) -> Result<Kind> {
 
 impl Root {
     pub fn open(folder: &Path) -> io::Result<(Root, Node)> {
-        let root = Arc::new(OpenOptions::new().read(true).custom_flags(O_PATH | O_DIRECTORY).open(folder)?);
+        let root = Arc::new(name_only(folder, O_DIRECTORY)?);
         // Everything here goes through it.
         fs::read_link(to(root.as_raw_fd()))?;
         let m = root.metadata()?;
@@ -140,7 +150,7 @@ impl Node {
     }
 
     pub fn lookup(&self, name: &[u8]) -> Result<Node> {
-        let file = name_only(&self.at(name)?)?;
+        let file = name_only(&self.at(name)?, O_NOFOLLOW)?;
         let m = file.metadata()?;
         let kind = kind_of(&m)?;
         // Something else is mounted there, maybe a /proc.
