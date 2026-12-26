@@ -8,7 +8,7 @@
 | `kernel/src/vfs/channel.rs` | `/dev/ondol/ch0`, `/dev/ondol/ch2` | 〃 |
 | `kernel/src/vfs/share.rs` | CH1: `mount -t hostfs` | `tests/v5/hostfs.py` |
 | `proto/` | 커널, 게스트 프로그램, 호스트가 함께 쓰는 프레임과 번호 | `cargo test -p ondol-proto` |
-| `host/hostfs/` | CH1의 호스트 쪽 | `tests/v5/hostfs.py`, `cargo test -p ondol-hostfs` |
+| `host/hostfs/` | CH1의 호스트 쪽 | `tests/v5/hostfs.py`. Windows 쪽만의 일은 `cargo test -p ondol-hostfs --target x86_64-pc-windows-gnu`(Wine이나 실제 Windows에서) |
 
 ## 1. 장치
 - 포트마다 고리 둘. 받는 버퍼는 4 KiB 64개, 보내는 버퍼는 16 KiB 16개. 포트는 여덟까지.
@@ -62,5 +62,8 @@
 - 연 다음에 Windows에게 그 경로를 묻는다(`GetFinalPathNameByHandleW`). 나눈 폴더의 경로로 시작하고 물은 이름 그대로 끝나야 한다(`CompareStringOrdinal`, 대소문자를 가림). `PROGRA~1`이나 `README`로 `readme`를 여는 일이 없다.
 - 이름이 둘 이상인 파일(`nNumberOfLinks > 1`)은 `EACCES`. 장치 이름(`CON.txt`, `NUL.log`, `COM1`~`COM9`, `COM¹`, `LPT1`~`LPT9` 등), `:`(대체 스트림), 끝의 점과 빈칸, 제어 문자, `\`는 `EINVAL`.
 - 연 채로 지워지고 바뀐다(`FILE_DISPOSITION_POSIX_SEMANTICS`, `FILE_RENAME_POSIX_SEMANTICS`). 그것을 모르는 파일 시스템(FAT, 네트워크 폴더)에서는 옛 파일을 `.ondol-gone-…`으로 비켜 놓고 새것에 이름을 준 다음 지운다. 도중에 PC가 꺼지면 그 이름의 파일이 남을 수 있다.
-- Windows는 안의 것이 열려 있는 폴더의 이름을 못 바꾼다. 그래서 그 아래의 손잡이를 잠깐 닫았다가 같은 검사를 거쳐 다시 연다.
+- Windows는 안의 것이 열려 있는 폴더의 이름을 못 바꾼다. 누가 바꾸려 하든 그렇다. 게스트는 본 파일을 수백 개까지 기억하므로, 그것을 다 열어 두면 탐색기에서 폴더의 이름을 바꿀 수 없다. 그래서 **게스트가 바쁘게 쓰는 것 말고는 열어 두지 않는다**(`let_go`).
+  - NTFS에서는 파일의 번호만 기억하고, 물음마다 번호로 열어(`FILE_OPEN_BY_FILE_ID`) 나눈 폴더 안에 있는지 다시 본 다음 닫는다. NTFS는 번호마다 몇 번째로 쓰이는지 세므로, 지워진 파일의 번호가 다른 파일을 열어 주지 않는다. 사라졌거나 밖으로 나간 것은 `ESTALE`.
+  - 읽는 파일의 내용은 게스트가 다른 것을 물을 때까지, 쓰는 파일은 닫았다고 말할 때까지(`CLOSE`) 열려 있다. 이름을 잃은 파일은 끝까지 열어 둔다.
+  - 번호로 못 여는 곳(FAT, ReFS, 네트워크 폴더)에서는 손잡이를 쥐고 있고, 게스트가 폴더의 이름을 바꿀 때만 그 아래의 것을 잠깐 닫았다가 같은 검사를 거쳐 다시 연다. 거기서는 Ondol이 켜져 있는 동안 Windows에서 이름을 못 바꾸는 폴더가 있을 수 있다.
 - 실행 비트는 저장할 데가 없다. 모든 파일이 실행할 수 있는 것으로 보인다.

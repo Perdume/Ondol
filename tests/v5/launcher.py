@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What the launcher does when something around it is not as it should be: a QEMU that does not work although there
-seems to be virtualization, a process in the background that is just ending, and a copy of the folder that is made
-while a machine is on.
+seems to be virtualization, a process in the background that is just ending, a copy of the folder that is made
+while a machine is on, and a terminal that says where its cursor is while somebody types.
 
     ./mkdist --linux && python3 tests/v5/launcher.py [FOLDER]     FOLDER: another one than dist/ondol-linux
 
@@ -10,11 +10,16 @@ Needs root for a /dev of its own, in which /dev/kvm is there and can do nothing.
 import fcntl
 import json
 import os
+import pty
+import re
+import select
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import termios
 import threading
 import time
 
@@ -132,6 +137,33 @@ def moving(o, work):
     o.root = old
 
 
+def typing(o):
+    """The shell asks for the place of the cursor after every prompt. The answer and what is typed come in one piece."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("4H", 30, 100, 0, 0))
+        os.execve(o.root + "/ondol", ["ondol", "shell"], {"PATH": "/usr/bin:/bin", "TERM": "xterm"})
+    # Every prompt here is at the top of the screen, as it is in a new window and after `clear`.
+    lines = ["echo A$((1+1))B; cd /; clear", "echo C$((2+2))D; cd /tmp; clear", "echo E$((3+3))F; clear", "exit 7"]
+    out, seen, end = b"", 0, time.monotonic() + 30
+    while time.monotonic() < end:
+        if select.select([fd], [], [], 0.1)[0]:
+            try:
+                out += os.read(fd, 4096)
+            except OSError:
+                break  # it has ended
+        at = out.find(b"\x1b[6n", seen)
+        if at >= 0 and lines:
+            prompt = re.split(rb"\x1b\[[0-9;?]*[A-Za-z]|[\r\n]", out[:at])[-1]
+            os.write(fd, b"\x1b[1;%dR%s\r" % (len(prompt) + 1, lines.pop(0).encode()))
+            seen = at + 1
+    else:
+        os.kill(pid, signal.SIGKILL)
+    code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    check(all(w in out for w in (b"A2B", b"C4D", b"E6F")) and code == 7, "nothing that is typed gets lost behind the answer of the terminal", (code, out))
+    check(o("down")[0] == 0, "down")
+
+
 def main():
     source = sys.argv[1] if len(sys.argv) > 1 else REPO + "/dist/ondol-linux"
     work = tempfile.mkdtemp(prefix="ondol-launcher-")
@@ -140,6 +172,7 @@ def main():
         engines(o, work)
         ending(o)
         moving(o, work)
+        typing(o)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("%s" % ("PASS" if not failures else "FAIL  %d" % failures))

@@ -29,6 +29,8 @@ pub struct Server {
     most: usize,
     /// The listing that the guest is in the middle of, in the order of `place`.
     listing: Option<(u64, Vec<Item>)>,
+    /// The file that the guest is reading.
+    reading: Option<u64>,
 }
 
 fn one_part(name: &[u8]) -> Result<&[u8]> {
@@ -41,7 +43,7 @@ impl Server {
         let (root, top) = Root::open(folder)?;
         let known = HashMap::from([(top.id(), ROOT)]);
         let files = HashMap::from([(ROOT, Held { node: top, given: 1 })]);
-        Ok(Server { root, files, known, next: ROOT + 1, most, listing: None })
+        Ok(Server { root, files, known, next: ROOT + 1, most, listing: None, reading: None })
     }
 
     /// Serves until the guest is gone. The error is that it has said something that is not a question.
@@ -65,7 +67,15 @@ impl Server {
 
     /// The whole frame, unless the question wants no answer.
     pub fn answer(&mut self, h: &Header, body: &[u8]) -> Option<Vec<u8>> {
-        let a = match Request::parse(h.kind, body) {
+        let request = Request::parse(h.kind, body);
+        // It does not say when it has read enough. Whoever goes on with something else has.
+        let now = if let Ok(Request::Read { file, .. }) = request { Some(file) } else { None };
+        if let Some(before) = std::mem::replace(&mut self.reading, now).filter(|f| Some(*f) != now)
+            && let Some(f) = self.files.get_mut(&before)
+        {
+            f.node.let_go();
+        }
+        let a = match request {
             Ok(Request::Forget { file }) => {
                 self.forget(file);
                 return None;
@@ -104,7 +114,7 @@ impl Server {
     }
 
     /// Gives the guest a handle, the same one as before if it has the file.
-    fn give(&mut self, node: Node) -> Result<(u8, Enc)> {
+    fn give(&mut self, mut node: Node) -> Result<(u8, Enc)> {
         let attr = node.attr()?;
         let id = node.id();
         let file = match self.known.get(&id) {
@@ -112,6 +122,7 @@ impl Server {
             None => {
                 let file = self.next;
                 self.next += 1;
+                node.let_go();
                 self.known.insert(id, file);
                 self.files.insert(file, Held { node, given: 0 });
                 file
