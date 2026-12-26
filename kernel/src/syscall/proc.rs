@@ -1,5 +1,7 @@
 //! System calls about processes, threads, identities and limits.
 
+use core::sync::atomic::Ordering::Relaxed;
+
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -501,10 +503,27 @@ pub fn futex(a: &[u64; 6]) -> Res<u64> {
 }
 
 pub fn prctl(a: &[u64; 6]) -> Res<u64> {
+    const PR_SET_PDEATHSIG: u32 = 1;
+    const PR_GET_PDEATHSIG: u32 = 2;
+    const PR_SET_NO_NEW_PRIVS: u32 = 38;
+    const PR_GET_NO_NEW_PRIVS: u32 = 39;
     const PR_SET_NAME: u32 = 15;
     const PR_GET_NAME: u32 = 16;
     let p = current();
     match a[0] as u32 {
+        PR_SET_PDEATHSIG if a[1] <= 64 => {
+            p.death_signal.store(a[1] as u32, Relaxed);
+            Ok(0)
+        }
+        PR_GET_PDEATHSIG => {
+            store(a[1], &p.death_signal.load(Relaxed).to_le_bytes())?;
+            Ok(0)
+        }
+        PR_SET_NO_NEW_PRIVS if a[1..5] == [1, 0, 0, 0] => {
+            p.no_new_rights.store(true, Relaxed);
+            Ok(0)
+        }
+        PR_GET_NO_NEW_PRIVS if a[1..5] == [0; 4] => Ok(p.no_new_rights.load(Relaxed) as u64),
         PR_SET_NAME => {
             // Up to 16 bytes, but only as far as the string goes.
             let mut name = [0; 16];

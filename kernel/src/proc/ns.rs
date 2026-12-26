@@ -14,7 +14,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64};
 
 use super::{PID_MAX, Process, RLIMIT_NPROC, TREE, current, threads_max};
 use crate::errno::{Errno, Res};
-use crate::mm::memcg::Charge;
+use crate::mm::memcg::{self, Cgroup, Charge};
 use crate::net::{self, NetNs};
 use crate::sync::{KCell, Once};
 
@@ -261,11 +261,26 @@ impl Uts {
     }
 }
 
+/// Where the tree of cgroups begins for those who belong to it. Root among them may share out what the group at the
+/// top has: make groups below it, limit those, and move processes between them. The limits of the top itself are for
+/// whoever is outside.
+pub struct GroupNs {
+    pub number: u64,
+    pub top: Arc<Cgroup>,
+}
+
+impl GroupNs {
+    fn new(top: Arc<Cgroup>) -> Arc<GroupNs> {
+        Arc::new(GroupNs { number: fresh_number(), top })
+    }
+}
+
 /// The namespaces of a process, but for those of its mounts and of its own number.
 #[derive(Clone)]
 pub struct Spaces {
     pub uts: Arc<Uts>,
     pub net: Arc<NetNs>,
+    pub groups: Arc<GroupNs>,
     /// Where its children begin.
     pub pid_for_children: Arc<PidNs>,
 }
@@ -273,14 +288,15 @@ pub struct Spaces {
 const CLONE_NEWUTS: u64 = 0x400_0000;
 const CLONE_NEWPID: u64 = 0x2000_0000;
 const CLONE_NEWNET: u64 = 0x4000_0000;
+const CLONE_NEWCGROUP: u64 = 0x200_0000;
 /// All that `Spaces` has.
-pub const KINDS: u64 = CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNET;
+pub const KINDS: u64 = CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWCGROUP;
 
 impl Spaces {
     /// Those of the first process.
     pub fn first() -> Spaces {
         let names = Names { host: "ondol".into(), domain: "(none)".into() };
-        Spaces { uts: Uts::new(names), net: net::host(), pid_for_children: PidNs::first() }
+        Spaces { uts: Uts::new(names), net: net::host(), groups: GroupNs::new(memcg::root()), pid_for_children: PidNs::first() }
     }
 
     /// New ones of the kinds that `flags` name, and the same of the others.
@@ -291,6 +307,9 @@ impl Spaces {
         }
         if flags & CLONE_NEWNET != 0 {
             s.net = NetNs::new()?;
+        }
+        if flags & CLONE_NEWCGROUP != 0 {
+            s.groups = GroupNs::new(current().member.group());
         }
         if flags & CLONE_NEWPID != 0 {
             s.pid_for_children = self.pid_for_children.below()?;

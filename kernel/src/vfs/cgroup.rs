@@ -5,7 +5,8 @@
 //! used again, and answers ENOENT or ENODEV once the group has been removed.
 //!
 //! Groups are the business of whoever rules the machine. In a PID namespace of its own even root can only
-//! look, however it has got hold of the files: a container that could write here would have no limits.
+//! look, however it has got hold of the files: a container that could write here would have no limits. What it can do
+//! is to share out what it has: in a cgroup namespace of its own, the groups below the top belong to it.
 
 use super::abi::*;
 use crate::errno::{Errno, Res};
@@ -111,13 +112,27 @@ pub fn read(serial: u32, f: File) -> Res<String> {
     })
 }
 
-fn may_rule() -> Res<()> {
-    if proc::rules_machine() { Ok(()) } else { Err(Errno::EPERM) }
+/// How many groups there may be below one that is shared out by those who are in it.
+const MOST_SHARES: usize = 128;
+
+/// May the running process change this group itself, or only what is in it?
+fn may_rule(g: &Cgroup, itself: bool) -> Res<()> {
+    if proc::rules_machine() {
+        return Ok(());
+    }
+    let me = proc::current();
+    let top = me.spaces().groups.top.clone();
+    let below = memcg::is_within(g.id(), top.id()) && !(itself && g.id() == top.id());
+    if me.cred().euid == 0 && !top.is_root() && below { Ok(()) } else { Err(Errno::EPERM) }
 }
 
 pub fn write(serial: u32, f: File, text: &str) -> Res<()> {
-    may_rule()?;
     let g = memcg::with_serial(serial).ok_or(Errno::ENODEV)?;
+    let allowed = may_rule(&g, !matches!(f, File::Procs | File::SubtreeControl));
+    if f == File::Procs && proc::current().cred().euid == 0 {
+        allowed.map_err(|_| Errno::ENOENT)?;
+    }
+    allowed?;
     let text = text.trim();
     match f {
         File::Procs => {
@@ -126,6 +141,7 @@ pub fn write(serial: u32, f: File, text: &str) -> Res<()> {
                 0 => me,
                 n => me.id.ns.who(n).and_then(proc::find).ok_or(Errno::ESRCH)?,
             };
+            may_rule(&p.member.group(), false).map_err(|_| Errno::ENOENT)?;
             memcg::attach(&g, &p)?;
             signal::frost(&p);
             Ok(())
@@ -165,17 +181,22 @@ pub fn write(serial: u32, f: File, text: &str) -> Res<()> {
 }
 
 pub fn mkdir(serial: u32, name: &[u8]) -> Res<u32> {
-    may_rule()?;
+    let above = group(serial)?;
+    may_rule(&above, false)?;
+    let top = &proc::current().spaces().groups.top;
+    if !proc::rules_machine() && memcg::descendants(top).0 >= MOST_SHARES {
+        return Err(Errno::EAGAIN);
+    }
     let name = core::str::from_utf8(name).map_err(|_| Errno::EINVAL)?;
     if OWN.iter().map(|o| o.0).chain(FILES.iter().map(|o| o.0)).any(|n| n == name) {
         return Err(Errno::EEXIST);
     }
-    Ok(memcg::create(&group(serial)?, name)?.serial())
+    Ok(memcg::create(&above, name)?.serial())
 }
 
 pub fn rmdir(serial: u32, name: &[u8]) -> Res<()> {
-    may_rule()?;
     let above = group(serial)?;
+    may_rule(&above, false)?;
     if files(&above).any(|f| self::name(f).as_bytes() == name) {
         return Err(Errno::ENOTDIR);
     }

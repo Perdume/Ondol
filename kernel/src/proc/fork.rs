@@ -30,7 +30,7 @@ const CLONE_CHILD_SETTID: u64 = 0x100_0000;
 const CLONE_NEWNS: u64 = 0x2_0000;
 const CLONE_NEWPID: u64 = 0x2000_0000;
 /// Cgroup, IPC and user namespaces, which do not exist here.
-const CLONE_NEW_OTHER: u64 = 0x1a00_0000;
+const CLONE_NEW_OTHER: u64 = 0x1800_0000;
 /// Those that do. Only root may make one.
 const NAMESPACES: u64 = CLONE_NEWNS | ns::KINDS;
 
@@ -238,6 +238,7 @@ fn copy_process(parent: &Arc<Process>, id: Arc<Pid>, spaces: Spaces, flags: u64)
     p.no_tty.store(parent.no_tty.load(Relaxed), Relaxed);
     p.oom_adj.store(parent.oom_adj.load(Relaxed), Relaxed);
     p.exit_signal.store((flags & 0xff) as u32, Relaxed);
+    p.no_new_rights.store(parent.no_new_rights.load(Relaxed), Relaxed);
     // Always first out and then in, so that the locks of two processes are not held together.
     p.rlimits.set(parent.rlimits.get());
     p.comm.set(parent.comm.get());

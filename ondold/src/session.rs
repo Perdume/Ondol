@@ -1,6 +1,6 @@
 //! One program that the host has asked for, with a terminal or with three pipes.
 
-use crate::place::{Place, group};
+use crate::place::{MAIN, Place, group, remove_group};
 use ondol_calls::{self as calls, Wait, terminal};
 use ondol_proto::Enc;
 use ondol_proto::commands::{MOST_PIECE, Open, WINDOW, tell};
@@ -57,8 +57,6 @@ fn would_wait(e: &io::Error) -> bool {
 
 impl Session {
     pub fn open(id: u32, o: &Open, place: &Place) -> io::Result<Session> {
-        let group = group(id);
-        fs::create_dir_all(&group)?;
         let (terminal, input, outputs, theirs): (_, _, _, [OwnedFd; 3]);
         if let Some((rows, columns)) = o.terminal {
             let (ours, slave) = terminal::open()?;
@@ -73,8 +71,7 @@ impl Session {
             outputs = vec![(tell::OUT, file(r1)?), (tell::ERR, file(r2)?)];
             (terminal, input) = (None, file(w0)?);
         }
-        let pid = place.start(&group, || become_program(o, &theirs));
-        let pid = pid.inspect_err(|_| drop(fs::remove_dir(&group)))?;
+        let pid = place.start(id, || become_program(o, &theirs)).inspect_err(|_| remove_group(&group(id)))?;
         Ok(Session {
             id,
             pid,
@@ -140,7 +137,7 @@ impl Session {
 
     /// To all programs that this one has started and that have not gone their own way.
     pub fn signal(&self, n: i32) {
-        for pid in fs::read_to_string(group(self.id).join("cgroup.procs")).unwrap_or_default().lines().flat_map(str::parse) {
+        for pid in fs::read_to_string(group(self.id).join(MAIN).join("cgroup.procs")).unwrap_or_default().lines().flat_map(str::parse) {
             let _ = calls::send(pid, n);
         }
     }
@@ -252,7 +249,7 @@ impl Session {
 impl Drop for Session {
     /// Programs that go on by themselves keep the group.
     fn drop(&mut self) {
-        let _ = fs::remove_dir(group(self.id));
+        remove_group(&group(self.id));
     }
 }
 

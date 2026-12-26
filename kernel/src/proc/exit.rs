@@ -141,6 +141,10 @@ fn end_process(p: &Arc<Process>) {
         for c in children {
             c.family.get_mut(t).parent = Arc::downgrade(&init);
             c.exit_signal.store(SIGCHLD, Relaxed);
+            let last = c.death_signal.load(Relaxed);
+            if last != 0 && !c.is_zombie() {
+                let _ = signal::generate(&c, None, SigInfo::kernel(last));
+            }
             init.family.get_mut(t).children.push(c.clone());
             if c.is_zombie() {
                 announce_end(t, &c, &mut gone);

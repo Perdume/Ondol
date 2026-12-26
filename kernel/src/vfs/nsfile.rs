@@ -6,7 +6,7 @@ use super::{File, FsCtx, MountNs, Stat, Status};
 use crate::arch;
 use crate::errno::{Errno, Res};
 use crate::net::NetNs;
-use crate::proc::ns::Uts;
+use crate::proc::ns::{GroupNs, Uts};
 use crate::proc::{self, PidNs, Process};
 use crate::sync::KCell;
 use alloc::format;
@@ -16,6 +16,7 @@ use core::any::Any;
 
 #[derive(Clone)]
 pub enum Space {
+    Cgroup(Arc<GroupNs>),
     Mnt(Arc<MountNs>),
     Net(Arc<NetNs>),
     Pid(Arc<PidNs>),
@@ -26,6 +27,7 @@ impl Space {
     /// Its name, its number, and what `clone` calls the kind.
     fn describe(&self) -> (&'static str, u64, u64) {
         match self {
+            Space::Cgroup(n) => ("cgroup", n.number, 0x200_0000),
             Space::Mnt(n) => ("mnt", n.id, 0x2_0000),
             Space::Net(n) => ("net", n.number, 0x4000_0000),
             Space::Pid(n) => ("pid", n.number, 0x2000_0000),
@@ -82,6 +84,7 @@ pub fn setns(file: &dyn File, kind: u64) -> Res<()> {
         return Err(Errno::EPERM);
     }
     match space {
+        Space::Cgroup(n) => p.change_spaces(|s| s.groups = n.clone()),
         Space::Net(n) => p.change_spaces(|s| s.net = n.clone()),
         Space::Uts(n) => p.change_spaces(|s| s.uts = n.clone()),
         Space::Pid(n) => {

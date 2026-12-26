@@ -10,6 +10,9 @@ use std::path::Path;
 use std::ptr::null;
 
 pub const RDONLY: c_ulong = 1;
+pub const NOSUID: c_ulong = 2;
+pub const NODEV: c_ulong = 4;
+pub const NOEXEC: c_ulong = 8;
 pub const REMOUNT: c_ulong = 32;
 pub const BIND: c_ulong = 4096;
 pub const RECURSIVE: c_ulong = 16384;
@@ -27,6 +30,11 @@ unsafe extern "C" {
     fn signal(n: c_int, how: usize) -> usize;
     fn fork() -> c_int;
     fn reboot(how: c_int) -> c_int;
+    fn prctl(what: c_int, ...) -> c_int;
+    fn setgroups(count: usize, list: *const u32) -> c_int;
+    fn setresgid(real: u32, effective: u32, saved: u32) -> c_int;
+    fn setresuid(real: u32, effective: u32, saved: u32) -> c_int;
+    fn mmap(at: *mut c_void, len: usize, rights: c_int, flags: c_int, fd: c_int, from: i64) -> *mut c_void;
     fn mknod(path: *const c_char, mode: u32, device: u64) -> c_int;
     fn utimensat(dir: c_int, path: *const c_char, times: *const [i64; 4], flags: c_int) -> c_int;
     fn mlockall(flags: c_int) -> c_int;
@@ -70,6 +78,72 @@ pub fn own_mounts() -> io::Result<()> {
 }
 
 const MOUNTS: c_int = 0x20000;
+/// From now on this process has a network of its own, with nothing in it but an `lo` that is off.
+pub fn own_network() -> io::Result<()> {
+    const NETWORK: c_int = 0x4000_0000;
+    // SAFETY: there are no pointers.
+    done(unsafe { unshare(NETWORK) } as c_long)
+}
+
+const GROUPS: c_int = 0x0200_0000;
+/// From now on the tree of cgroups begins where this process is, and it may make groups below.
+pub fn own_groups() -> io::Result<()> {
+    // SAFETY: there are no pointers.
+    done(unsafe { unshare(GROUPS) } as c_long)
+}
+
+/// Sees the cgroups that others see: an open /proc/N/ns/cgroup.
+pub fn enter_groups(ns: BorrowedFd) -> io::Result<()> {
+    // SAFETY: there are no pointers.
+    done(unsafe { setns(ns.as_raw_fd(), GROUPS) } as c_long)
+}
+
+/// This process is killed when its parent ends. It has to say so again after it has become somebody else, and an end
+/// that came before does not count.
+pub fn end_with_parent() -> io::Result<()> {
+    const SET_DEATH_SIGNAL: c_int = 1;
+    const KILL: c_long = 9;
+    // SAFETY: there are no pointers.
+    done(unsafe { prctl(SET_DEATH_SIGNAL, KILL) } as c_long)
+}
+
+/// Becomes a user that nothing belongs to, and with no way to be anybody else again. Rights apart from those of a
+/// user do not exist here: root has all of them, and nobody else any.
+pub fn become_nobody() -> io::Result<()> {
+    const NOBODY: u32 = 65534;
+    const NO_NEW_RIGHTS: c_int = 38;
+    // SAFETY: there are no pointers but one to an empty list.
+    unsafe {
+        done(setgroups(0, null()) as c_long)?;
+        done(setresgid(NOBODY, NOBODY, NOBODY) as c_long)?;
+        done(setresuid(NOBODY, NOBODY, NOBODY) as c_long)?;
+        done(prctl(NO_NEW_RIGHTS, 1 as c_long, 0 as c_long, 0 as c_long, 0 as c_long) as c_long)
+    }
+}
+
+/// What `ps` calls this process. At most 15 bytes of it are kept.
+pub fn call_me(name: &str) -> io::Result<()> {
+    const SET_NAME: c_int = 15;
+    let name = c(name)?;
+    // SAFETY: the name lives until the call is over.
+    done(unsafe { prctl(SET_NAME, name.as_ptr()) } as c_long)
+}
+
+/// The contents of a file, for as long as this process lives. Nobody else may change the file any more.
+pub fn map(f: &std::fs::File) -> io::Result<&'static [u8]> {
+    const READ: c_int = 1;
+    const PRIVATE: c_int = 2;
+    let len = usize::try_from(f.metadata()?.len()).map_err(io::Error::other)?;
+    if len == 0 {
+        return Ok(&[]);
+    }
+    // SAFETY: a new mapping where the kernel likes it, which nobody ever takes away.
+    unsafe {
+        let p = mmap(std::ptr::null_mut(), len, READ, PRIVATE, f.as_raw_fd(), 0);
+        if p as isize == -1 { Err(io::Error::last_os_error()) } else { Ok(std::slice::from_raw_parts(p.cast(), len)) }
+    }
+}
+
 const PIDS: c_int = 0x2000_0000;
 
 /// The next child is the first process of a namespace of its own, which all later children belong to as well.
@@ -154,9 +228,24 @@ pub fn split() -> io::Result<Side> {
 /// A child that has ended, if there is one, and how: its exit code, or 128 and the number of the signal.
 pub fn ended_child() -> Option<(i32, u32)> {
     const NOHANG: c_int = 1;
+    ended(-1, NOHANG)
+}
+
+/// Waits for the end of this child, and says the same.
+pub fn end_of(child: i32) -> io::Result<u32> {
+    loop {
+        match ended(child, 0) {
+            Some((_, how)) => return Ok(how),
+            None if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            None => return Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+fn ended(which: i32, flags: c_int) -> Option<(i32, u32)> {
     let mut status = 0;
     // SAFETY: the number is there for the length of the call.
-    match unsafe { waitpid(-1, &mut status, NOHANG) } {
+    match unsafe { waitpid(which, &mut status, flags) } {
         pid @ 1.. if status & 0x7f == 0 => Some((pid, (status >> 8 & 0xff) as u32)),
         pid @ 1.. => Some((pid, 128 + (status & 0x7f) as u32)),
         _ => None,

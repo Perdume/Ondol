@@ -12,7 +12,7 @@ use super::tmpfs::{self, Options, TmpFs};
 use super::{Handle, Names, Node, disk_of, edit, share, volume};
 use crate::drivers::Partition;
 use crate::errno::{Errno, Res};
-use crate::mm::memcg::Charge;
+use crate::mm::memcg::{self, Charge};
 use crate::mm::swap;
 use crate::proc::ns::fresh_number;
 use crate::proc::{self, PidNs};
@@ -414,7 +414,9 @@ fn pseudo_mount(kind: &[u8], what: &[u8], flags: u32) -> Res<Arc<Mount>> {
     let what = if what.is_empty() { k.name.as_bytes() } else { what };
     // A /proc shows whom its first user could see.
     let ns = if k.name == "proc" { sched::with_proc(|p| p.id.ns.clone()) } else { None }.unwrap_or_else(PidNs::first);
-    let top = inode_of(Node::Proc(ns.view, (k.root)()))?;
+    // And the groups begin where they do for him.
+    let groups = if k.name == "cgroup2" { sched::with_proc(|p| pseudo::PNode::Group(p.spaces().groups.top.serial())) } else { None };
+    let top = inode_of(Node::Proc(ns.view, groups.unwrap_or_else(k.root)))?;
     Mount::new(top, None, Source::Lasting(ns), what.into(), flags)
 }
 
@@ -733,6 +735,10 @@ fn lines(ns: &MountNs, root: &Place) -> Vec<Line> {
 
 /// The path of what is seen, within the file system.
 fn root_in_fs(g: &Names, m: &Mount) -> Vec<u8> {
+    if let (None, Node::Proc(_, pseudo::PNode::Group(serial))) = (&m.name, m.top.node) {
+        let top = sched::with_proc(|p| p.spaces().groups.top.clone()).unwrap_or_else(memcg::root);
+        return super::cgroup::group(serial).map_or(b"/".to_vec(), |g| memcg::path(&g, &top).into_bytes());
+    }
     let (mut node, mut out) = (m.top.node, Vec::new());
     if let Some(n) = &m.name {
         let (dir, name) = n.get();

@@ -142,13 +142,13 @@ def system():
 
 def base(out, mkimage):
     """The system together with Ondol's own programs, as a disk that is only read."""
-    programs = cargo(GUEST, "ondold")
     top = os.path.join(CACHE, "tree")
     shutil.rmtree(top, ignore_errors=True)
     # Links to the files cost nothing, and what is new is put in place of them.
     shutil.copytree(system(), top, symlinks=True, copy_function=os.link)
-    shutil.copyfile(os.path.join(programs, "ondold"), top + "/sbin/ondold")
-    os.chmod(top + "/sbin/ondold", 0o755)
+    for name in ("ondold", "ondol-cdr"):
+        shutil.copyfile(os.path.join(cargo(GUEST, name), name), top + "/sbin/" + name)
+        os.chmod(top + "/sbin/" + name, 0o755)
     run(mkimage, "--base", out, top)
     shutil.rmtree(top)
 

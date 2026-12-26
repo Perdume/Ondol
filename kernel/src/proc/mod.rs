@@ -121,6 +121,10 @@ pub struct Process {
     pub oom_adj: AtomicI32,
     /// The signal that tells the parent about the end; 0 for none.
     exit_signal: AtomicU32,
+    /// The signal that it gets itself when its parent ends; 0 for none.
+    pub death_signal: AtomicU32,
+    /// It has said that it wants no more rights, which nobody gets here from starting a program anyway.
+    pub no_new_rights: AtomicBool,
     /// Counts signals to its whole group, so that `clone` can tell whether the child missed one.
     group_signals: AtomicU32,
 
@@ -441,6 +445,8 @@ impl Process {
             no_tty: AtomicBool::new(false),
             oom_adj: AtomicI32::new(0),
             exit_signal: AtomicU32::new(signal::SIGCHLD),
+            death_signal: AtomicU32::new(0),
+            no_new_rights: AtomicBool::new(false),
             group_signals: AtomicU32::new(0),
             flags: AtomicU32::new(0),
             status: AtomicI32::new(0),
@@ -512,7 +518,14 @@ impl Process {
 
     /// Looks at the credentials and changes them in one step.
     pub fn change_cred<R>(&self, f: impl FnOnce(&mut Cred) -> R) -> R {
-        let r = self.cred.with(f);
+        let (r, other) = self.cred.with(|c| {
+            let before = (c.euid, c.egid);
+            (f(c), before != (c.euid, c.egid))
+        });
+        // The parent may have no right to send signals to who it is now.
+        if other {
+            self.death_signal.store(0, Relaxed);
+        }
         self.tell_limits();
         r
     }

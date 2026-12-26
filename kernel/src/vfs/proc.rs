@@ -150,6 +150,7 @@ pub enum PNode {
 /// Kinds of namespaces.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum NsKind {
+    Cgroup,
     Mnt,
     Net,
     Pid,
@@ -157,6 +158,7 @@ pub enum NsKind {
     Uts,
 }
 const SPACES: &[(&str, NsKind)] = &[
+    ("cgroup", NsKind::Cgroup),
     ("mnt", NsKind::Mnt),
     ("net", NsKind::Net),
     ("pid", NsKind::Pid),
@@ -605,6 +607,7 @@ fn space(pid: u32, kind: NsKind) -> Res<Arc<NsFile>> {
     }
     let own = p.spaces();
     NsFile::new(match kind {
+        NsKind::Cgroup => Space::Cgroup(own.groups),
         NsKind::Mnt => Space::Mnt(p.fs.with(|f| f.clone()).with(|c| c.ns.clone())),
         NsKind::Net => Space::Net(own.net),
         NsKind::Pid => Space::Pid(p.id.ns.clone()),
@@ -858,7 +861,7 @@ fn of_process(p: &Process, view: u32, tid: u32, f: Pf) -> Res<String> {
         // Not text: `PNode::text` hands them out as they are, and memory is a `MemFile`.
         Pf::Auxv | Pf::Cmdline | Pf::Environ | Pf::Mem => {}
         Pf::Comm => s = format!("{comm}\n"),
-        Pf::Cgroup => s = format!("0::{}\n", memcg::path(&p.member.group())),
+        Pf::Cgroup => s = format!("0::{}\n", memcg::path(&p.member.group(), &proc::current().spaces().groups.top)),
         Pf::Mountinfo => s = mounted(p, mount::mountinfo),
         Pf::Mounts => s = mounted(p, mount::mounts),
         Pf::OomScoreAdj => s = format!("{}\n", p.oom_adj.load(Relaxed)),
@@ -942,6 +945,13 @@ fn of_process(p: &Process, view: u32, tid: u32, f: Pf) -> Res<String> {
             }
             let _ = write!(s, "Threads:\t{}\nSigPnd:\t{:016x}\nSigBlk:\t{:016x}\n", p.threads().len().max(1), m.pending, m.blocked);
             let _ = write!(s, "SigIgn:\t{:016x}\nSigCgt:\t{:016x}\n", m.ignored, m.caught);
+            // Root has all of them, and nobody else has any. No program gives its rights to whoever starts it.
+            const ALL: u64 = (1 << 41) - 1;
+            let (permitted, effective) = ([c.uid, c.euid, c.suid].contains(&0), c.euid == 0);
+            for (name, set) in [("CapInh", 0), ("CapPrm", permitted as u64 * ALL), ("CapEff", effective as u64 * ALL), ("CapBnd", ALL), ("CapAmb", 0)] {
+                let _ = writeln!(s, "{name}:\t{set:016x}");
+            }
+            let _ = write!(s, "NoNewPrivs:\t{}\nSeccomp:\t0\n", p.no_new_rights.load(Relaxed) as u32);
         }
     }
     Ok(s)

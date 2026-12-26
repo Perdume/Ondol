@@ -915,9 +915,12 @@ mod tree {
         proc::all().iter().filter(|p| !p.is_zombie() && p.member.id() == g.id).map(|p| p.pid).collect()
     }
 
-    /// The way from the root, as in /proc/<pid>/cgroup behind the "0::".
-    pub fn path(g: &Cgroup) -> String {
-        let mut names: Vec<&str> = g.chain().map(|g| g.name.as_str()).collect();
+    /// The way from `top`, as in /proc/<pid>/cgroup behind the "0::". From a group elsewhere it begins with some "..".
+    pub fn path(g: &Cgroup, top: &Cgroup) -> String {
+        let up = top.chain().take_while(|t| !is_within(g.id, t.id)).count();
+        let shared = top.chain().nth(up).map_or(0, |t| t.id);
+        let mut names: Vec<&str> = g.chain().take_while(|g| g.id != shared).map(|g| g.name.as_str()).collect();
+        names.extend(core::iter::repeat_n("..", up));
         names.push("");
         names.reverse();
         if names.len() == 1 { String::from("/") } else { names.join("/") }

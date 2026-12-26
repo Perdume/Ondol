@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod commands;
 pub mod files;
+pub mod quarantine;
 pub mod wire;
 
 pub use wire::{Bad, Dec, Enc, Header, Inbox};
