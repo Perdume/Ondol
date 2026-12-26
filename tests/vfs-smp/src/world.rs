@@ -138,6 +138,10 @@ pub mod sched {
         pub fn tid(&self) -> u32 {
             self.tid
         }
+        /// Only for the shared folder of the host, which is not here.
+        pub fn began(&self) -> u64 {
+            0
+        }
         pub fn is_kernel(&self) -> bool {
             self.process.is_none()
         }
@@ -262,6 +266,10 @@ pub mod proc {
         pub fn pending_set() -> u64 {
             0
         }
+        pub fn rests(_: &super::Process) -> bool {
+            false
+        }
+        pub fn frost(_: &super::Process) {}
         pub fn send_many(_: SigInfo, _: impl Fn(&super::Process) -> bool, _: impl Fn(&super::Process) -> bool) -> crate::errno::Res<()> {
             Err(crate::errno::Errno::ESRCH)
         }
@@ -269,6 +277,7 @@ pub mod proc {
     /// Everybody is in the first one of each kind.
     pub mod ns {
         use super::Process;
+        use crate::mm::memcg::{self, Cgroup};
         use crate::net::NetNs;
         use std::sync::{Arc, OnceLock};
         pub struct PidNs {
@@ -306,14 +315,19 @@ pub mod proc {
                 String::from("test")
             }
         }
+        pub struct GroupNs {
+            pub number: u64,
+            pub top: Arc<Cgroup>,
+        }
         pub struct Spaces {
             pub uts: Arc<Uts>,
             pub net: Arc<NetNs>,
+            pub groups: Arc<GroupNs>,
             pub pid_for_children: Arc<PidNs>,
         }
         impl Spaces {
             pub fn first() -> Spaces {
-                Spaces { uts: Arc::new(Uts { number: 2 }), net: Arc::new(NetNs { number: 3 }), pid_for_children: PidNs::first() }
+                Spaces { uts: Arc::new(Uts { number: 2 }), net: Arc::new(NetNs { number: 3 }), groups: Arc::new(GroupNs { number: 4, top: memcg::root() }), pid_for_children: PidNs::first() }
             }
         }
     }
@@ -361,6 +375,7 @@ pub mod proc {
         pub fs: KCell<Arc<KCell<FsCtx>>>,
         pub space: Arc<Space>,
         pub oom_adj: std::sync::atomic::AtomicI32,
+        pub no_new_rights: std::sync::atomic::AtomicBool,
         pub id: ns::Pid,
         pub member: crate::mm::memcg::Member,
     }
@@ -369,7 +384,7 @@ pub mod proc {
     #[rustfmt::skip]
     impl Process {
         pub fn new(pid: u32, files: Arc<FdTable>, ctx: FsCtx) -> Arc<Process> {
-            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new(), oom_adj: Default::default(), id: ns::Pid { ns: PidNs::first() }, member: Default::default() });
+            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new(), oom_adj: Default::default(), no_new_rights: Default::default(), id: ns::Pid { ns: PidNs::first() }, member: Default::default() });
             ALL.with(|a| a.push(p.clone()));
             p
         }
@@ -398,6 +413,7 @@ pub mod proc {
         pub fn cpu_of(&self, _: u32) -> usize { 0 }
         pub fn space(&self) -> Option<Arc<Space>> { Some(self.space.clone()) }
         pub fn is_zombie(&self) -> bool { false }
+        pub fn is_dying(&self) -> bool { false }
         pub fn set_comm(&self, _: &[u8]) {}
         pub fn state_char(&self) -> char { 'R' }
         pub fn sig_masks(&self) -> SigMasks { SigMasks::default() }
@@ -490,6 +506,22 @@ pub mod net {
     pub struct NetNs {
         pub number: u64,
     }
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    pub enum IfaceFile {
+        Mtu,
+    }
+    impl IfaceFile {
+        pub const ALL: &'static [(&'static str, IfaceFile)] = &[("mtu", IfaceFile::Mtu)];
+    }
+    pub fn ifaces(_: &NetNs) -> Vec<(u32, String)> {
+        vec![(1, String::from("lo"))]
+    }
+    pub fn iface_text(_: &NetNs, index: u32, _: IfaceFile) -> Option<String> {
+        (index == 1).then(|| String::from("65536\n"))
+    }
+    pub fn current_ns() -> std::sync::Arc<NetNs> {
+        crate::proc::current().spaces().net
+    }
     pub fn text(_: &NetNs, _: NetFile) -> String {
         String::new()
     }
@@ -537,6 +569,23 @@ pub mod drivers {
         for d in &DISKS {
             *d.lock().unwrap() = vec![0; BLOCKS * 4096];
         }
+    }
+    /// A channel to the host. There is none.
+    pub enum Port {}
+    #[rustfmt::skip]
+    impl Port {
+        pub fn open(&self) { match *self {} }
+        pub fn is_connected(&self) -> bool { match *self {} }
+        pub fn has_data(&self, _: bool) -> bool { match *self {} }
+        pub fn has_room(&self, _: bool) -> bool { match *self {} }
+        pub fn news(&self) -> u64 { match *self {} }
+        pub fn wait_for_data(&self, _: bool) -> bool { match *self {} }
+        pub fn wait_for_room(&self, _: bool) -> bool { match *self {} }
+        pub fn take(&self, _: usize, _: &mut dyn FnMut(&[u8])) -> usize { match *self {} }
+        pub fn put(&self, _: usize, _: &mut dyn FnMut(&mut [u8])) -> usize { match *self {} }
+    }
+    pub fn port(_: &str) -> Option<&'static Port> {
+        None
     }
     #[derive(Clone, Copy, Debug)]
     pub struct Partition {

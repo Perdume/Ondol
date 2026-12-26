@@ -7,8 +7,13 @@ name = "ondol-fs"
 version = "0.1.0"
 
 [[package]]
+name = "ondol-proto"
+version = "0.1.0"
+
+[[package]]
 name = "vfs-smp"
 version = "0.1.0"
 dependencies = [
  "ondol-fs",
+ "ondol-proto",
 ]

@@ -70,6 +70,7 @@ pub mod memcg {
     #[rustfmt::skip]
     impl Cgroup {
         pub fn is_root(&self) -> bool { true }
+        pub fn is_to_freeze(&self) -> bool { false }
         pub fn id(&self) -> u32 { 0 }
         pub fn serial(&self) -> u32 { 0 }
         pub fn above(&self) -> Option<&Arc<Cgroup>> { None }
@@ -94,6 +95,12 @@ pub mod memcg {
     pub fn with_serial(serial: u32) -> Option<Arc<Cgroup>> {
         (serial == 0).then(root)
     }
+    pub fn is_frozen(_: u32) -> bool {
+        false
+    }
+    pub fn freeze(_: &Cgroup, _: bool) -> Res<()> {
+        Ok(())
+    }
     pub fn is_within(_: u32, _: u32) -> bool {
         true
     }
@@ -106,7 +113,7 @@ pub mod memcg {
     pub fn procs(_: &Cgroup) -> Vec<u32> {
         crate::proc::pid_list()
     }
-    pub fn path(_: &Cgroup) -> String {
+    pub fn path(_: &Cgroup, _: &Cgroup) -> String {
         String::from("/")
     }
     pub fn create(_: &Arc<Cgroup>, _: &str) -> Res<Arc<Cgroup>> {

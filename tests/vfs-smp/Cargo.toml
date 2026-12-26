@@ -8,6 +8,7 @@ edition = "2024"
 
 [dependencies]
 ondol-fs = { path = "../../fs" }
+ondol-proto = { path = "../../proto" }
 
 [features]
 lockcheck = []
