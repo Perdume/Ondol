@@ -27,6 +27,7 @@ REF = os.environ.get("ONDOL_REF_CACHE", "/root/.cache/ondol-ref")
 APK = os.environ.get("ONDOL_MODEL_APK", "/tmp/v5/apk")
 CACHE = os.environ.get("ONDOL_MODEL_CACHE", "/tmp/v5/model")
 BROKEN = os.environ.get("ONDOL_MODEL_BROKEN", "")
+ENGINE = os.path.join(CACHE, "engine/ondol")
 WRAPPER = r"""
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -68,7 +69,20 @@ int main(void) {
 
 def script(name):
     with open(os.path.join(MODEL, name)) as f:
-        return f.read().replace("@BROKEN@", BROKEN)
+        return f.read().replace("@BROKEN@", BROKEN).replace("@ENGINE@", ENGINE).replace("@PATH@", os.environ["PATH"])
+
+
+def engine():
+    """The machine that needs no QEMU (machine.c)."""
+    os.makedirs(os.path.dirname(ENGINE), exist_ok=True)
+    library = os.path.join(os.path.dirname(ENGINE), "machine.so")
+    new = "%s.%d" % (library, os.getpid())
+    subprocess.run(["gcc", "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", "-o", new, MODEL + "/machine.c"], check=True)
+    os.rename(new, library)
+    if not os.path.exists(ENGINE):
+        new = "%s.%d" % (ENGINE, os.getpid())
+        shutil.copy(shutil.which("qemu-system-x86_64"), new)
+        os.rename(new, ENGINE)
 
 
 def system(top):
@@ -156,6 +170,7 @@ def main():
         for d in ("kernel", "data"):
             os.makedirs(os.path.join(top, d))
     os.makedirs(CACHE, exist_ok=True)
+    engine()
     with tempfile.TemporaryDirectory(dir=CACHE) as d:
         for name, text in (("w.c", WRAPPER), ("host.py", script("host.py")), ("s.c", STUB)):
             with open(os.path.join(d, name), "w") as f:
@@ -174,7 +189,7 @@ def main():
     source = os.path.join(REPO, "targets_v5/windows")
     shutil.copyfile(source + "/verify_windows_g17w.ps1", windows + "/verify_windows_g17w.ps1")
     subprocess.run(["sh", source + "/build.sh", os.path.abspath(windows) + "/g17w_attack.exe"], check=True)
-    for name, text in (("README_WINDOWS.txt", "QEMU runtime\\qemu setup-qemu-portable.ps1 drop --ui verify_windows_g17w.ps1 tcg"), ("setup-qemu-portable.ps1", "Get-FileHash " + "0" * 64)):
+    for name, text in (("README_WINDOWS.txt", "가상화 없이, 내장 엔진. QEMU runtime\\qemu setup-qemu-portable.ps1 drop --ui verify_windows_g17w.ps1"), ("setup-qemu-portable.ps1", "Get-FileHash " + "0" * 64)):
         with open(os.path.join(windows, name), "w", encoding="utf-8-sig") as f:
             f.write(text)
     if "extradll" in BROKEN:

@@ -1,8 +1,8 @@
 /* A model of ondol.exe, to try g17w_attack.exe with wine (tests/v5/wine.sh).
  *
  * The machine is the one of the model for Linux in the same folder, which bridge.py calls.  Only what Windows itself
- * has to do is here: the pipe, the job, the registry, the window.  A copy of this program under the name of QEMU
- * stands for the process.  BROKEN is what is wrong with it now; tests/v5/sabotage.py knows the words.
+ * has to do is here: the pipe, the job, the registry, the window.  Another process of this program
+ * stands for the machine.  BROKEN is what is wrong with it now; tests/v5/sabotage.py knows the words.
  */
 #include <winsock2.h>
 #include <windows.h>
@@ -131,20 +131,17 @@ static size_t add(char *to, size_t at, const char *text) {
 
 /* ---------------------------------------------------------------------- */
 
-static const wchar_t *input = L"ondol";       /* what QEMU is told about the file: nothing */
+static const wchar_t *input = L"ondol";       /* what the machine is told about the file: nothing */
 
 static HANDLE machine(const wchar_t *channel) {
-    wchar_t *exe = W(L"%ls\\runtime\\qemu\\qemu-system-x86_64.exe", root);
     STARTUPINFOW s = {.cb = sizeof s};
     PROCESS_INFORMATION p;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
-    CreateDirectoryW(W(L"%ls\\runtime", root), NULL), CreateDirectoryW(W(L"%ls\\runtime\\qemu", root), NULL);
-    CopyFileW(self, exe, TRUE);
     HANDLE job = CreateJobObjectW(NULL, NULL);
     if (!broken("orphan") && !broken("noburn")) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
-    wchar_t *line = W(L"\"%ls\" -accel tcg,thread=multi -nic %ls -chardev pipe,id=c0 -device virtserialport,chardev=c0,name=ondol.%ls%ls -name \"%ls\"", exe,
-                      broken("quarantinenet") ? L"user,model=virtio-net-pci" : L"none", channel, broken("quarantinemount") ? L" -device virtserialport,chardev=c1,name=ondol.ch1" : L"", input);
-    if (!CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &s, &p)) return NULL;
+    wchar_t *line = W(L"\"%ls\" --machine --net %ls --port ondol.%ls=c0%ls %ls data\\x.img --append \"%ls\"", self, broken("quarantinenet") ? L"user" : L"none", channel,
+                      broken("quarantinemount") ? L" --port ondol.ch1=c1" : L"", !wcscmp(channel, L"ch2") && !broken("writablebase") ? L"--read-only" : L"--disk", input);
+    if (!CreateProcessW(self, line, NULL, NULL, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW, NULL, NULL, &s, &p)) return NULL;
     scratch();
     store(W(L"%ls\\state\\bridge\\line-%lu", root, p.dwProcessId), U(line), strlen(U(line)));
     AssignProcessToJobObject(job, p.hProcess);
@@ -194,17 +191,17 @@ static int daemon_main(const wchar_t *mount) {
     sa.lpSecurityDescriptor = d;
     HANDLE h = CreateNamedPipeW(pipe_name, PIPE_ACCESS_DUPLEX | (broken("anyserver") ? 0 : FILE_FLAG_FIRST_PIPE_INSTANCE), PIPE_TYPE_BYTE | PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, &sa);
     if (h == INVALID_HANDLE_VALUE || linux_ondol(args, n, "", 0, false)) return 1;
-    HANDLE qemu = machine(L"ch0");
+    HANDLE machine_ = machine(L"ch0");
     for (;;) {
         DWORD got = 0;
         if (!ConnectNamedPipe(h, NULL) && GetLastError() != ERROR_PIPE_CONNECTED) return 1;
         if (ReadFile(h, b, sizeof b, &got, NULL) && got) {
-            snprintf(reply, sizeof reply, "{\"instance\": \"main\", \"state\": \"up\", \"qemu_pid\": %lu, \"daemon_pid\": %lu, \"accel\": \"tcg\", \"socket\": \"\\\\\\\\.\\\\pipe\\\\%s\"}", GetProcessId(qemu),
+            snprintf(reply, sizeof reply, "{\"instance\": \"main\", \"state\": \"up\", \"machine_pid\": %lu, \"daemon_pid\": %lu, \"accel\": \"builtin\", \"socket\": \"\\\\\\\\.\\\\pipe\\\\%s\"}", GetProcessId(machine_),
                      GetCurrentProcessId(), U(pipe_name + 9));
             if (b[0] == 'D') {
                 n = add(args, 0, "down");
                 linux_ondol(args, n, "", 0, false);
-                if (!broken("noburn")) TerminateProcess(qemu, 0), WaitForSingleObject(qemu, 5000);
+                if (!broken("noburn")) TerminateProcess(machine_, 0), WaitForSingleObject(machine_, 5000);
             }
             WriteFile(h, reply, (DWORD)strlen(reply), &got, NULL);
             FlushFileBuffers(h);
@@ -290,9 +287,9 @@ static int quarantine(const wchar_t *file, const wchar_t *out, const wchar_t *ti
     n = add(args, n, unix_path(file)), n = add(args, n, "--out"), n = add(args, n, unix_path(out));
     if (timeout) n = add(args, add(args, n, "--timeout"), U(timeout));
     if (json) n = add(args, n, "--json");
-    HANDLE qemu = machine(L"ch2");
+    HANDLE machine_ = machine(L"ch2");
     int code = linux_ondol(args, n, "", 0, true);
-    if (!broken("noburn")) TerminateProcess(qemu, 0), WaitForSingleObject(qemu, 5000);
+    if (!broken("noburn")) TerminateProcess(machine_, 0), WaitForSingleObject(machine_, 5000);
     if (broken("leavepart")) store(W(L"%ls.part", out), "", 0);
     return code;
 }
@@ -495,7 +492,7 @@ int wmain(int argc, wchar_t **argv) {
     union { TOKEN_USER u; char b[256]; } u;
     DWORD n;
     GetModuleFileNameW(NULL, self, 4096);
-    if (wcsstr(self, L"qemu-system")) {
+    if (argc > 1 && !wcscmp(argv[1], L"--machine")) {
         Sleep(INFINITE);
         return 0;
     }
@@ -525,7 +522,7 @@ int wmain(int argc, wchar_t **argv) {
     if (!wcscmp(what, L"install") || !wcscmp(what, L"uninstall")) return install(what[0] == L'i');
     if (!wcscmp(what, L"drop")) return drop_ui();
     if (!wcscmp(what, L"doctor") || !wcscmp(what, L"status")) {
-        const char *b = what[0] == L'd' ? "{\"accel\": \"tcg\", \"mode\": \"portable\"}" : request("S");
+        const char *b = what[0] == L'd' ? "{\"accel\": \"builtin\", \"mode\": \"portable\"}" : request("S");
         if (!b) b = "{\"state\": \"down\"}";
         put(STD_OUTPUT_HANDLE, b, strlen(b));
         return 0;

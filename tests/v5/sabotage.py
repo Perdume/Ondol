@@ -5,7 +5,9 @@
 
 MODEL: tests/v5/model has one thing broken.  MUTANTS: one thing in a copy of this directory is changed, an attack that is
 none any more, a sample that is harmless after all, a locked file.  The check that is there for it must fail; the run is
-stopped then, because one failed check makes the verdict FAIL.  DUMMIES cannot do what v5 is about at all; they run to the
+stopped then, because one failed check makes the verdict FAIL.  `word@part` is the same in another part.  ENGINES are not
+about the model: it has no engine of its own.  In them Ondol's own launcher has a hole in its engine (or the engine is the
+one from before there was a hostile kernel); a bundle for it comes from ./mkdist, or from $ONDOL_BUNDLE.  DUMMIES cannot do what v5 is about at all; they run to the
 end, and every gate must say FAIL.  WINDOWS (only with --windows or by name) are for g17w_attack.exe, which runs with wine
 (tests/v5/wine.sh) against tests/v5/model/win/ondol.c: one after the other, there is one screen.
 """
@@ -39,8 +41,16 @@ MODEL = {
     "abstract": ("portable", "no socket in the network and none without a place"),
     "tcp": ("portable", "no socket in the network and none without a place"),
     "tokenfile": ("ipc", "no file has a secret in it"),
-    "unsafe": ("boot", "what the guest makes permanent"),
-    "slow": ("boot", "from the start of QEMU to a shell that answers"),         # nothing is broken: the model is too slow for the real limit
+    "alwaysqemu": ("boot", "no QEMU was started where nobody has asked for it"),
+    "noengine": ("boot", "came to its end"),
+    "unsealed": ("boot", "given up the system calls"),
+    "unsealed@odd": ("odd", "machines had no network"),
+    "usekvm": ("boot", "it uses nothing that the processor"),
+    "unsafe": ("boot", "made permanent by the host"),
+    "unsafe@qemu": ("qemu", "made permanent by QEMU"),
+    "orphan@qemu": ("qemu", "no QEMU without the process"),
+    "slowrewind@qemu": ("qemu", "and back in time"),
+    "slow": ("boot", "from the start of the machine to a shell that answers"),         # nothing is broken: the model is too slow for the real limit
     "fat": ("four", "each needs at most"),
     "alwaysmount": ("mount", "without --mount there is no channel"),
     "keeprunning": ("run", "ends what it had started"),
@@ -69,12 +79,15 @@ MODEL = {
     "leavepart": ("bombs", "a page without end"),
     "quarantinenet": ("odd", "machines had no network"),
     "quarantinemount": ("odd", "machines had no network"),
+    "quarantinenet@qemu": ("qemu", "machines had no network"),
+    "writablebase": ("odd", "machines had no network"),
     "reuse": ("warm", "uses the machine that waited, and it is gone|came to its end"),
     "boast": ("doctor", "`doctor` knows the mode"),
+    "softchoice": ("doctor", "whoever wants QEMU, and has none"),
     "bashrc": ("install", "and nothing else"),
     "sloppysnap": ("rewind", "everything is as it was"),
     "nosync": ("rewind", "power cut|came to its end"),
-    "nofreeze": ("rewind", "while a database is being written"),
+    "nofreeze": ("rewind", "while a database is being written|came to its end"),
     "emptysnap": ("rewind", "everything is as it was|forward to the second|came to its end"),
     "survivors": ("rewind", "programs that ran are gone|an open shell ends|came to its end"),
     "slowrewind": ("rewind", "rewinds took less than"),
@@ -104,10 +117,26 @@ MUTANTS = {
     "noscript": ("verify_os_v5.py", "samples.pdf(rng, 3, mark)", "samples.pdf(rng, 3)", "cdr", "and says that there was something"),
     "nolinks": ("verify_os_v5.py", 'os.link(outside + "/secret", share + "/hard")', 'shutil.copy(outside + "/secret", share + "/hard")', "escape", "nothing outside was touched|links, hard links"),
     "norace": ("verify_os_v5.py", "while (not stop.is_set() or flips[0] % 2)", "while False and (stop.is_set() or flips[0] % 2)", "escape", "a folder that turns into a link"),
-    "shortpage": ("targets_v5/samples.py", "def endless_pdf(depth=12):\n", "def endless_pdf(depth=12):\n    import random\n    return pdf(random.Random(1), 1)[0]\n\n\ndef _():\n", "bombs", "a page without end"),
+    "shortpage": ("targets_v5/samples.py", "def endless_pdf(depth=12, shown=False):\n", "def endless_pdf(depth=12, shown=False):\n    import random\n    return pdf(random.Random(1), 1)[0]\n\n\ndef _():\n", "bombs", "a page without end"),
     "nobombs": ("targets_v5/samples.py", "    for name, blob in out:\n", "    out = [(n, archive([('a.pdf', pdf(__import__('random').Random(1), 1)[0])])) for n, _ in out]\n    for name, blob in out:\n", "bombs", "1 GiB in"),
     "unlocked": ("targets_v5/guest/tree.py", '"""', '""" ', "rewind", "does not match LOCKFILE_V5"),
     "sample": ("targets_v5/windows/samples/points.h", "\n", "\n\n", "dist", "does not match LOCKFILE_V5"),
+}
+DISK, STEP, TRAPS = "nothing is read or written that is not on the disk", "programs of random instructions", "every trap is the one"
+ENGINES = {
+    # name: (file in host/, old, new, part, phrase)
+    "engine:before": ("b965a3e", "", "", "engine", "more than anybody wants to have"),
+    "engine:emptytag": ("engine/src/state.rs", "pc: (i ^ 1) as u64", "pc: (1 << 62) + (i as u64 & 0)", "engine", TRAPS),
+    "engine:rdpid": ("engine/src/decode.rs", "(1, 0xc7) if reg => ok(N | P66) &&", "(1, 0xc7) if reg =>", "engine", TRAPS),
+    "engine:deafstring": ("engine/src/step.rs", "if repeats && s.kick.load(Relaxed) != 0", "if repeats && s.kick.load(Relaxed) == 77", "engine", TRAPS),
+    "engine:laststep": ("engine/src/cpu.rs", "goes_on && !note.is_last()", "goes_on && (note.is_last() || true)", "engine", STEP),
+    "engine:wildqueue": ("engine/src/virtio.rs", "(fits(desc, 16 * n, 16)", "(true || fits(desc, 16 * n, 16)", "engine", "nonsense in the memory"),
+    "engine:greedy": ("engine/src/console.rs", "MOST_MESSAGES: usize = 1 << 10", "MOST_MESSAGES: usize = 1 << 40", "engine", "more than anybody wants to have"),
+    "engine:readonly": ("ondol/src/builtin.rs", 'let read_only = kind == "--read-only"', "let read_only = false", "engine", DISK),
+    "engine:unsealed": ("ondol/src/builtin.rs", "give_up_rights(m.network.is_some())", "give_up_rights(true)", "boot", "given up the system calls"),
+    "engine:farsector": ("engine/src/disk.rs", "end.is_none_or(|end| end > self.sectors * SECTOR)", "end.is_none_or(|end| end > self.sectors * SECTOR + (1 << 30))", "engine", DISK),
+    "engine:wrapsector": ("engine/src/disk.rs", "let end = sector.checked_mul(SECTOR).and_then(|at| at.checked_add(len));", "let sector = sector % (1 << 50); let end = sector.checked_mul(SECTOR).and_then(|at| at.checked_add(len));", "engine", DISK),
+    "engine:nosync": ("engine/src/disk.rs", "self.sync_data()", "Ok(())", "boot", "made permanent by the host"),
 }
 DUMMIES = {
     "yes": "#!/bin/sh\nexit 0\n",
@@ -130,18 +159,18 @@ elif a[:1] == ["down"]:
     shutil.rmtree(up, ignore_errors=True)
 elif a[:1] == ["status"]:
     on = os.path.isdir(up)
-    print(json.dumps({"instance": name, "state": "up" if on else "down", "qemu_pid": os.getppid() if on else None, "daemon_pid": os.getppid() if on else None,
-                      "accel": "tcg" if on else None, "socket": up + "/s" if on else None}))
+    print(json.dumps({"instance": name, "state": "up" if on else "down", "machine_pid": os.getppid() if on else None, "daemon_pid": os.getppid() if on else None,
+                      "accel": "builtin" if on else None, "socket": up + "/s" if on else None}))
 elif a[:1] == ["doctor"]:
-    print(json.dumps({"accel": "tcg", "mode": "portable", "why": "so", "qemu": {"path": "/usr/bin/qemu-system-x86_64", "version": "8.2"}, "problems": []}))
+    print(json.dumps({"accel": "builtin", "mode": "portable", "why": "so", "qemu": None, "problems": []}))
 elif a[:1] == ["quarantine"]:
     shutil.copy(a[1], flag("--out"))
     print(json.dumps({"result": "clean", "reason": None, "kind": "pdf", "pages": 1, "shown": 1, "lost": 0, "out": [flag("--out")], "found": [{"what": "x", "count": 1}], "entries": None,
-                      "warm": True, "qemu_pid": 1, "first_frame_ms": 1}))
+                      "warm": True, "machine_pid": 1, "first_frame_ms": 1}))
 elif a[:1] == ["snaps"]:
     print("[]")
 elif a[:2] == ["drop", "--status"]:
-    print(json.dumps({"state": "off", "qemu_pid": None}))
+    print(json.dumps({"state": "off", "machine_pid": None}))
 """,
 }
 WINDOWS = {
@@ -150,9 +179,10 @@ WINDOWS = {
     "win:orphan": ("pipes", "실행기가 죽으면"),
     "win:openpipe": ("pipes", "DACL에는"),
     "win:anyserver": ("pipes", "가짜 서버에는|가로챈 이름으로는"),
-    "win:quarantinenet": ("drop", "그 QEMU에는 네트워크도"),
-    "win:quarantinemount": ("drop", "그 QEMU에는 네트워크도"),
-    "win:tellpath": ("drop", "그 QEMU에는 네트워크도"),
+    "win:quarantinenet": ("drop", "그 기계에는 네트워크도"),
+    "win:quarantinemount": ("drop", "그 기계에는 네트워크도"),
+    "win:tellpath": ("drop", "그 기계에는 네트워크도"),
+    "win:writablebase": ("drop", "그 기계에는 네트워크도"),
     "win:noburn": ("drop", "끝나지 않는 PDF"),
     "win:leavepart": ("drop", "막은 것은 아무것도"),
     "win:blankwindow": ("drop", "첫 쪽이 보인다"),
@@ -217,6 +247,44 @@ def windows(name, work):
     return good, text, r"^  실패  (.*)", phrase
 
 
+def bundle():
+    """dist/ondol-linux of Ondol itself."""
+    top = os.environ.get("ONDOL_BUNDLE") or HERE + "/target/sabotage/dist/ondol-linux"
+    if not os.path.exists(top):
+        subprocess.run([HERE + "/mkdist", "--linux", "--out", os.path.dirname(top)], check=True, stdout=subprocess.DEVNULL)
+    return top
+
+
+def engine(name, work):
+    path, old, new, part, phrase = ENGINES[name]
+    copy = work + "/copy"
+    os.makedirs(copy)
+    for n in ("Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml", *re.findall(r'"([^"]+)"', re.search(r"(?s)members = \[(.*?)\]", open(HERE + "/Cargo.toml").read())[1]), "vendor", "refs", "targets_v5"):
+        if os.path.isdir(os.path.join(HERE, n)):
+            shutil.copytree(os.path.join(HERE, n), os.path.join(copy, n), dirs_exist_ok=True, symlinks=True)
+        elif os.path.exists(os.path.join(HERE, n)):
+            shutil.copy(os.path.join(HERE, n), os.path.join(copy, n))
+    if name == "engine:before":
+        shutil.rmtree(copy + "/host/engine")
+        subprocess.run("git -C '%s' archive %s host/engine | tar x -C '%s'" % (HERE, path, copy), shell=True, check=True)
+    else:
+        with open(copy + "/host/" + path) as f:
+            text = f.read()
+        assert old in text, (name, old)
+        with open(copy + "/host/" + path, "w") as f:
+            f.write(text.replace(old, new, 1))
+    # Without the slow part of a build: it is the same program.
+    env = {**os.environ, "CARGO_PROFILE_RELEASE_LTO": "off", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_TARGET_DIR": work + "/target"}
+    r = subprocess.run(["cargo", "build", "--release", "--offline", "-q", "-p", "ondol", "--target", "x86_64-unknown-linux-musl"], cwd=copy, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert not r.returncode, r.stdout[-2000:]
+    with open(work + "/mkdist", "w") as f:
+        f.write("#!/bin/sh\nmkdir -p '%s/dist' && cp -r '%s' '%s/dist/ondol-linux' && cp '%s/target/x86_64-unknown-linux-musl/release/ondol' '%s/dist/ondol-linux/ondol'\n" % (work, bundle(), work, work, work))
+    os.chmod(work + "/mkdist", 0o755)
+    fails = r" *FAIL  (.*)"
+    good, text = watch([sys.executable, "-u", HERE + "/verify_os_v5.py", "--workdir", work + "/out", "--only", part, "--mkdist", work + "/mkdist", "--dist", work + "/dist"], os.environ, fails, phrase)
+    return good, text, fails, phrase
+
+
 def dummy(name, work):
     os.makedirs(work + "/dist/ondol-linux")
     with open(work + "/mkdist", "w") as f:
@@ -247,11 +315,13 @@ def run(name, logs):
             good, text, fails, phrase = windows(name, work)
         elif name in DUMMIES:
             good, text, fails, phrase = dummy(name, work)
+        elif name in ENGINES:
+            good, text, fails, phrase = engine(name, work)
         else:
             home, word = HERE, ""
             if name in MODEL:
                 part, phrase = MODEL[name]
-                word = name
+                word = name.partition("@")[0]
             else:
                 path, old, new, part, phrase = MUTANTS[name]
                 home = work + "/copy"
@@ -272,9 +342,9 @@ def run(name, logs):
             os.chmod(work + "/mkdist", 0o755)
             fails = r" *FAIL  (.*)"
             good, text = watch([sys.executable, "-u", home + "/verify_os_v5.py", "--workdir", work + "/out", "--only", part, "--mkdist", work + "/mkdist", "--dist", work + "/dist",
-                                "--timeout-scale", HANGS.get(name, SCALE)], {**os.environ, "ONDOL_MODEL_BROKEN": word}, fails, phrase)
+                                "--timeout-scale", HANGS.get(name.partition("@")[0], SCALE)], {**os.environ, "ONDOL_MODEL_BROKEN": word}, fails, phrase)
         if logs:
-            with open(os.path.join(logs, name.replace(":", "-") + ".log"), "w") as f:
+            with open(os.path.join(logs, re.sub("[:@]", "-", name) + ".log"), "w") as f:
                 f.write(text)
     failures = re.findall(fails, text, re.M)        # the one it is about first, then what else failed
     return name, good, sorted(failures, key=lambda f: not re.search(phrase, f))
@@ -287,18 +357,19 @@ def main():
     p.add_argument("--windows", action="store_true")
     p.add_argument("names", nargs="*")
     args = p.parse_args()
-    names = args.names or [*WINDOWS] if args.windows else args.names or [*MODEL, *MUTANTS, *DUMMIES]
+    names = args.names or [*WINDOWS] if args.windows else args.names or [*MODEL, *MUTANTS, *ENGINES, *DUMMIES]
     if any(n in WINDOWS for n in names):
         args.j = 1
     if args.logs:
         os.makedirs(args.logs, exist_ok=True)
     bad = 0
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
-        for job in concurrent.futures.as_completed([pool.submit(run, n, args.logs) for n in names]):
+        jobs = {pool.submit(run, n, args.logs): n for n in names}
+        for job in concurrent.futures.as_completed(jobs):
             try:
                 name, good, failures = job.result()
             except Exception as e:
-                name, good, failures = "?", False, [repr(e)]
+                name, good, failures = jobs[job], False, [repr(e)]
             bad += not good
             print("%-19s %s  %s" % (name, "caught" if good else "MISSED", "; ".join(f[:110] for f in failures[:4])), flush=True)
     print("all caught" if not bad else "%d missed" % bad)

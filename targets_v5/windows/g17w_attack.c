@@ -416,36 +416,9 @@ static long json_number(const char *b, const char *key) {
     return *p >= '0' && *p <= '9' ? strtol(p, NULL, 10) : -1;
 }
 
-/* Is a program of the bundle: QEMU, or anything in its folder?  Returns how many there are. */
-static int ours(const wchar_t *part, DWORD *pids, int room) {
-    PROCESSENTRY32W e = {.dwSize = sizeof e};
-    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    int n = 0;
-    for (BOOL ok = Process32FirstW(s, &e); ok; ok = Process32NextW(s, &e)) {
-        wchar_t path[4096];
-        DWORD size = LEN(path);
-        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
-        if (!p) continue;
-        if (QueryFullProcessImageNameW(p, 0, path, &size) && !_wcsnicmp(path, root + 4, wcslen(root + 4)) && _wcsicmp(path, self + 4) && (!part || wcsstr(path, part))) {
-            if (n < room) pids[n] = e.th32ProcessID;
-            n++;
-        }
-        CloseHandle(p);
-    }
-    CloseHandle(s);
-    return n;
-}
-
-static bool none_left(const wchar_t *part, double seconds) {
-    DWORD pids[1];
-    for (double end = now() + seconds; now() < end; Sleep(50))
-        if (!ours(part, pids, 1)) return true;
-    return false;
-}
-
 static bool command_line(DWORD pid, wchar_t *to, size_t room) {
     typedef LONG(WINAPI * Query)(HANDLE, int, void *, ULONG, ULONG *);
-    static union {
+    static __thread union {
         struct { USHORT length, most; wchar_t *text; } s;
         char b[70000];
     } u;
@@ -456,6 +429,39 @@ static bool command_line(DWORD pid, wchar_t *to, size_t room) {
     if (p) CloseHandle(p);
     if (ok) swprintf(to, room, L"%.*ls", (int)(u.s.length / 2), u.s.text);
     return ok;
+}
+
+/* What makes a machine: a process of ondol.exe that is one, or a QEMU. */
+static bool is_machine(DWORD pid, const wchar_t *path) {
+    wchar_t line[8192];
+    return wcsstr(path, L"qemu-system") || (command_line(pid, line, LEN(line)) && wcsstr(line, L" --machine "));
+}
+
+/* Programs of the bundle, all of them or only machines.  Returns how many there are. */
+static int ours(bool machines, DWORD *pids, int room) {
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    int n = 0;
+    for (BOOL ok = Process32FirstW(s, &e); ok; ok = Process32NextW(s, &e)) {
+        wchar_t path[4096];
+        DWORD size = LEN(path);
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
+        if (!p) continue;
+        if (QueryFullProcessImageNameW(p, 0, path, &size) && !_wcsnicmp(path, root + 4, wcslen(root + 4)) && _wcsicmp(path, self + 4) && (!machines || is_machine(e.th32ProcessID, path))) {
+            if (n < room) pids[n] = e.th32ProcessID;
+            n++;
+        }
+        CloseHandle(p);
+    }
+    CloseHandle(s);
+    return n;
+}
+
+static bool none_left(bool machines, double seconds) {
+    DWORD pids[1];
+    for (double end = now() + seconds; now() < end; Sleep(50))
+        if (!ours(machines, pids, 1)) return true;
+    return false;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -972,6 +978,24 @@ static const char WINCH[] =
     "termios.tcsetattr(0, termios.TCSANOW, old)\n"
     "print('QU' + 'IT')\n";
 
+/* `doctor` and `status` must agree, and the machine must be what they say.  Returns that. */
+static const char *same_engine(void) {
+    static char accel[32];
+    wchar_t line[8192], path[4096] = L"";
+    Result r = ONDOL(30, L"doctor", L"--json");
+    say("        ondol doctor: %.500s", r.out ? r.out : "");
+    snprintf(accel, sizeof accel, "%s", U(json_text(r.out, "accel")));
+    forget(&r);
+    r = ONDOL(30, L"status", L"--json");
+    DWORD pid = (DWORD)json_number(r.out, "machine_pid"), n = LEN(path);
+    HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (p) QueryFullProcessImageNameW(p, 0, path, &n), CloseHandle(p);
+    bool builtin = !strcmp(accel, "builtin"), is = command_line(pid, line, LEN(line)) && (builtin ? wcsstr(line, L" --machine ") && !_wcsicmp(path, ondol + 4) : wcsstr(line, L"whpx") && wcsstr(path, L"qemu-system"));
+    check(!strcmp(accel, U(json_text(r.out, "accel"))) && (builtin || !strcmp(accel, "whpx")) && is, "doctor와 status가 같은 것을 말하고, 기계도 그렇게 돌고 있다", "%s, pid %lu", accel, pid);
+    forget(&r);
+    return accel;
+}
+
 static void consoles(void) {
     Console c;
     Resize resize = (Resize)kernel("ResizePseudoConsole");
@@ -979,17 +1003,14 @@ static void consoles(void) {
     Result r = ONDOL(120, L"up");
     if (!check(r.code == 0 && !r.held, "ondol up", "%.1f초, 종료 코드 %d%s %.300s", r.seconds, r.code, r.held ? ", 뒤에 남은 프로세스가 출력을 쥐고 있음" : "", r.err ? r.err : "")) return;
     forget(&r);
-    r = ONDOL(30, L"doctor", L"--json");
-    say("        ondol doctor: %.500s", r.out ? r.out : "");
-    char *accel = strdup(U(json_text(r.out, "accel")));
+    same_engine();
+    /* What follows is about the engine that everybody has. */
+    r = ONDOL(60, L"down");
     forget(&r);
-    r = ONDOL(30, L"status", L"--json");
-    check(!strcmp(accel, U(json_text(r.out, "accel"))) && (!strcmp(accel, "whpx") || !strcmp(accel, "tcg")), "doctor와 status가 같은 가속기를 말한다", "%s", accel);
-    wchar_t line[8192];
-    DWORD pid = (DWORD)json_number(r.out, "qemu_pid");
-    check(command_line(pid, line, LEN(line)) && wcsstr(line, !strcmp(accel, "whpx") ? L"whpx" : L"tcg,thread=multi"), "QEMU도 그렇게 돌고 있다", "pid %lu", pid);
-    free(accel);
+    SetEnvironmentVariableW(L"ONDOL_ENGINE", L"builtin");
+    r = ONDOL(120, L"up");
     forget(&r);
+    check(!strcmp(same_engine(), "builtin"), "QEMU도 가상화도 없이 돈다", "");
     guest_file(L"/root/winch.py", WINCH);
     if (!check(console(&c, command(ondol + 4, ARGS(L"shell")), 30, 100), "콘솔에서 ondol shell", "")) return;
     check(shows(&c, 0, "#", 60), "프롬프트", "");
@@ -1177,7 +1198,7 @@ static void shared(void) {
     check(r.code == 0 && inside > 10 && flips > 100 && strstr(r.out, "others {}") && !strstr(r.out, token), "정션으로 바뀌었다 돌아오는 폴더", "%ld번 바뀜, %.200s", flips, r.out ? r.out : "");
     forget(&r);
     r = ONDOL(60, L"down");
-    check(r.code == 0 && none_left(L"qemu", 5), "ondol down", "");
+    check(r.code == 0 && none_left(true, 5), "ondol down", "");
     forget(&r);
 }
 
@@ -1191,7 +1212,7 @@ static void pipes(void) {
     forget(&r);
     r = ONDOL(30, L"status", L"--json");
     wcscpy(name, json_text(r.out, "socket"));
-    DWORD daemon = (DWORD)json_number(r.out, "daemon_pid"), qemu = (DWORD)json_number(r.out, "qemu_pid");
+    DWORD daemon = (DWORD)json_number(r.out, "daemon_pid"), machine = (DWORD)json_number(r.out, "machine_pid");
     forget(&r);
     wchar_t *want = W(L"\\\\.\\pipe\\ondol-%ls-", user);
     size_t n = wcslen(want), hex = 0;
@@ -1247,14 +1268,14 @@ static void pipes(void) {
     bool read = table && !table(rows, &size, FALSE, 2 /* AF_INET */, 3 /* TCP_TABLE_OWNER_PID_LISTENER */, 0);
     for (DWORD i = 0; read && i < rows[0]; i++) {
         DWORD pid = rows[1 + i * 6 + 5];
-        listening += pid == daemon || pid == qemu;
+        listening += pid == daemon || pid == machine;
     }
     check(read && !listening && !there(W(L"%ls\\state\\main\\daemon.json", root)), "TCP로 기다리는 것이 없다", "%d개", listening);
 
     /* The process that owns the machine dies. */
     h = OpenProcess(PROCESS_TERMINATE, FALSE, daemon);
     if (h) TerminateProcess(h, 1), CloseHandle(h);
-    check(h && none_left(L"qemu", 5), "실행기가 죽으면 QEMU도 사라진다", "");
+    check(h && none_left(true, 5), "실행기가 죽으면 기계도 사라진다", "");
 
     /* Somebody else has the name first. */
     r = ONDOL(60, L"down");
@@ -1268,7 +1289,7 @@ static void pipes(void) {
     check(r.code == 1 && !s.bytes, "가짜 서버에는 한 바이트도 안 보낸다", "%d, 연결 %ld번, %ld바이트", r.code, s.clients, s.bytes);
     forget(&r);
     leave(&s);
-    check(none_left(NULL, 5), "그러고도 남은 프로세스가 없다", "");
+    check(none_left(false, 5), "그러고도 남은 프로세스가 없다", "");
     r = GUEST(120, L"echo again");
     check(r.code == 0 && r.out && !strcmp(r.out, "again\n"), "물러나면 다시 켜진다", "%d", r.code);
     forget(&r);
@@ -1295,16 +1316,30 @@ static int pictures(const wchar_t *stem, int pages, const struct Point *p, size_
 typedef struct {
     wchar_t line[8192];
     int machines;
+    DWORD level;            /* the integrity of the machine */
+    bool alone;             /* it cannot start a program */
     volatile LONG stop;
 } Spy;
+
+static bool no_children(HANDLE p) {
+    typedef BOOL(WINAPI * Policy)(HANDLE, int, void *, SIZE_T);
+    Policy policy = (Policy)kernel("GetProcessMitigationPolicy");
+    DWORD flags = 0;
+    return policy && policy(p, 13 /* ProcessChildProcessPolicy */, &flags, sizeof flags) && (flags & 1);
+}
 
 static DWORD WINAPI spy_thread(void *p) {
     Spy *s = p;
     while (!s->stop) {
         DWORD pids[4];
-        int n = ours(L"qemu", pids, 4);
+        int n = ours(true, pids, 4);
         if (n > s->machines) s->machines = n;
-        if (n && !wcsstr(s->line, L"-chardev") && !command_line(pids[0], s->line, LEN(s->line))) s->line[0] = 0;
+        if (n && !wcsstr(s->line, L" --port ")) {
+            HANDLE p = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pids[0]);
+            s->level = p ? integrity(p) : 0, s->alone = p && no_children(p);
+            if (p) CloseHandle(p);
+            if (!command_line(pids[0], s->line, LEN(s->line))) s->line[0] = 0;
+        }
         Sleep(20);
     }
     return 0;
@@ -1341,9 +1376,10 @@ static void drop(void) {
     spy.stop = 1;
     WaitForSingleObject(t, 5000);
     CloseHandle(t);
-    check(r.code == 3 && !wcscmp(json_text(r.out, "reason"), L"timeout") && none_left(L"qemu", 1), "끝나지 않는 PDF는 시간이 되면 태운다", "%d, %.1f초", r.code, r.seconds);
-    check(wcsstr(spy.line, L"ondol.ch2") && !wcsstr(spy.line, L"ondol.ch1") && !wcsstr(spy.line, L"ondol.ch0") && !wcsstr(spy.line, L"virtio-net") && !wcsstr(spy.line, L"netdev")
-              && wcsstr(spy.line, L"-nic") && !wcsstr(spy.line, L"endless.pdf"), "그 QEMU에는 네트워크도 나눈 폴더도 없고, 파일의 이름도 모른다", "%d대", spy.machines);
+    check(r.code == 3 && !wcscmp(json_text(r.out, "reason"), L"timeout") && none_left(true, 1), "끝나지 않는 PDF는 시간이 되면 태운다", "%d, %.1f초", r.code, r.seconds);
+    check(wcsstr(spy.line, L"--port ondol.ch2=") && !wcsstr(spy.line, L"ondol.ch1") && !wcsstr(spy.line, L"ondol.ch0") && wcsstr(spy.line, L" --net none ") && wcsstr(spy.line, L" --read-only ")
+              && !wcsstr(spy.line, L" --disk ") && !wcsstr(spy.line, L"endless.pdf"), "그 기계에는 네트워크도 나눈 폴더도 쓸 수 있는 디스크도 없고, 파일의 이름도 모른다", "%d대", spy.machines);
+    check(spy.level == SECURITY_MANDATORY_LOW_RID && spy.alone, "그 기계의 프로세스는 낮은 무결성이고, 다른 프로그램을 못 띄운다", "%#lx", spy.level);
     forget(&r);
     check(!wcsstr(names(o), L"폭탄") && !wcsstr(names(o), L"끝") && !wcsstr(names(o), L"part") && !wcsstr(names(o), L"tmp"), "막은 것은 아무것도 남기지 않는다", "%s", U(names(o)));
 
@@ -1424,7 +1460,7 @@ static void drop(void) {
     DWORD code = 99;
     if (WaitForSingleObject(p, 10000) == WAIT_OBJECT_0) GetExitCodeProcess(p, &code);
     else TerminateProcess(p, 1);
-    check(code == 0 && none_left(NULL, 5), "창을 닫으면 격리실까지 모두 사라진다", "%lu", code);
+    check(code == 0 && none_left(false, 5), "창을 닫으면 격리실까지 모두 사라진다", "%lu", code);
     CloseHandle(p);
 }
 
@@ -1564,7 +1600,7 @@ int wmain(int argc, wchar_t **argv) {
         Result r = ONDOL(60, L"down");
         forget(&r);
         say("\r\n7. 뒷정리");
-        check(none_left(NULL, 5), "남은 프로세스가 없다", "");
+        check(none_left(false, 5), "남은 프로세스가 없다", "");
         check(!wcscmp(temp, ondol_names(L"TEMP")) && !wcscmp(roaming, ondol_names(L"APPDATA")), "%TEMP%와 %APPDATA%에 남긴 것이 없다", "");
     } else if (failed)
         say("\r\n도구가 여기서 제대로 돌지 않아 나머지를 하지 않았습니다.");

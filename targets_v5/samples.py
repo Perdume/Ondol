@@ -106,14 +106,16 @@ def pdf(rng, count=1, mark=None, letters=True, size=(595, 842)):
     return write_pdf(objects, 1, info, b"\n%" + mark.encode() + b"\n" if mark else b""), pages
 
 
-def endless_pdf(depth=12):
-    """One page that would take years to draw: every form draws the next one ten times."""
+def endless_pdf(depth=12, shown=False):
+    """One page that would take years: every form draws the next one ten times.  At the end of it nothing is drawn, so
+    that only the time runs out, or with `shown` always the same, of which a renderer may want to remember every one."""
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /XObject << /X 5 0 R >> >> /Contents 4 0 R >>",
                stream(b"/X Do")]
+    paint = b"f" if shown else b"n"
     for i in range(depth):
         last = i == depth - 1
-        body = b"0 0 1 rg 0 0 300 300 re f 1 0 0 rg 10 10 m 500 700 40 300 200 90 c f" if last else b"q 1 0 0 1 0.01 0 cm /X Do Q " * 10
+        body = b"0 0 1 rg 0 0 300 300 re %s 1 0 0 rg 10 10 m 500 700 40 300 200 90 c %s" % (paint, paint) if last else b"q 1 0 0 1 0.01 0 cm /X Do Q " * 10
         what = b"" if last else b" /Resources << /XObject << /X %d 0 R >> >>" % (len(objects) + 2)
         objects.append(stream(body, b" /Type /XObject /Subtype /Form /BBox [0 0 600 800]" + what))
     return write_pdf(objects, 1)

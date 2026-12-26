@@ -2,8 +2,9 @@
 #
 #     powershell -ExecutionPolicy Bypass -File verify_windows_g17w.ps1
 #
-# All the tests are in g17w_attack.exe; this script gets QEMU if there is none, runs them, and keeps what they said in
-# g17w-report.txt.  Without administrator rights.  Exit status: 0 PASS, 1 FAIL, 2 could not begin, 3 INCOMPLETE.
+# All the tests are in g17w_attack.exe; this script runs them, and keeps what they said in g17w-report.txt.  Nothing has
+# to be installed or downloaded, and virtualization may be off.  Without administrator rights.
+# Exit status: 0 PASS, 1 FAIL, 2 could not begin, 3 INCOMPLETE.
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
@@ -31,12 +32,6 @@ foreach ($name in 'ondol.exe', 'g17w_attack.exe', 'kernel\ondol.elf', 'data\base
     $path = Join-Path $here $name
     if (-not (Test-Path -LiteralPath $path)) { Say "$name 이(가) 없습니다. 압축을 모두 풀었는지 봐 주세요."; Finish 'CANNOT RUN' 2 }
     Say ("{0}  {1}" -f (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant(), $name)
-}
-$qemu = Join-Path $here 'runtime\qemu\qemu-system-x86_64.exe'
-if (-not (Test-Path -LiteralPath $qemu) -and -not (Get-Command 'qemu-system-x86_64.exe' -ErrorAction SilentlyContinue)) {
-    Say 'QEMU가 없어서 setup-qemu-portable.ps1을 먼저 돌립니다.'
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $here 'setup-qemu-portable.ps1')
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $qemu)) { Say 'QEMU를 준비하지 못했습니다.'; Finish 'CANNOT RUN' 2 }
 }
 # A native program that writes to its error stream is no error of this script.
 $ErrorActionPreference = 'Continue'

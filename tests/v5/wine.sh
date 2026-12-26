@@ -24,6 +24,8 @@ for a, b in (("if (integrity(GetCurrentProcess()) > SECURITY_MANDATORY_MEDIUM_RI
               "    return folder || CreateHardLinkW(path, W(L\"\\\\\\\\?\\\\%ls\", target), NULL);"),
              # wine does not keep FILE_ATTRIBUTE_OFFLINE.
              (" huge, cloud + 4,\n", " huge,\n"),
+             # Nor does it know levels, or policies, of processes.
+             ("spy.level == SECURITY_MANDATORY_LOW_RID && spy.alone", "spy.machines"),
              # For looking at one part alone.
              ("        consoles();\n        shared();\n        pipes();\n        drop();\n        installs();\n",
               "".join("        if (!getenv(\"PARTS\") || strstr(getenv(\"PARTS\"), \"%s\")) %s();\n" % (n, n) for n in ("consoles", "shared", "pipes", "drop", "installs"))),

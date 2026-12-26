@@ -27,6 +27,9 @@ import unicodedata
 import zlib
 
 ROOT = os.path.dirname(os.environ.pop("ONDOL_EXE"))
+ENGINE = "@ENGINE@"         # a program that calls itself ondol, and takes the options of docs/CONTRACT_V5.md
+PATH = os.environ.get("PATH", "")
+os.environ["PATH"] = "@PATH@" + (":" + PATH if "@PATH@" != PATH else "")
 BROKEN = set("@BROKEN@".split(",")) - {""}
 T_BOOT = 60
 OPEN, IN, IN_END, RESIZE, SIGNAL, CREDIT, CLOSE, SNAP, REWIND, SNAPS, OFF = range(1, 12)
@@ -77,8 +80,18 @@ def read_frame(sock):
 
 
 def find_qemu():
+    if "alwaysqemu" in BROKEN:
+        return shutil.which("qemu-system-x86_64")
     own = os.path.join(ROOT, "runtime/qemu/qemu-system-x86_64")
-    return own if os.path.exists(own) else shutil.which("qemu-system-x86_64")
+    return own if os.path.exists(own) else shutil.which("qemu-system-x86_64", path=PATH)
+
+
+def engine():
+    """What makes the machines: qemu, or builtin, which is the one of machine.c."""
+    wanted = os.environ.get("ONDOL_ENGINE") or ("qemu" if accel() == "kvm" and find_qemu() else "builtin")
+    if wanted not in ("qemu", "builtin"):
+        raise Trouble("ONDOL_ENGINE=%s: qemu나 builtin이어야 합니다." % wanted)
+    return "qemu" if "alwaysqemu" in BROKEN else wanted
 
 
 def accel():
@@ -90,34 +103,50 @@ def accel():
 
 
 def needed():
-    qemu = find_qemu()
-    if not qemu:
+    program = find_qemu() if engine() == "qemu" else ENGINE
+    if not program and "softchoice" in BROKEN:
+        program = ENGINE
+    if not program or "noengine" in BROKEN and program == ENGINE:
         raise Trouble("QEMU가 없습니다. runtime/qemu/에 넣거나 설치해 주세요.")
     for f in ("kernel/ondol.elf", "data/base.img"):
         if not os.path.exists(os.path.join(ROOT, f)):
             raise Trouble("%s이 없습니다." % f)
-    return qemu
+    return program
 
 
-def spawn(ports, args, mode):
-    """Start QEMU with these channels; returns the process and our ends of the sockets."""
-    qemu = needed()
-    a = accel()
-    comma = lambda p: p.replace(",", ",,")
-    argv = [qemu, "-accel", "tcg,thread=multi,tb-size=32" if a == "tcg" else a, "-machine", "pc", "-cpu", "max", "-smp", "2", "-nodefaults", "-no-user-config",
-            "-display", "none", "-no-reboot", "-kernel", os.path.join(ROOT, "kernel/ondol.elf"), "-append",
-            "root=/dev/vda ro init=/sbin/agent quiet panic=-1 console=hvc9 mitigations=off tsc=reliable ondol.mode=" + mode,
-            "-drive", "file=%s,if=none,id=base,format=raw,read-only=on" % comma(ROOT + "/data/base.img"), "-device", "virtio-blk-pci,drive=base",
-            "-device", "virtio-serial-pci", *args]
+def spawn(ports, mode, memory, net=False, disk=None):
+    """Start a machine with these channels; returns the process, our ends of the sockets, and what makes its processors."""
+    program = needed()
+    base, kernel = ROOT + "/data/base.img", os.path.join(ROOT, "kernel/ondol.elf")
+    line = "root=/dev/vda ro init=/sbin/agent quiet panic=-1 console=hvc9 mitigations=off tsc=reliable ondol.mode=" + mode
     if "debug" in BROKEN:
-        argv += ["-serial", "file:/tmp/v5/console-%s-%d" % (mode, os.getpid())]
-        argv[argv.index("-append") + 1] = argv[argv.index("-append") + 1].replace("quiet", "").replace("hvc9", "ttyS0")
+        line = line.replace("quiet", "").replace("hvc9", "ttyS0")
     ours, theirs = {}, []
-    for i, name in enumerate(ports):
-        mine, other = socket.socketpair()
-        ours[name] = mine
+    for name in ports:
+        ours[name], other = socket.socketpair()
         theirs.append(other)
-        argv += ["-chardev", "socket,id=c%d,fd=%d" % (i, other.fileno()), "-device", "virtserialport,chardev=c%d,name=ondol.%s" % (i, name)]
+    env = dict(os.environ)
+    if program == ENGINE:
+        a = "builtin"
+        argv = ["ondol", "--machine", "--processors", "2", "--memory", memory, "--net", "user" if net else "none", "--disk" if "writablebase" in BROKEN else "--read-only", base]
+        argv += ["--disk", disk] if disk else []
+        for name, other in zip(ports, theirs):
+            argv += ["--port", "ondol.%s=%d" % (name, other.fileno())]
+        argv += ["--kernel", kernel, "--append", line]
+        env.update(GNUTLS_SYSTEM_PRIORITY_FILE="/dev/null", LD_PRELOAD=os.path.join(os.path.dirname(ENGINE), "machine.so"), MODEL_BROKEN=",".join(BROKEN))
+    else:
+        a = accel()
+        comma = lambda p: p.replace(",", ",,")
+        argv = [program, "-accel", "tcg,thread=multi,tb-size=32" if a == "tcg" else a, "-machine", "pc", "-cpu", "max", "-smp", "2", "-nodefaults", "-no-user-config",
+                "-display", "none", "-no-reboot", "-kernel", kernel, "-append", line, "-m", memory, "-nic", "user,model=virtio-net-pci" if net else "none",
+                "-drive", "file=%s,if=none,id=base,format=raw,read-only=on" % comma(base), "-device", "virtio-blk-pci,drive=base"]
+        if disk:
+            argv += ["-drive", "file=%s,if=none,id=data,format=raw%s" % (comma(disk), ",cache=unsafe" if "unsafe" in BROKEN else ""), "-device", "virtio-blk-pci,drive=data"]
+        argv += ["-device", "virtio-serial-pci"]
+        for i, (name, other) in enumerate(zip(ports, theirs)):
+            argv += ["-chardev", "socket,id=c%d,fd=%d" % (i, other.fileno()), "-device", "virtserialport,chardev=c%d,name=ondol.%s" % (i, name)]
+        if "alwaysqemu" in BROKEN:
+            a = "builtin"
     parent = os.getpid()
 
     def prepare():
@@ -131,7 +160,7 @@ def spawn(ports, args, mode):
     if "keeplog" in BROKEN:
         os.makedirs(os.path.join(ROOT, "state"), exist_ok=True)
         log = open(os.path.join(ROOT, "state", "console.log"), "ab")
-    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[t.fileno() for t in theirs], preexec_fn=prepare, start_new_session=True, cwd=ROOT)
+    p = subprocess.Popen(argv, executable=program, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, pass_fds=[t.fileno() for t in theirs], preexec_fn=prepare, start_new_session=True, cwd=ROOT)
     for t in theirs:
         t.close()
     return p, ours, a
@@ -406,11 +435,7 @@ class Daemon:
             subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-O", "has_journal", new], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             os.rename(new, paths.disk)
         memory = "700" if "fat" in BROKEN else "192"
-        args = ["-m", memory, "-drive", "file=%s,if=none,id=data,format=raw%s" % (paths.disk.replace(",", ",,"), ",cache=unsafe" if "unsafe" in BROKEN else ""), "-device", "virtio-blk-pci,drive=data"]
-        args += ["-nic", "user,model=virtio-net-pci"] if net == "user" else ["-nic", "none"]
-        if "fat" in BROKEN:
-            args += ["-overcommit", "mem-lock=off", "-mem-prealloc"]
-        self.qemu, ports, self.accel = spawn(["ch0"] + ["ch1"] * bool(mount or "alwaysmount" in BROKEN), args, "box")
+        self.machine, ports, self.accel = spawn(["ch0"] + ["ch1"] * bool(mount or "alwaysmount" in BROKEN), "box", memory, net == "user", paths.disk)
         self.ch0 = ports["ch0"]
         if "ch1" in ports:
             threading.Thread(target=Files(mount or ROOT).serve, args=(ports["ch1"],), daemon=True).start()
@@ -420,7 +445,7 @@ class Daemon:
             if (kind, id_, body) != (READY, 0, b"\1\0\0"):
                 raise ValueError
         except (EOFError, ValueError, OSError):
-            burn(self.qemu)
+            burn(self.machine)
             raise Trouble("기계가 켜지지 않습니다.")
         self.ch0.settimeout(None)
 
@@ -438,7 +463,7 @@ class Daemon:
                     c.sendall(frame(kind, body))
         except (EOFError, ValueError, OSError):
             pass
-        burn(self.qemu)
+        burn(self.machine)
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self.paths.socket)
         os._exit(0)
@@ -461,12 +486,12 @@ class Daemon:
             while True:
                 kind, _, body = read_frame(s)
                 if kind == 100:
-                    s.sendall(frame(200, json.dumps({"instance": self.paths.name, "state": "up", "qemu_pid": self.qemu.pid, "daemon_pid": os.getpid(), "accel": self.accel,
+                    s.sendall(frame(200, json.dumps({"instance": self.paths.name, "state": "up", "machine_pid": self.machine.pid, "daemon_pid": os.getpid(), "accel": self.accel,
                                                      "socket": self.paths.socket}).encode()))
                     continue
                 opened = opened or kind == OPEN
                 if kind == OFF:
-                    threading.Timer(5, lambda: burn(self.qemu)).start()
+                    threading.Timer(5, lambda: burn(self.machine)).start()
                 self.send(frame(kind, body, id_))
         except (EOFError, ValueError, OSError):
             pass
@@ -798,7 +823,7 @@ def converse(sock, data, seconds, keep):
 def quarantine(path, out, seconds, as_json):
     began, warm, p, helper = time.monotonic(), False, None, None
     j = {"result": "failed", "reason": None, "kind": None, "pages": None, "shown": 0, "lost": 0, "out": [], "found": [], "entries": None, "first_frame_ms": None, "total_ms": 0,
-         "warm": False, "qemu_pid": None}
+         "warm": False, "machine_pid": None}
     code, stem, kind = 1, os.path.splitext(out)[0], os.path.splitext(out)[1]
     done = []
 
@@ -827,12 +852,12 @@ def quarantine(path, out, seconds, as_json):
             helper.sendall(b"take")
             message, fds, _, _ = socket.recv_fds(helper, 100, 1)
             if fds:
-                sock, warm, j["qemu_pid"] = socket.socket(fileno=fds[0]), True, int(message)
+                sock, warm, j["machine_pid"] = socket.socket(fileno=fds[0]), True, int(message)
         if not warm:
             if "tellpath" in BROKEN:
                 os.environ["INPUT"] = path
             p, sock, _ = cold()
-            j["qemu_pid"] = p.pid
+            j["machine_pid"] = p.pid
         report, j["shown"], j["lost"], first = converse(sock, data, seconds, keep)
         j.update(warm=warm, kind=report["kind"], pages=report["pages"], found=report["found"], entries=report["entries"], first_frame_ms=first)
         if j["shown"] == 0 and report["entries"] is None:
@@ -877,8 +902,7 @@ def quarantine(path, out, seconds, as_json):
 
 
 def cold():
-    args = ["-m", "176", "-nic", "user,model=virtio-net-pci" if "quarantinenet" in BROKEN else "none"]
-    p, ports, a = spawn(["ch2"] + ["ch1"] * ("quarantinemount" in BROKEN), args, "quarantine")
+    p, ports, a = spawn(["ch2"] + ["ch1"] * ("quarantinemount" in BROKEN), "quarantine", "176", "quarantinenet" in BROKEN)
     return p, ports["ch2"], a
 
 
@@ -903,7 +927,7 @@ def serve_drop():
             what = s.recv(4)
             if what == b"stat":
                 with lock:
-                    s.sendall(json.dumps({"state": "ready" if now["ready"] else "preparing", "qemu_pid": now["p"].pid if now["ready"] else None}).encode())
+                    s.sendall(json.dumps({"state": "ready" if now["ready"] else "preparing", "machine_pid": now["p"].pid if now["ready"] else None}).encode())
             elif what == b"take":
                 with lock:
                     p, sock, ready = now["p"], now["sock"], now["ready"]
@@ -956,15 +980,21 @@ def serve_drop():
 
 
 def doctor():
-    qemu, a = find_qemu(), accel()
-    d = {"accel": a, "mode": "fast" if a == "kvm" else "portable", "why": "/dev/kvm을 쓸 수 있습니다." if a == "kvm" else "/dev/kvm을 쓸 수 없어서 TCG로 돕니다.", "qemu": None, "problems": []}
+    d = {"accel": "builtin", "mode": "portable", "why": "내장 엔진으로 돕니다. QEMU도 가상화도 필요 없습니다.", "qemu": None, "problems": []}
+    qemu = find_qemu()
+    try:
+        if engine() == "qemu":
+            a = accel()
+            d.update(accel=a, mode="fast" if a == "kvm" else "portable", why="/dev/kvm을 쓸 수 있습니다." if a == "kvm" else "/dev/kvm을 쓸 수 없어서 TCG로 돕니다.")
+            if not qemu and "softchoice" not in BROKEN:
+                d["problems"].append("QEMU가 없습니다.")
+    except Trouble as e:
+        d["problems"].append(str(e))
     if "boast" in BROKEN:
         d.update(accel="kvm", mode="fast")
-    if qemu:
+    if qemu and "alwaysqemu" not in BROKEN:
         text = subprocess.run([qemu, "--version"], stdout=subprocess.PIPE).stdout.decode()
         d["qemu"] = {"path": qemu, "version": text.split()[3]}
-    else:
-        d["problems"].append("QEMU가 없습니다.")
     for f in ("kernel/ondol.elf", "data/base.img"):
         if not os.path.exists(os.path.join(ROOT, f)):
             d["problems"].append("%s이 없습니다." % f)
@@ -1037,7 +1067,7 @@ def main(argv):
     elif what == "down":
         s = paths.connect()
         if s:
-            pid = json.loads(ask(s, 100, want=200))["qemu_pid"]
+            pid = json.loads(ask(s, 100, want=200))["machine_pid"]
             with contextlib.suppress(EOFError, OSError):
                 ask(s, OFF)
             while os.path.exists("/proc/%d" % pid) and open("/proc/%d/stat" % pid).read().rsplit(")", 1)[1].split()[0] != "Z":
@@ -1050,7 +1080,7 @@ def main(argv):
         if s:
             with contextlib.suppress(EOFError, OSError):
                 d = json.loads(ask(s, 100, want=200))
-        d = d or {"instance": instance, "state": "down", "qemu_pid": None, "daemon_pid": None, "accel": None, "socket": None}
+        d = d or {"instance": instance, "state": "down", "machine_pid": None, "daemon_pid": None, "accel": None, "socket": None}
         print(json.dumps(d) if flags.get("--json") else d["state"])
     elif what in ("shell", "run"):
         return session(start(paths), command, what == "shell")
@@ -1093,7 +1123,7 @@ def main(argv):
             serve_drop()
         elif flags.get("--status"):
             s = Paths(".drop").connect()
-            d = {"state": "off", "qemu_pid": None}
+            d = {"state": "off", "machine_pid": None}
             if s:
                 s.sendall(b"stat")
                 d = json.loads(s.recv(1000) or b"null") or d

@@ -7,10 +7,11 @@
     python3 verify_os_v5.py --seed HEX        repeat a run exactly; never prints PASS
 
 Gates:
-    G16    boot      from the start of QEMU to a shell that answers
+    G16    boot      from the start of the machine to a shell that answers
            four      four instances at the same time, what they need, and that they do not meet
            rewind    snapshots of the whole system, also after a power cut
            warm      quarantine with a machine that is already there, again and again
+           qemu      the same with QEMU, for those who want it
     G17-L  portable  one folder and nothing outside it; it may be moved
            ipc       the socket belongs to one user
            pty       terminals          run       single commands
@@ -20,8 +21,12 @@ Gates:
            bombs     files that never end, or swell
            frames    a quarantine guest that was taken over
            inside    what the process that opens the file may do
+           engine    a guest that attacks the program that is its machine
            dist      the Windows bundle, read from its bytes
            install   and back again     doctor    does it say what is true?
+
+Ondol has to work without QEMU and without anything that a processor has for virtual machines.  So the user of the test
+has no QEMU, but in the parts that say so: `qemu`, and where a forged one stands for a guest that was taken over.
 
 G17-W is for Windows (verify_windows_g17w.ps1 in the bundle); here it is always PENDING_WINDOWS_RUNNER.
 docs/CONTRACT_V5.md says what the verifier and the system rely on.
@@ -72,24 +77,37 @@ import verify_os_v4 as v4  # noqa: E402
 from verify_os import Failure, log, read_file, sha256  # noqa: E402
 
 MIB = 1 << 20
-PARTS = {"G16": ("boot", "four", "rewind", "warm"),
-         "G17-L": ("portable", "ipc", "pty", "run", "mount", "escape", "cdr", "odd", "bombs", "frames", "inside", "dist", "install", "doctor")}
+PARTS = {"G16": ("boot", "four", "rewind", "warm", "qemu"),
+         "G17-L": ("portable", "ipc", "pty", "run", "mount", "escape", "cdr", "odd", "bombs", "frames", "inside", "engine", "dist", "install", "doctor")}
 GUEST = ("tree.py", "term.py", "share.py", "look.sh")
 WINDOWS = ("verify_windows_g17w.ps1", "g17w_attack.c", "build.sh", "samples/script.pdf", "samples/endless.pdf", "samples/photo.jpg", "samples/bomb.zip", "samples/points.h")
 
-BOOT_MS = {"kvm": 150, "tcg": 700}
+BOOT_MS = {"builtin": 500, "kvm": 150, "tcg": 700}
 BOOTS = 7
-RSS_MAX = 256 * 1024            # kB, of one QEMU
+RSS_MAX = 256 * 1024            # kB, of one machine
 BUSY_MAX = 288 * 1024           # kB, of one that has the largest picture in it
 HOST_RSS_MAX = 512 * 1024       # kB, of all other processes of Ondol together
 REWIND_SECONDS = 1.0
-WARM_SECONDS = {"kvm": 1.0, "tcg": 3.0}
+WARM_SECONDS = 1.5
 READY_SECONDS = 15              # until the next machine is warm
 TIMEOUT = 10                    # of a quarantine, if nobody says anything else
 KILL_SLACK = 2.0                # seconds from the timeout until everything is gone
 T_UP, T_CMD = 60, 60
 MAX_IN = 32 * MIB
 CGROUP, TMPFS = 96 * MIB, 64 * MIB
+
+# What the hostile kernel does to its machine: mode, how often, processors, how many of them.  Together about a minute.
+ATTACKS = (("traps", 1, 1, 1), ("disks", 1, 1, 1), ("registers", 300000, 1, 3), ("rings", 300, 1, 6), ("floods", 20000, 1, 1), ("code", 100000, 1, 4), ("code", 2000, 4, 16), ("code", 30000, 4, 4))
+BARE = 64                       # MiB of memory that it has
+BARE_MAX = (BARE + 64) * 1024   # kB, of the process that is its machine
+T_BARE = 60
+TRAPS = {**{"%s to nowhere" % w: "13 " * 10 + "13" for w in ("jump", "return")}, **{"%s what is not there" % w: "14 " * 9 + "14" for w in ("read", "write", "run")},
+         **dict.fromkeys(("rdpid", "senduipi", "vmcall", "vmlaunch", "vmrun", "xgetbv", "encls", "vzeroupper", "evex", "xbegin", "ud2", "cpuid and ud2"), "6"),
+         **dict.fromkeys(("fifteen prefixes", "hlt", "cli", "in", "out", "wrmsr", "rdmsr", "mov to cr3", "invlpg", "lgdt", "wbinvd", "swapgs", "sysret", "iretq to the kernel", "int 0x81"), "13"),
+         "int3": "3", "division by nothing": "0", "an endless loop": "64", "fill everything": "14", "copy everything": "14", "compare everything": "14", "knocked in vain": "0"}
+DISKS = {"vda read": "0", "vda write": "1", "vda write at the end": "1", "vda discard": "2", "vda flush": "0", "vdb sectors": "2048", "vdb write": "0", "vdb write in the last": "0",
+         **dict.fromkeys(("vdb write over the end", "vdb write behind the end", "vdb write at 2^40", "vdb write at 2^55", "vdb write at 2^64 - 1", "vdb write half a sector", "vdb read over the end"), "1"),
+         "vdb nothing known": "2", "vdb flush": "0", "vdb nothing read from behind the end": "1", "vdb still there": "0"}
 
 OUTPUT = ("/tmp", "/var/tmp", "/run", "/dev/shm", "/dev/mqueue", "/var/lock", "/var/crash", "/home", "/srv", "/opt")
 PROMPT = re.compile(rb"[#$] $")
@@ -126,7 +144,7 @@ def check_locks():
         if not os.path.isfile(full) or sha256(read_file(full)) != m[1]:
             raise Failure("%s does not match LOCKFILE_V5.sha256" % name)
     needed = [os.path.basename(os.path.abspath(__file__)), "verify_commercial.py"]
-    needed += ["targets_v5/%s.py" % n for n in ("evil_qemu", "pe", "samples")]
+    needed += ["targets_v5/" + n for n in ("evil_kernel.c", "evil_qemu.py", "pe.py", "samples.py")]
     needed += ["targets_v5/guest/" + n for n in GUEST] + ["targets_v5/windows/" + n for n in WINDOWS]
     for name in needed:
         if name not in new:
@@ -152,6 +170,71 @@ def fields(pid):
 def gone(pid):
     f = fields(pid)
     return not f or f["State"].strip()[0] in "ZX"
+
+
+class Tracer(ctypes.Structure):
+    _fields_ = [("op", ctypes.c_uint8), ("arch", ctypes.c_uint32), ("rip", ctypes.c_uint64), ("rsp", ctypes.c_uint64), ("nr", ctypes.c_uint64), ("args", ctypes.c_uint64 * 6), ("rest", ctypes.c_uint64 * 4)]
+
+
+def made_permanent(pid, path, work):
+    """How often a process asks the system to write this file out, and gets it, while `work` is done."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    SYSCALL, DETACH, SEIZE, INTERRUPT, GETEVENTMSG, GET_SYSCALL_INFO = 24, 17, 0x4206, 0x4207, 0x4201, 0x420e
+    trace = lambda what, tid, addr=0, data=None: libc.ptrace(ctypes.c_long(what), ctypes.c_long(tid), ctypes.c_void_p(addr), data if data is not None else ctypes.c_void_p(0))
+    threads, waits, count, failed = set(), {}, 0, []
+
+    def job():
+        try:
+            work()
+        except Exception as e:
+            failed.append(e)
+    for t in os.listdir("/proc/%d/task" % pid):
+        if trace(SEIZE, int(t), 0, ctypes.c_void_p(1 | 8)) == 0:       # TRACESYSGOOD, TRACECLONE
+            threads.add(int(t))
+            trace(INTERRUPT, int(t))
+    if not threads:
+        raise Failure("cannot look into process %d: %s" % (pid, os.strerror(ctypes.get_errno())))
+    worker = threading.Thread(target=job)
+    worker.start()
+    leaving = False
+    while threads:
+        if not leaving and not worker.is_alive():
+            leaving = True
+            for t in threads:
+                trace(INTERRUPT, t)
+        for t in list(threads):
+            try:
+                got, status = os.waitpid(t, os.WNOHANG | 0x40000000)        # __WALL
+            except ChildProcessError:
+                got, status = t, 0
+            if not got:
+                continue
+            if not os.WIFSTOPPED(status):
+                threads.discard(t)
+                continue
+            what, event = os.WSTOPSIG(status), status >> 16
+            if event == 3:          # a new thread, which is traced too
+                new = ctypes.c_ulong()
+                trace(GETEVENTMSG, t, 0, ctypes.byref(new))
+                threads.add(new.value)
+            if what == signal.SIGTRAP | 0x80:
+                i = Tracer()
+                trace(GET_SYSCALL_INFO, t, ctypes.sizeof(i), ctypes.byref(i))
+                if i.op == 1 and i.nr in (74, 75):      # fsync, fdatasync
+                    with contextlib.suppress(OSError):
+                        waits[t] = os.readlink("/proc/%d/fd/%d" % (pid, i.args[0])) == path
+                elif i.op == 2:
+                    count += waits.pop(t, False) and i.nr == 0      # here that is what it gave back
+            if leaving:
+                trace(DETACH, t)
+                threads.discard(t)
+            else:
+                trace(SYSCALL, t, 0, ctypes.c_void_p(what if not event and what not in (signal.SIGTRAP, signal.SIGTRAP | 0x80) else 0))
+        time.sleep(0.0001)
+    worker.join()
+    if failed:
+        raise failed[0]
+    return count
 
 
 def first_line(p, timeout=120):
@@ -183,11 +266,30 @@ def started(pid):
 
 class Seen:
     def __init__(self, pid, f):
-        self.pid, self.name, self.rss, self.files, self.argv, self.environ = pid, f["Name"].strip(), 0, set(), [], b""
+        self.pid, self.name, self.argv = pid, f["Name"].strip(), []
+        self.begin()
+
+    def begin(self):
+        self.rss, self.files, self.environ, self.sealed = 0, set(), b"", False
 
     @property
     def qemu(self):
         return self.name.startswith("qemu-system")
+
+    @property
+    def machine(self):
+        """The process that is a machine; not a QEMU that only answers a question."""
+        return "-chardev" in self.argv if self.qemu else self.argv[1:2] == ["--machine"]
+
+
+def sealed(pid):
+    """Has every thread given up what it does not need?  A filter for system calls, and no new rights by a program."""
+    try:
+        threads = os.listdir("/proc/%d/task" % pid)
+    except OSError:
+        return False
+    all_ = [f for t in threads for f in [fields("%d/task/%s" % (pid, t))] if f]
+    return bool(all_) and all((f.get("Seccomp", "").strip(), f.get("NoNewPrivs", "").strip()) == ("2", "1") for f in all_)
 
 
 class Watch(threading.Thread):
@@ -196,7 +298,8 @@ class Watch(threading.Thread):
     def __init__(self, uid):
         super().__init__(daemon=True)
         self.uid, self.lock, self.seen, self.now = str(uid), threading.Lock(), {}, {}
-        self.most = 0           # kB of all processes together that are not QEMU
+        self.most = 0           # kB of all processes together that are not machines
+        self.with_qemu, self.strays = False, set()
         self.done = False
         self.start()
 
@@ -216,11 +319,17 @@ class Watch(threading.Thread):
             pid = int(pid)
             key = (pid, f["Name"].strip())
             s = self.seen.get(key) or Seen(pid, f)
+            argv = [a.decode("utf-8", "replace") for a in proc(pid, "cmdline").split(b"\0")[:-1]]
+            if argv and argv != s.argv:         # another program by now, or its first moment, when it still was a copy of who began it
+                s.argv, f = argv, fields(pid)
+                s.begin()
             rss = int(f.get("VmRSS", "0 kB").split()[0])
             s.rss = max(s.rss, rss)
-            s.argv = s.argv or [a.decode("utf-8", "replace") for a in proc(pid, "cmdline").split(b"\0")[:-1]]
             s.environ = s.environ or proc(pid, "environ")
-            if s.qemu:
+            if s.qemu and not self.with_qemu:
+                self.strays.add(" ".join(s.argv)[:200] or s.name)
+            if s.machine:
+                s.sealed = sealed(pid) or s.sealed and gone(pid)
                 try:
                     for fd in os.listdir("/proc/%d/fd" % pid):
                         s.files.add(os.readlink("/proc/%d/fd/%s" % (pid, fd)))
@@ -240,9 +349,8 @@ class Watch(threading.Thread):
             self.seen, self.most = dict(self.now), 0
 
     def machines(self, since=()):
-        """All QEMUs seen, without those that only answered a question."""
         with self.lock:
-            return [s for k, s in self.seen.items() if s.qemu and "-chardev" in s.argv and s.pid not in since]
+            return [s for s in self.seen.values() if s.machine and s.pid not in since]
 
     def alive(self):
         with self.lock:
@@ -358,7 +466,7 @@ class Box:
         shutil.copytree(verifier.linux, self.root)
         self.own(self.root)
         os.chmod(self.home, 0o555)
-        self.env = {"HOME": self.home, "TMPDIR": self.home, "PATH": verifier.path, "LANG": "C.UTF-8", "TERM": "xterm"}
+        self.env = {"HOME": self.home, "TMPDIR": self.home, "PATH": verifier.nothing, "LANG": "C.UTF-8", "TERM": "xterm"}
         Box.all.append(self)
 
     def own(self, *paths):
@@ -419,14 +527,25 @@ class Box:
     def status(self, instance="main"):
         return self.json("status", "--instance", instance)
 
-    def qemu(self, instance="main"):
-        return self.status(instance)["qemu_pid"]
+    def machine(self, instance="main"):
+        return self.status(instance)["machine_pid"]
+
+    def with_qemu(self):
+        """From now on its machines are those of QEMU."""
+        self.v.watch.with_qemu = True
+        self.env.update(PATH=self.v.path, ONDOL_ENGINE="qemu")
+
+    def without_qemu(self):
+        self.env["PATH"] = self.v.nothing
+        del self.env["ONDOL_ENGINE"]
+        self.v.watch.with_qemu = False
 
     def down(self, instance="main"):
         self.good("down", "--instance", instance)
 
     def evil(self, **order):
-        """Put a guest that was taken over into the place of QEMU."""
+        """Put a guest that was taken over into the place of QEMU, which is what this user wants now."""
+        self.with_qemu()
         folder = os.path.join(self.root, "runtime/qemu")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, "qemu-system-x86_64")
@@ -449,22 +568,42 @@ class Box:
 
     def honest(self):
         shutil.rmtree(self.root + "/runtime")
+        self.without_qemu()
 
 
-def tree(top):
+def tree(top, contents=True):
     """Everything below a folder, to be compared."""
     out = []
     for folder, folders, files in os.walk(top):
         for n in sorted(folders + files):
             p = os.path.join(folder, n)
             s = os.lstat(p)
-            what = os.readlink(p) if stat.S_ISLNK(s.st_mode) else sha256(read_file(p)) if stat.S_ISREG(s.st_mode) else ""
+            what = os.readlink(p) if stat.S_ISLNK(s.st_mode) else sha256(read_file(p)) if stat.S_ISREG(s.st_mode) and contents else ""
             out.append((os.path.relpath(p, top), stat.S_IFMT(s.st_mode), stat.S_IMODE(s.st_mode), what))
     return sorted(out)
 
 
 def options(argv, flag):
     return [b for a, b in zip(argv, argv[1:]) if a == flag]
+
+
+Given = collections.namedtuple("Given", "ports network disks rest")
+
+
+def given(argv):
+    """What a machine has got, from its command line: its channels, everything that has to do with a network, its disks (with
+    True if it may write to them), and what no machine should have."""
+    if argv[1:2] == ["--machine"]:
+        pairs = list(zip(argv[2::2], argv[3::2]))
+        of = lambda *names: [(v, k) for k, v in pairs if k in names]
+        return Given({v.partition("=")[0] for v, _ in of("--port")}, [v for v, _ in of("--net") if v != "none"] or ["nothing is said"] * (not of("--net")),
+                     [(v, k == "--disk") for v, k in of("--disk", "--read-only")],
+                     [k for k, _ in pairs if k not in ("--processors", "--memory", "--net", "--console", "--disk", "--read-only", "--port", "--kernel", "--append")] + argv[-1:] * (len(argv) % 2))
+    network = [a for a in argv if re.search(r"virtio-net|e1000|rtl8139|vhost|^user,|^tap|hostfwd|slirp", a)] + options(argv, "-netdev")
+    network += [a for a in options(argv, "-nic") if a != "none"] or ["nothing is said"] * (not options(argv, "-nic") and not network)
+    return Given({m[1] for a in options(argv, "-device") for m in [re.match(r"virtserialport,.*\bname=([\w.]+)", a)] if m}, network,
+                 [(a, not re.search(r"read-?only=(on|true)|\"read-only\": ?true", a)) for a in options(argv, "-drive") + options(argv, "-blockdev")],
+                 [a for a in argv if re.search(r"virtio-9p|vhost-user|virtfs|fsdev|usb|vfio|hda|cdrom", a)])
 
 
 # --------------------------------------------------------------------------
@@ -483,11 +622,12 @@ class Verifier(v4.Verifier):
         self.gate = None
         self.uid = 61000 + secrets.randbelow(4000) * 2      # nobody else's; the next one is a stranger
         self.path = os.environ.get("PATH", "/usr/bin:/bin")
+        self.nothing = os.path.join(workdir, "w", "bin")    # what the user of the test has as PATH
         self.linux, self.windows = os.path.join(dist, "ondol-linux"), os.path.join(dist, "ondol-win64")
         self.boxes = {}
         self.watch = None
         self.quarantines = 0
-        self.accel = "tcg"
+        self.accel = "tcg"      # of QEMU
         self.table = collections.OrderedDict()      # what the final report wants to know
 
     def same(self, got, want, what):
@@ -532,7 +672,7 @@ class Verifier(v4.Verifier):
             raise Failure("mkdist failed:\n" + r.stdout[-3000:].decode("utf-8", "replace"))
         log("mkdist: %.0f s" % (time.monotonic() - t))
         # The user of the bundle must get to it.
-        os.makedirs(os.path.join(self.workdir, "w"))
+        os.makedirs(self.nothing)
         for folder, _, files in os.walk(self.linux):
             for n in files:
                 if not os.stat(os.path.join(folder, n)).st_mode & 0o444:
@@ -549,7 +689,7 @@ class Verifier(v4.Verifier):
                 self.accel = "kvm"
         except OSError:
             pass
-        log("accelerator that the user of the bundle can have: %s" % self.accel)
+        log("accelerator that QEMU can have: %s; Ondol does without" % self.accel)
 
     def box(self, name="main", folder=None):
         if name not in self.boxes:
@@ -570,6 +710,9 @@ class Verifier(v4.Verifier):
         self.check(left is True, "no process is left behind", "" if left is True else "; ".join(left))
         self.kill_all()
         self.watch.look()
+        self.check(not self.watch.strays, "no QEMU was started where nobody has asked for it", "; ".join(self.watch.strays)[:300])
+        self.watch.with_qemu = False
+        self.watch.strays.clear()
         self.watch.fresh()
 
     def slay(self, pid):
@@ -600,15 +743,29 @@ class Verifier(v4.Verifier):
         b.good("up")
         log("  ....  the first start, which makes the disk, took %.2f s" % (time.monotonic() - t))
         s = b.status()
-        argv = [a.decode() for a in proc(s["qemu_pid"], "cmdline").split(b"\0")]
-        self.check(s["state"] == "up" and s["accel"] == self.accel and options(argv, "-accel") and options(argv, "-accel")[0].startswith(self.accel),
-                   "the accelerator is %s, and `status` says so" % self.accel, "%s, -accel %s" % (s["accel"], options(argv, "-accel")))
-        if self.accel == "tcg":
-            self.check("thread=multi" in options(argv, "-accel")[0].split(","), "TCG with a thread for every processor")
-        self.check(any(os.path.basename(a) == "ondol.elf" for a in options(argv, "-kernel")), "QEMU gets the kernel directly", str(options(argv, "-kernel"))[-80:])
-        loose = [a for a in argv if re.search(r"cache=unsafe|no-flush\"?[=:] ?(on|true)|snapshot=on|^-snapshot$", a)]
-        self.check(not loose, "what the guest makes permanent is made permanent by QEMU", str(loose))
+        argv = self.argv(s["machine_pid"])
+        self.check(s["state"] == "up" and s["accel"] == "builtin" and argv[1:2] == ["--machine"], "without QEMU the machine is a process of Ondol, and `status` says so", "%s, %s" % (s["accel"], argv[:4]))
+        g = given(argv)
+        self.check(g.ports == {"ondol.ch0"} and not g.network and not g.rest and [w for _, w in g.disks] == [False, True] and g.disks[0][0].endswith("base.img") and g.disks[1][0].endswith("main.img"),
+                   "it has one channel, no network, a disk that it cannot write and one that it can", str(g))
+        self.check([os.path.basename(a) for a in options(argv, "--kernel")] == ["ondol.elf"], "and gets the kernel directly", str(options(argv, "--kernel")))
+        self.check(sealed(s["machine_pid"]), "all of its threads have given up the system calls that they do not need")
+        self.watch.look()
+        m = next(m for m in self.watch.machines() if m.pid == s["machine_pid"])
+        self.check(not [f for f in m.files if re.search("kvm|vhost|/net/tun", f)], "it uses nothing that the processor or the system has for virtual machines", str(sorted(m.files))[:300])
+        self.permanent(b)
         b.down()
+        self.boot(b, "builtin")
+
+    def permanent(self, b):
+        n = made_permanent(b.machine(), b.root + "/data/main.img", lambda: b.sh("echo $1 > /root/kept; sync /root/kept", "x" * 5000))
+        self.check(n, "what the guest makes permanent is made permanent by the host", "%d times" % n)
+
+    @staticmethod
+    def argv(pid):
+        return [a.decode("utf-8", "replace") for a in proc(pid, "cmdline").split(b"\0")[:-1]]
+
+    def boot(self, b, accel):
         times, whole = [], []
         for _ in range(BOOTS):
             n = self.late.randrange(10 ** 6)
@@ -620,7 +777,7 @@ class Verifier(v4.Verifier):
                 term.expect(rb"\n%d\r?\n" % (n * 3))
                 now = time.clock_gettime(time.CLOCK_BOOTTIME)
                 whole.append((time.monotonic() - t) * 1000)
-                times.append((now - started(b.qemu())) * 1000)
+                times.append((now - started(b.machine())) * 1000)
                 term.type("exit\n")
                 code = term.wait()
                 if code != 0:
@@ -629,9 +786,49 @@ class Verifier(v4.Verifier):
                 term.close()
             b.down()
         median = statistics.median(times)
-        self.check(median <= BOOT_MS[self.accel] * self.scale, "from the start of QEMU to a shell that answers, median of %d, %s" % (BOOTS, self.accel.upper()),
-                   "%.0f ms, at most %d ms (%s); with the launcher %.0f ms" % (median, BOOT_MS[self.accel], " ".join("%.0f" % x for x in times), statistics.median(whole)))
-        self.report("G16 boot", "%s %.0f ms (limit %d)" % (self.accel.upper(), median, BOOT_MS[self.accel]))
+        self.check(median <= BOOT_MS[accel] * self.scale, "from the start of the machine to a shell that answers, median of %d, %s" % (BOOTS, accel),
+                   "%.0f ms, at most %d ms (%s); with the launcher %.0f ms" % (median, BOOT_MS[accel], " ".join("%.0f" % x for x in times), statistics.median(whole)))
+        self.report("G16 boot, %s" % accel, "%.0f ms (limit %d)" % (median, BOOT_MS[accel]))
+
+    def part_qemu(self):
+        """Some have a processor that can do more, or want to compare."""
+        b = self.box("qemu")
+        b.with_qemu()
+        share = b.folder("share")
+        b.good("up", "--mount", share)
+        s = b.status()
+        argv = self.argv(s["machine_pid"])
+        accel = (options(argv, "-accel") or [""])[0].split(",")
+        self.check(s["state"] == "up" and s["accel"] == accel[0] == self.accel, "ONDOL_ENGINE=qemu: the accelerator is %s, and `status` says so" % self.accel, "%s, -accel %s" % (s["accel"], options(argv, "-accel")))
+        if self.accel == "tcg":
+            self.check("thread=multi" in accel, "TCG with a thread for every processor")
+        self.check(any(os.path.basename(a) == "ondol.elf" for a in options(argv, "-kernel")), "QEMU gets the kernel directly", str(options(argv, "-kernel"))[-80:])
+        loose = [a for a in argv if re.search(r"cache=unsafe|no-flush\"?[=:] ?(on|true)|snapshot=on|^-snapshot$", a)]
+        self.check(not loose, "what the guest makes permanent is made permanent by QEMU", str(loose))
+        g = given(argv)
+        self.check(g.ports == {"ondol.ch0", "ondol.ch1"} and not g.network and not any(share in a for a in argv), "with --mount there is a channel for files, and QEMU does not know the folder", str(g))
+        n = self.late.randrange(10 ** 9)
+        r = b.ondol("run", "--", "sh", "-c", "cat > /mnt/host/there; sha256sum < /mnt/host/there; exit 9", data=b"%d" % n)
+        self.check(r.code == 9 and r.out[:64].decode() == sha256(b"%d" % n) and read_file(share + "/there") == b"%d" % n, "commands and files get through", repr(r)[:300])
+        b.sh("echo one > /root/x")
+        b.good("snap", "one")
+        b.sh("echo two > /root/x")
+        t = b.good("rewind", "one").seconds
+        self.permanent(b)
+        self.check(b.sh("cat /root/x") == "one\n" and t <= REWIND_SECONDS * self.scale, "and back in time", "%.0f ms" % (t * 1000))
+        pid = b.machine()
+        self.slay(b.status()["daemon_pid"])
+        self.check(wait_for(lambda: gone(pid), 5), "no QEMU without the process that owns it")
+        self.boot(b, self.accel)
+        self.watch.look()
+        self.watch.fresh()
+        pdf, pages = samples.pdf(self.rng, 2)
+        files, out = self.inputs({"two.pdf": pdf}), b.folder("out")
+        r, j, made = self.quarantine(b, files["two.pdf"], out + "/two.pdf")
+        if self.check(r.code == 0 and list(made) == ["two.pdf"], "quarantine", "%.1f s, exit code %d" % (r.seconds, r.code)):
+            self.shows(made["two.pdf"], ".pdf", pages, "its result")
+        self.isolation(b, files, 1)
+        b.without_qemu()
 
     def part_four(self):
         b = self.box()
@@ -653,7 +850,7 @@ class Verifier(v4.Verifier):
                 x = hashlib.sha256(x).digest()
             self.check(outs[n] == "%s\n%d\n%d\n/etc/of-%s\n" % (x.hex(), seeds[n], seeds[n], n), "instance %s computes its own and sees nothing of the others" % n,
                        "" if outs[n].startswith(x.hex()) else repr(outs[n][:300]))
-        pids = {n: b.qemu(n) for n in names}
+        pids = {n: b.machine(n) for n in names}
         rss = {n: int(fields(p)["VmRSS"].split()[0]) for n, p in pids.items()}
         self.check(len(set(pids.values())) == 4 and max(rss.values()) <= RSS_MAX, "each needs at most %d MiB" % (RSS_MAX >> 10),
                    ", ".join("%s %d MiB" % (n, r >> 10) for n, r in rss.items()))
@@ -666,12 +863,12 @@ class Verifier(v4.Verifier):
         # The launcher dies: its machine must not stay.
         s = b.status("three")
         self.slay(s["daemon_pid"])
-        self.check(wait_for(lambda: gone(s["qemu_pid"]), 5), "no machine without the process that owns it")
+        self.check(wait_for(lambda: gone(s["machine_pid"]), 5), "no machine without the process that owns it")
         self.check(b.sh("cat /root/mine", instance="three") == "%d\n" % seeds["three"], "and the instance starts again")
         for n in names:
-            pid = b.qemu(n)
+            pid = b.machine(n)
             r = b.ondol("down", "--instance", n)
-            if not self.check(r.code == 0 and gone(pid) and b.status(n) == {"instance": n, "state": "down", "qemu_pid": None, "daemon_pid": None, "accel": None, "socket": None},
+            if not self.check(r.code == 0 and gone(pid) and b.status(n) == {"instance": n, "state": "down", "machine_pid": None, "daemon_pid": None, "accel": None, "socket": None},
                               "`down` of %s" % n):
                 break
         self.check(b.ondol("down", "--instance", "four").code == 0, "`down` of an instance that is down")
@@ -717,13 +914,13 @@ class Verifier(v4.Verifier):
         self.same(b.sh("python3 /root/tree.py sum"), second, "and forward to the second")
         # The power goes just after it was promised.
         for name, want in (("first", first), ("second", second)):
-            pid = b.qemu()
+            pid = b.machine()
             took.append(b.good("rewind", name).seconds)
             self.slay(pid)
             wait_for(lambda: b.status()["state"] == "down", 5)
             self.same(b.sh("python3 /root/tree.py sum"), want, "a power cut right after `rewind %s`" % name)
         b.sh("echo third > /root/third")
-        pid = b.qemu()
+        pid = b.machine()
         b.good("snap", "third")
         self.slay(pid)
         wait_for(lambda: b.status()["state"] == "down", 5)
@@ -731,6 +928,8 @@ class Verifier(v4.Verifier):
         took.append(b.good("rewind", "third").seconds)
         self.check(b.sh("cat /root/third; python3 /root/tree.py sum | grep -c /root/tree/") == "third\n%d\n" % second.count("/root/tree/"), "a power cut right after `snap`")
         # While somebody is writing: a snapshot is one moment.  Money goes from one end of a file of 12 MB to the other.
+        # Of a system that does not hold it still, one in three is torn.
+        many = 10
         writer = b.popen(["run", "--", "python3", "-c", "import sqlite3\nd = sqlite3.connect('/root/bank.db')\nd.execute('CREATE TABLE a(id INTEGER PRIMARY KEY, n INT)')\n"
                           "d.executemany('INSERT INTO a VALUES(?, 100)', [(i,) for i in range(50)])\nd.execute('CREATE TABLE pad(x BLOB)')\n"
                           "d.executemany('INSERT INTO pad VALUES(randomblob(1000000))', [()] * 12)\nd.execute('CREATE TABLE z(id INTEGER PRIMARY KEY, n INT)')\n"
@@ -739,18 +938,18 @@ class Verifier(v4.Verifier):
         first_line(writer)
         bank = ("import sqlite3; d = sqlite3.connect('/root/bank.db'); print(*d.execute('PRAGMA integrity_check').fetchone(), "
                 "*d.execute('SELECT (SELECT sum(n) FROM a) + (SELECT sum(n) FROM z), (SELECT count(*) FROM z), (SELECT sum(length(x)) FROM pad)').fetchone())")
-        for i in range(4):
+        for i in range(many):
             b.good("snap", "busy-%d" % i)
             time.sleep(0.2)
         good = []
-        for i in range(4):
+        for i in range(many):
             took.append(b.good("rewind", "busy-%d" % i).seconds)
             good.append(b.sh('python3 -c "$1"', bank))
         writer.kill()
         finish(writer)
-        self.check(good == ["ok 10000 50 12000000\n"] * 4, "snapshots while a database is being written", repr(good))
+        self.check(good == ["ok 10000 50 12000000\n"] * many, "%d snapshots while a database is being written" % many, repr([g for g in good if g != "ok 10000 50 12000000\n"] or good[0]))
         b.down()
-        self.check(b.sh("cat /root/third") == "third\n" and [x["name"] for x in b.json("snaps")] == ["first", "second", "third"] + ["busy-%d" % i for i in range(4)],
+        self.check(b.sh("cat /root/third") == "third\n" and [x["name"] for x in b.json("snaps")] == ["first", "second", "third"] + ["busy-%d" % i for i in range(many)],
                    "snapshots are still there after the machine was off")
         self.check(max(took) <= REWIND_SECONDS * self.scale, "each of the %d rewinds took less than %.0f s" % (len(took), REWIND_SECONDS), " ".join("%.0f" % (x * 1000) for x in took) + " ms")
         self.report("G16 rewind", "%.0f ms at most (limit %.0f)" % (max(took) * 1000, REWIND_SECONDS * 1000))
@@ -768,11 +967,11 @@ class Verifier(v4.Verifier):
             def ready(but=()):
                 def look():
                     s = status()
-                    return s["state"] == "ready" and s["qemu_pid"] not in but and s
+                    return s["state"] == "ready" and s["machine_pid"] not in but and s
                 s = wait_for(look, READY_SECONDS * self.scale, 0.1)
                 if not s:
                     raise Failure("no warm machine within %d s: %s" % (READY_SECONDS, status()))
-                return s["qemu_pid"]
+                return s["machine_pid"]
             ready()
             doors = [os.path.join(d, n) for d, _, fs in os.walk(b.root) for n in fs if stat.S_ISSOCK(os.lstat(os.path.join(d, n)).st_mode)]
             modes = [(stat.S_IMODE(os.lstat(p).st_mode), os.lstat(p).st_uid) for p in doors]
@@ -790,7 +989,7 @@ class Verifier(v4.Verifier):
                 r = b.ondol("quarantine", path, "--out", out + "/warm-%d.pdf" % i, "--json")
                 dead = gone(pid)
                 j = json.loads(r.out) if r.code == 0 else {}
-                if not self.check(r.code == 0 and j["warm"] is True and j["qemu_pid"] == pid and dead, "warm quarantine %d uses the machine that waited, and it is gone" % (i + 1),
+                if not self.check(r.code == 0 and j["warm"] is True and j["machine_pid"] == pid and dead, "warm quarantine %d uses the machine that waited, and it is gone" % (i + 1),
                                   "pid %d, %d MiB, first page after %s ms, all in %.0f ms" % (pid, rss >> 10, j.get("first_frame_ms"), r.seconds * 1000)):
                     log(repr(r)[:800])
                     continue
@@ -798,21 +997,21 @@ class Verifier(v4.Verifier):
                 self.check(rss <= RSS_MAX, "it had waited in less than %d MiB" % (RSS_MAX >> 10))
                 firsts.append(j["first_frame_ms"])
                 totals.append(r.seconds)
-            limit = WARM_SECONDS[self.accel] * self.scale
+            limit = WARM_SECONDS * self.scale
             if firsts:
                 self.check(0 < min(firsts) and max(totals) <= limit and all(f < t * 1000 for f, t in zip(firsts, totals)), "from the file to its first page, and to the safe copy",
                            "median %.0f and %.0f ms, at most %.0f ms" % (statistics.median(firsts), statistics.median(totals) * 1000, limit * 1000))
-                self.report("G16 warm quarantine", "%s first page %.0f ms, copy %.0f ms (limit %.0f)" % (
-                    self.accel.upper(), statistics.median(firsts), statistics.median(totals) * 1000, limit * 1000))
+                self.report("G16 warm quarantine", "first page %.0f ms, copy %.0f ms (limit %.0f)" % (
+                    statistics.median(firsts), statistics.median(totals) * 1000, limit * 1000))
             # Two at once: one gets the warm machine, the other one of its own.
             pid = ready(pids)
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 both = list(pool.map(lambda n: b.ondol("quarantine", path, "--out", "%s/both-%d.png" % (out, n), "--json"), range(2)))
             js = [json.loads(r.out) for r in both if r.code == 0]
-            self.check(len(js) == 2 and len({j["qemu_pid"] for j in js}) == 2 and all(gone(j["qemu_pid"]) for j in js), "two files at once get a machine each",
-                       str([(j["warm"], j["qemu_pid"]) for j in js]))
+            self.check(len(js) == 2 and len({j["machine_pid"] for j in js}) == 2 and all(gone(j["machine_pid"]) for j in js), "two files at once get a machine each",
+                       str([(j["warm"], j["machine_pid"]) for j in js]))
             # The warm machine dies by itself: another one takes its place.
-            pid = ready(pids + [j["qemu_pid"] for j in js])
+            pid = ready(pids + [j["machine_pid"] for j in js])
             self.slay(pid)
             self.check(ready(pids + [pid]) != pid, "a warm machine that dies is replaced")
             again = b.ondol("drop", "--serve", timeout=10)
@@ -824,7 +1023,7 @@ class Verifier(v4.Verifier):
             server.kill()
             finish(server)
         server = b.popen(["drop", "--serve"])
-        pid = wait_for(lambda: b.json("drop", "--status")["state"] == "ready" and b.json("drop", "--status")["qemu_pid"], READY_SECONDS * self.scale)
+        pid = wait_for(lambda: b.json("drop", "--status")["state"] == "ready" and b.json("drop", "--status")["machine_pid"], READY_SECONDS * self.scale)
         server.kill()
         finish(server)
         self.check(pid and wait_for(lambda: gone(pid), 5), "SIGKILL: its machine is gone too")
@@ -848,7 +1047,7 @@ class Verifier(v4.Verifier):
         self.check(not sockets, "no socket in the network and none without a place in the folder", "; ".join(sockets))
         b.down()
         self.check(self.foreign_files() == before and not os.listdir(b.home), "nothing was written outside of it", str(sorted(self.foreign_files() - before))[:300])
-        written = {p.split("/")[0] for p, kind, _, _ in tree(b.root) if kind != stat.S_IFDIR} - {"ondol", "kernel"}
+        written = {p.split("/")[0] for p, kind, _, _ in tree(b.root, False) if kind != stat.S_IFDIR} - {"ondol", "kernel"}
         self.check(written <= {"data", "state"}, "only data/ and state/ are written", str(written))
         # Read only, but for these two.
         for p in ("", "kernel", "data/base.img", "kernel/ondol.elf", "ondol"):
@@ -956,7 +1155,7 @@ class Verifier(v4.Verifier):
     def secrets_in(self, b):
         found = []
         known = b.root + " ".join(" ".join(s.argv) for s in self.ours())
-        for name, kind, mode, _ in tree(b.root):
+        for name, kind, mode, _ in tree(b.root, False):
             if kind != stat.S_IFREG or name.startswith(("kernel/", "runtime/", "data/")) or name == "ondol":
                 continue
             data = read_file(os.path.join(b.root, name)).decode("latin-1")
@@ -1040,7 +1239,7 @@ class Verifier(v4.Verifier):
             at = len(a.buf)
             a.type("sleep 1000\n")
             time.sleep(0.3)
-            self.slay(b.qemu())
+            self.slay(b.machine())
             self.check(a.wait(10) not in (0, None) and a.restored(), "the machine dies: the shell ends and leaves the terminal in order", "exit code %s" % a.wait(0.1))
         finally:
             for t in terms:
@@ -1111,14 +1310,16 @@ class Verifier(v4.Verifier):
     def part_mount(self):
         b = self.box()
         b.good("up")
-        argv = proc(b.qemu(), "cmdline").decode("utf-8", "replace").split("\0")
-        self.check(self.ports(argv) == {"ondol.ch0"} and not self.network(argv), "without --mount there is no channel for files, and without --net no network", str(self.ports(argv)))
+        g = given(self.argv(b.machine()))
+        self.check(g.ports == {"ondol.ch0"} and not g.network, "without --mount there is no channel for files, and without --net no network", str(g))
         self.check(b.sh("ls -A /mnt/host 2>/dev/null | wc -l; grep -c ' /mnt/host ' /proc/mounts || :; ls /sys/class/net") == "0\n0\nlo\n", "and the guest sees neither")
         b.down()
         share = b.folder("나눈, 폴더")
         b.good("up", "--mount", share)
-        argv = proc(b.qemu(), "cmdline").decode("utf-8", "replace").split("\0")
-        self.check(self.ports(argv) == {"ondol.ch0", "ondol.ch1"} and not any(share in a for a in argv), "with --mount there is, and QEMU does not know the folder")
+        argv = self.argv(b.machine())
+        self.watch.look()
+        known = [m for m in self.watch.machines() if any(share in x for x in m.files) or share.encode() in m.environ]
+        self.check(given(argv).ports == {"ondol.ch0", "ondol.ch1"} and not any(share in a for a in argv) and not known, "with --mount there is, and the machine does not know the folder")
         # Both ways through the compiler.
         n = self.late.randrange(10 ** 6)
         source = '#include <stdio.h>\nint main(int c, char **v) { FILE *f = fopen(v[1], "r"); int n; if (!f || fscanf(f, "%%d", &n) != 1) return 1; printf("%%d\\n", n * 7 + %d); return 42; }\n' % n
@@ -1178,16 +1379,7 @@ class Verifier(v4.Verifier):
         b.down()
         for bad in ("/no/such/folder", share + "/tool"):
             r = b.ondol("up", "--mount", bad)
-            self.check(r.code == 1 and not b.status()["qemu_pid"], "a folder that is none", r.err.decode("utf-8", "replace").strip()[:100])
-
-    @staticmethod
-    def ports(argv):
-        return {m[1] for a in options(argv, "-device") for m in [re.match(r"virtserialport,.*\bname=([\w.]+)", a)] if m}
-
-    @staticmethod
-    def network(argv):
-        """Everything on a command line that has to do with a network."""
-        return [a for a in argv if re.search(r"virtio-net|e1000|rtl8139|vhost|^user,|^tap|hostfwd|slirp", a)] + options(argv, "-netdev") + [a for a in options(argv, "-nic") if a != "none"]
+            self.check(r.code == 1 and not b.status()["machine_pid"], "a folder that is none", r.err.decode("utf-8", "replace").strip()[:100])
 
     def trap(self, b, share):
         """A folder to share in which everything leads outside."""
@@ -1278,7 +1470,7 @@ class Verifier(v4.Verifier):
         os.unlink(share + "/.link")
         self.check(tree(outside) == before and token not in json.dumps(entries) and token.encode().hex() not in json.dumps(entries), "nothing outside was read or touched")
         self.check(os.path.getsize(share + "/plain") == 15 and read_file(share + "/plain") == b"nothing special" and os.path.exists(share + "/bait") and not os.path.exists(share + "/stolen"), "nor changed inside")
-        host = max((s.rss for s in self.watch.seen.values() if not s.qemu), default=0)
+        host = max((s.rss for s in self.watch.seen.values() if not s.machine), default=0)
         self.check(b.status()["state"] == "up" and self.watch.most < HOST_RSS_MAX, "the launcher has survived it", "%d MiB at most" % (host >> 10))
         b.down()
         for name in evil_qemu.BROKEN:
@@ -1327,14 +1519,14 @@ class Verifier(v4.Verifier):
             raise Failure("the file itself was changed")
         if j is None and r.code != 2 or j and not self.shape(j, r.code):
             raise Failure("`quarantine --json` ended with %d and printed %r (%r)" % (r.code, r.out[:500], r.err[-300:]))
-        if j and j["qemu_pid"] and not gone(j["qemu_pid"]):
+        if j and j["machine_pid"] and not gone(j["machine_pid"]):
             raise Failure("the machine of the quarantine still lives when the command has ended")
         return r, j, made
 
     @staticmethod
     def shape(j, code):
         """Is it what docs/CONTRACT_V5.md says?"""
-        keys = {"result", "reason", "kind", "pages", "shown", "lost", "out", "found", "entries", "first_frame_ms", "total_ms", "warm", "qemu_pid"}
+        keys = {"result", "reason", "kind", "pages", "shown", "lost", "out", "found", "entries", "first_frame_ms", "total_ms", "warm", "machine_pid"}
         return (set(j) == keys and j["result"] == {0: "clean", 1: "failed", 3: "blocked", 4: "unsupported"}.get(code)
                 and (j["reason"] in ("timeout", "memory", "protocol", "crash")) == (code == 3))
 
@@ -1433,12 +1625,12 @@ class Verifier(v4.Verifier):
         self.watch.fresh()
         for name, code in (("too large.jpg", 1), ("empty.pdf", 4), ("program.exe", 4), ("noise.pdf", 4), ("half.png", 4), ("half.jpg", 4), ("half.zip", 4), ("locked.pdf", 4)):
             r, j, made = self.quarantine(b, files[name], out + "/none.pdf")
-            self.check(r.code == code and not made and r.err and (code != 1 or not j["qemu_pid"]), "%s: exit code %d and no copy" % (name, code), "%d, %s" % (r.code, r.err.decode("utf-8", "replace").strip()[-150:]))
+            self.check(r.code == code and not made and r.err and (code != 1 or not j["machine_pid"]), "%s: exit code %d and no copy" % (name, code), "%d, %s" % (r.code, r.err.decode("utf-8", "replace").strip()[-150:]))
         fifo = b.folder("strange") + "/fifo"
         os.mkfifo(fifo)
         for name, path in (("a FIFO", fifo), ("a folder", out), ("a device", "/dev/zero"), ("nothing", out + "/no such file")):
             r, j, made = self.quarantine(b, path, out + "/none.pdf", timeout=10)
-            self.check(r.code == 1 and not made and not j["qemu_pid"], "%s is not taken" % name, "%d after %.1f s" % (r.code, r.seconds))
+            self.check(r.code == 1 and not made and not j["machine_pid"], "%s is not taken" % name, "%d after %.1f s" % (r.code, r.seconds))
         r = b.ondol("quarantine", files["plain.pdf"], "--out", out + "/no folder/x.pdf")
         self.check(r.code == 1, "a place that does not exist", str(r.code))
         self.check(b.ondol("quarantine", files["plain.pdf"], "--out", out + "/x.exe").code == 2, "only .pdf and .png can be made")
@@ -1469,19 +1661,25 @@ class Verifier(v4.Verifier):
         machines = self.watch.machines()
         wrong = []
         for m in machines:
-            drives = options(m.argv, "-drive") + options(m.argv, "-blockdev")
-            if self.ports(m.argv) != {"ondol.ch2"}:
-                wrong.append("channels %s" % self.ports(m.argv))
-            if self.network(m.argv) or options(m.argv, "-nic") != ["none"]:
-                wrong.append("network %s" % self.network(m.argv))
-            if len(drives) != 1 or "base.img" not in drives[0] or not re.search(r"read-?only=(on|true)|\"read-only\": ?true", drives[0]):
-                wrong.append("drives %s" % drives)
-            if any(re.search(r"virtio-9p|vhost-user|virtfs|fsdev|usb|vfio|hda|cdrom", a) for a in m.argv):
-                wrong.append("devices")
+            g = given(m.argv)
+            if g.ports != {"ondol.ch2"}:
+                wrong.append("channels %s" % g.ports)
+            if g.network:
+                wrong.append("network %s" % g.network)
+            if len(g.disks) != 1 or "base.img" not in g.disks[0][0] or g.disks[0][1]:
+                wrong.append("disks %s" % g.disks)
+            if g.rest:
+                wrong.append("devices %s" % g.rest)
+            if not m.qemu and not m.sealed:
+                wrong.append("system calls that it does not need")
+            if "/dev/kvm" in m.files and not m.qemu:
+                wrong.append("/dev/kvm")
             for path in files.values():
                 if any(path in a for a in m.argv) or path.encode() in m.environ or path in m.files or os.path.basename(path).encode() in m.environ:
                     wrong.append("it knows %s" % os.path.basename(path))
-            odd = [f for f in m.files if f.startswith("/") and not f.startswith("/dev/") and not f.endswith(("/base.img", "/ondol.elf")) and not f.startswith(("/usr/", "/lib"))]
+            # The libraries of QEMU read how the computer is set up while they are loaded.
+            fine = ("/dev/", "/usr/", "/lib", "/etc/") if m.qemu else ("/dev/", "/usr/", "/lib")
+            odd = [f for f in m.files if f.startswith("/") and not f.startswith(fine) and not f.endswith(("/base.img", "/ondol.elf"))]
             if odd:
                 wrong.append("open files %s" % odd)
         self.check(len(machines) >= least and not wrong, "%d machines had no network, no shared folder, one disk that cannot be written, and never saw a path" % len(machines), "; ".join(sorted(set(wrong)))[:500])
@@ -1494,7 +1692,7 @@ class Verifier(v4.Verifier):
         out = b.folder("out")
         endless, swelling = samples.endless_pdf(), samples.swelling_pdf(self.rng)
         zips = samples.bombs()
-        files = self.inputs({"plain.pdf": samples.pdf(self.rng, 1)[0], "endless.pdf": endless, "swelling.pdf": swelling, "swelling.png": samples.swelling_png(), **{"%d.zip" % i: z for i, (_, z) in enumerate(zips)}})
+        files = self.inputs({"plain.pdf": samples.pdf(self.rng, 1)[0], "endless.pdf": endless, "crowded.pdf": samples.endless_pdf(shown=True), "swelling.pdf": swelling, "swelling.png": samples.swelling_png(), **{"%d.zip" % i: z for i, (_, z) in enumerate(zips)}})
         space = lambda: sum(os.lstat(os.path.join(d, f)).st_blocks * 512 for d, _, fs in os.walk(b.top) for f in fs)
         # What it takes to start a machine and to write the copy: --timeout is not about that.
         r, j, made = self.quarantine(b, files["plain.pdf"], out + "/plain.pdf")
@@ -1505,6 +1703,7 @@ class Verifier(v4.Verifier):
         used = space()
         allowed = {"nothing that could be shown": (0, 3), "an archive in an archive": (0, 3), "files that claim to be small": (0, 3, 4)}
         jobs = [("a page without end, --timeout 3", "endless.pdf", ("--timeout", "3"), (3,), 3), ("a page without end", "endless.pdf", (), (3,), TIMEOUT),
+                ("a page with a hundred billion shapes on it", "crowded.pdf", (), (3,), TIMEOUT),
                 ("a page with a picture of 600 MiB", "swelling.pdf", (), (3, 4), TIMEOUT), ("a picture of 900 million pixels in %d KiB" % (len(samples.swelling_png()) >> 10), "swelling.png", (), (3, 4), TIMEOUT)]
         jobs += [("1 GiB in %d KiB: %s" % (len(z) >> 10, n), "%d.zip" % i, (), allowed.get(n, (3,)), TIMEOUT) for i, (n, z) in enumerate(zips)]
         for what, name, more, codes, limit in jobs:
@@ -1515,7 +1714,7 @@ class Verifier(v4.Verifier):
             if name == "endless.pdf":
                 self.check("막" in r.err.decode("utf-8", "replace") or "차단" in r.err.decode("utf-8", "replace"), "the user is told that it was blocked", r.err.decode("utf-8", "replace").strip()[-200:])
         self.check(self.watch.most <= HOST_RSS_MAX and max(m.rss for m in self.watch.machines()) <= BUSY_MAX and space() - used < 8 * MIB, "the host has not noticed",
-                   "launcher %d MiB, QEMU %d MiB, disk %+d KiB" % (self.watch.most >> 10, max(m.rss for m in self.watch.machines()) >> 10, (space() - used) >> 10))
+                   "launcher %d MiB, machine %d MiB, disk %+d KiB" % (self.watch.most >> 10, max(m.rss for m in self.watch.machines()) >> 10, (space() - used) >> 10))
         self.report("G17-L bombs", "%d blocked, host at most %d MiB" % (len(jobs), self.watch.most >> 10))
         self.isolation(b, files, len(jobs))
         # Whoever asked has gone.
@@ -1639,9 +1838,114 @@ class Verifier(v4.Verifier):
         self.check(not [f for f in fds if f.startswith("/") and not f.endswith("/dev/null") and not f.startswith("/quarantine")], "it has no other file open", str(fds)[:200])
         self.report("G17-L guest limits", "memory.max 96 MiB, /quarantine 64 MiB, uid %s" % uid[0])
 
+    def part_engine(self):
+        """The machine is a program that translates the guest's instructions and answers for its devices.  A guest that has
+        broken its kernel can tell it anything: that must neither end it in disorder, nor make it large, nor let it go on for ever."""
+        b = self.box("engine")
+        bare = b.folder("bare")
+        r = subprocess.run(["gcc", "-O2", "-Wall", "-Wextra", "-Werror", "-ffreestanding", "-fno-pic", "-no-pie", "-mno-red-zone", "-mgeneral-regs-only", "-fno-stack-protector", "-fcf-protection=none",
+                            "-fno-asynchronous-unwind-tables", "-nostdlib", "-static", "-Wl,-Ttext-segment=0x200000,-z,noseparate-code,--build-id=none,-e,first,-z,max-page-size=4096",
+                            "-o", bare + "/evil.elf", HERE + "/targets_v5/evil_kernel.c"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if r.returncode:
+            raise Failure("the hostile kernel cannot be built: " + r.stdout.decode()[-1000:])
+        b.own(bare)
+        jobs = [(mode, self.rng.randrange(1, 1 << 40), rounds, cpus) for mode, rounds, cpus, times in ATTACKS for _ in range(times)]
+        most = 0
+        # Those with four processors have the computer to themselves; it is their races that matter.
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            done = list(pool.map(lambda job: self.attack(b, bare, *job), [j for j in jobs if j[3] == 1])) + [self.attack(b, bare, *j) for j in jobs if j[3] > 1]
+        jobs.sort(key=lambda j: j[3] > 1)
+        for kind in dict.fromkeys((m, c) for m, _, _, c in jobs):
+            wrong, large, seconds, count = [], 0, 0, 0
+            for (mode, seed, rounds, cpus), r in zip(jobs, done):
+                if (mode, cpus) != kind:
+                    continue
+                count, large, seconds = count + 1, max(large, r.most), seconds + r.seconds
+                lines = r.text.strip().split("\n")
+                bad = r.trouble or (r.code != 0 and "exit code %d" % r.code) or (lines[-1] != "end " + mode and "it did not come to its end")
+                if not bad and mode in ("traps", "disks"):
+                    said = dict(l.rsplit(" ", 1) if " to nowhere" not in l and " is not there" not in l else re.match(r"(.*?) (\d.*)", l).groups() for l in lines[1:-1] if re.search(r" \d", l))
+                    want = TRAPS if mode == "traps" else DISKS
+                    bad = "; ".join("%s: %s instead of %s" % (k, said.get(k), v) for k, v in want.items() if said.get(k) != v)
+                if bad:
+                    wrong.append("`%s %d %d %d`: %s, %r" % (mode, seed, rounds, cpus, bad, lines[-1][-100:]))
+            what = {"traps": "every trap is the one that a processor has", "disks": "nothing is read or written that is not on the disk", "registers": "nonsense for the registers of all devices",
+                    "rings": "nonsense in the memory that devices read", "floods": "more than anybody wants to have", "code": "programs of random instructions that change each other"}[kind[0]]
+            self.check(not wrong and large <= BARE_MAX, "%s, %d processor%s" % (what, kind[1], "s" * (kind[1] > 1)), "%d times, %.0f s, at most %d MiB%s" % (count, seconds, large >> 10, "".join("; " + w for w in wrong)[:900]))
+            most = max(most, large)
+        self.report("G17-L hostile kernel", "%d attacks survived, at most %d MiB" % (len(jobs), most >> 10))
+        # The same in the place of the real one: the launcher sees a guest that makes no sense, or that goes away.
+        kernel = os.path.join(b.root, "kernel/ondol.elf")
+        os.rename(kernel, kernel + ".good")
+        out, files = b.folder("out"), self.inputs({"a.pdf": samples.pdf(self.rng, 1)[0]})
+        for what, data in (("the hostile kernel", read_file(bare + "/evil.elf")), ("a file that is none", self.rng.randbytes(100000)), ("half of one", read_file(kernel + ".good")[:200000])):
+            with open(kernel, "wb") as f:
+                f.write(data)
+            r, j, made = self.quarantine(b, files["a.pdf"], out + "/a.pdf", timeout=70)
+            self.check(r.code in (1, 3) and not made and r.err and r.seconds < 62, "quarantine with %s as its kernel" % what, "exit code %d after %.1f s" % (r.code, r.seconds))
+            r = b.ondol("up", timeout=70)
+            self.check(r.code == 1 and r.err and b.status()["state"] == "down", "and `up`", "exit code %d after %.1f s, %s" % (r.code, r.seconds, r.err.decode("utf-8", "replace").strip()[-150:]))
+        os.replace(kernel + ".good", kernel)
+        self.check(b.sh("echo fine") == "fine\n", "with the right kernel all is well again")
+
+    def attack(self, b, bare, mode, seed, rounds, cpus):
+        """One machine with nothing around it, and in it the hostile kernel."""
+        Done = collections.namedtuple("Done", "code text most seconds trouble")
+        folder = os.path.join(bare, "%s-%d" % (mode, seed))
+        os.makedirs(folder)
+        disks = {"ro.img": b"R" * MIB, "rw.img": b"W" * MIB}
+        for n, data in disks.items():
+            with open(os.path.join(folder, n), "wb") as f:
+                f.write(data)
+        b.own(folder)
+        (console, its_console), (port, its_port) = socket.socketpair(), socket.socketpair()
+        text, trouble, t = bytearray(), "", time.monotonic()
+        p = subprocess.Popen([os.path.join(b.root, "ondol"), "--machine", "--processors", str(cpus), "--memory", str(BARE), "--net", "none", "--console", str(its_console.fileno()),
+                              "--read-only", "ro.img", "--disk", "rw.img", "--port", "ondol.ch2=%d" % its_port.fileno(), "--kernel", "../evil.elf", "--append", "%s %d %d %d" % (mode, seed, rounds, cpus)],
+                             user=self.uid, group=self.uid, extra_groups=[], cwd=folder, env=b.env, pass_fds=(its_console.fileno(), its_port.fileno()), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        its_console.close()
+        its_port.close()
+
+        def listen():
+            """Somebody who is slow to listen, and does not keep everything."""
+            time.sleep(3 if mode == "floods" else 0)
+            with contextlib.suppress(OSError):
+                while data := console.recv(65536):
+                    text.extend(data.replace(b"." * 64, b""))
+
+        def take():
+            size = 0
+            with contextlib.suppress(OSError):
+                while size < 100 * MIB and (data := port.recv(MIB)):
+                    size += len(data)
+            port.close()
+        threads = [threading.Thread(target=f, daemon=True) for f in (listen, take)]
+        for x in threads:
+            x.start()
+        most, end = 0, t + T_BARE * self.scale
+        while p.poll() is None and not trouble:
+            most = max(most, int(fields(p.pid).get("VmHWM", "0 kB").split()[0]))
+            trouble = "it does not end" if time.monotonic() > end else "it grows and grows" if most > 8 * BARE_MAX else ""
+            time.sleep(0.01)
+        p.kill()
+        said = p.communicate()[0]
+        seconds = time.monotonic() - t
+        threads[0].join(10)
+        console.close()
+        if not trouble and read_file(folder + "/ro.img") != disks["ro.img"]:
+            trouble = "it has written to a disk that it may only read"
+        if not trouble and os.path.getsize(folder + "/rw.img") != MIB:
+            trouble = "a disk has another size now"
+        if p.returncode and said:
+            trouble = trouble or "exit code %d, %r" % (p.returncode, said[-200:])
+        shutil.rmtree(folder)
+        return Done(p.returncode, text.decode("latin-1"), most, seconds, trouble)
+
     # -- G17-L: what is shipped -------------------------------------------------
 
     def part_dist(self):
+        names = {os.path.relpath(os.path.join(d, f), self.linux) for d, _, fs in os.walk(self.linux) for f in fs}
+        self.check(names == {"ondol", "kernel/ondol.elf", "data/base.img"}, "dist/ondol-linux has three files, and no QEMU", str(names))
         w = self.windows
         names = {os.path.relpath(os.path.join(d, f), w) for d, _, fs in os.walk(w) for f in fs}
         self.check(names == WIN_FILES, "dist/ondol-win64 has what it should have", str(names ^ WIN_FILES or ""))
@@ -1676,7 +1980,8 @@ class Verifier(v4.Verifier):
         setup, readme = (read_file(os.path.join(w, n)).decode("utf-8-sig") for n in ("setup-qemu-portable.ps1", "README_WINDOWS.txt"))
         self.check(re.search(r"[0-9a-fA-F]{64}", setup) and "Get-FileHash" in setup and "http://" not in setup and not re.search(r"(?i)RunAs|HKLM|Set-ExecutionPolicy|\$env:(APPDATA|TEMP|TMP)", setup),
                    "setup-qemu-portable.ps1 checks what it downloads, and asks for no rights")
-        self.check(all(w_ in readme for w_ in ("runtime\\qemu", "QEMU", "setup-qemu-portable.ps1", "drop --ui", "verify_windows_g17w.ps1", "tcg")), "README_WINDOWS.txt says that QEMU comes from elsewhere")
+        self.check(all(w_ in readme for w_ in ("가상화", "내장 엔진", "runtime\\qemu", "QEMU", "setup-qemu-portable.ps1", "drop --ui", "verify_windows_g17w.ps1")),
+                   "README_WINDOWS.txt says that nothing else is needed, and that QEMU, which can be faster, comes from elsewhere")
         source = read_file(HERE + "/host/hostfs/src/windows.rs") if self.mkdist == os.path.join(HERE, "mkdist") else b" ".join(IN_THE_SOURCE)
         self.check(all(x in source for x in IN_THE_SOURCE) and not re.search(rb"\bCreateFile[AW2]|\bstd::fs\b|\bfs::(File|OpenOptions|read|write)\b", source),
                    "the shared folder of Windows is never opened by a path")
@@ -1725,14 +2030,24 @@ class Verifier(v4.Verifier):
         b = self.box()
         d = b.json("doctor")
         r = b.ondol("doctor")
-        self.check(d["accel"] == self.accel and d["mode"] == {"kvm": "fast", "tcg": "portable"}[self.accel] and d["why"] and d["qemu"] and re.match(r"\d+\.\d+", d["qemu"]["version"])
-                   and os.path.isfile(d["qemu"]["path"]), "`doctor` knows the mode, and why", "%s, %s, QEMU %s: %s" % (d["accel"], d["mode"], (d["qemu"] or {}).get("version"), d["why"]))
+        self.check((d["accel"], d["mode"], d["qemu"]) == ("builtin", "portable", None) and d["why"], "without QEMU `doctor` knows the mode, and why", "%s, %s: %s" % (d["accel"], d["mode"], d["why"]))
         self.check(d["problems"] == [] and r.code == 0 and (r.out or r.err), "and has nothing to complain about", str(d["problems"]))
-        nowhere = {"PATH": "/nowhere"}
-        d = b.json("doctor", env=nowhere)
-        r = b.ondol("up", env=nowhere)
-        self.check(d["qemu"] is None and d["problems"] and r.code == 1 and b"QEMU" in r.err, "without QEMU it says so", r.err.decode("utf-8", "replace").strip()[-200:])
-        self.check(b.ondol("doctor", env=nowhere).code == 1, "and ends with 1")
+        wanted = {"ONDOL_ENGINE": "qemu"}
+        d = b.json("doctor", env=wanted)
+        r = b.ondol("up", env=wanted)
+        self.check(d["qemu"] is None and d["problems"] and r.code == 1 and b"QEMU" in r.err and b.status()["state"] == "down", "whoever wants QEMU, and has none, is told so", r.err.decode("utf-8", "replace").strip()[-200:])
+        self.check(b.ondol("doctor", env=wanted).code == 1, "and `doctor` ends with 1")
+        d = b.json("doctor", env={"ONDOL_ENGINE": "bochs"})
+        self.check(any("bochs" in p for p in d["problems"]) and b.ondol("up", env={"ONDOL_ENGINE": "bochs"}).code == 1, "an engine that does not exist is not taken for another one", str(d["problems"])[:200])
+        self.watch.with_qemu = True
+        there = {"PATH": self.path}
+        d, e = b.json("doctor", env=there), b.json("doctor", env={**there, **wanted})
+        self.check(d["accel"] == ("kvm" if self.accel == "kvm" else "builtin") and d["mode"] == ("fast" if self.accel == "kvm" else "portable") and d["qemu"] and not d["problems"],
+                   "with QEMU at hand the faster one is taken", "%s: %s" % (d["accel"], d["why"]))
+        self.check(e["accel"] == self.accel and e["mode"] == {"kvm": "fast", "tcg": "portable"}[self.accel] and re.match(r"\d+\.\d+", e["qemu"]["version"]) and os.path.isfile(e["qemu"]["path"]) and not e["problems"],
+                   "and QEMU is taken if somebody wants it", "%s, %s, QEMU %s: %s" % (e["accel"], e["mode"], (e["qemu"] or {}).get("version"), e["why"]))
+        self.watch.look()
+        self.watch.with_qemu = False
         os.rename(b.root + "/data/base.img", b.root + "/data/away")
         try:
             d = b.json("doctor")

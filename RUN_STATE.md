@@ -6,10 +6,11 @@
 
 ## 지금
 
-- 마일스톤: **3 (v5), 구현.** 검증기를 잠갔다(`v5-phase1-locked`). 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
-- 된 것(개발 빌드로 확인): 커널, `ondold`([docs/GUEST.md](docs/GUEST.md)), Linux 실행기([docs/HOST.md](docs/HOST.md)), `snap`/`rewind`, `ondol-cdr`, 검역, 예열. `dist`를 뺀 `verify_os_v5.py`의 모든 부분이 하나씩 통과한다.
-- 남은 것: 내장 엔진(QEMU가 없을 때, 브랜치 `claude/project-thread-40sqfs`의 `host/engine`)과 그에 따른 v5 검증기 재잠금, Windows, `mkdist`의 Windows 묶음, 회귀.
-- 차례: 커널(채널 셋, `/mnt/host`, `cgroup.freeze`) → `ondold` → 실행기(Linux) → `snap`/`rewind` → `ondol-cdr`과 검역 → 예열 → Windows(실행기, HostFS, 창, 등록) → `mkdist` → 문서 → 회귀와 `v5-pass` → `verify_commercial.py` 2회.
+- 마일스톤: **3 (v5), 구현.** 검증기를 내장 엔진에 맞춰 다시 잠갔다(`v5-phase1-locked`). 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
+- **사용자의 새 요구(2026-12-26): QEMU도 가상화도 없이 실행돼야 한다.** Revision 3.1의 QEMU 기반보다 우선한다. 엔진은 `host/engine`([docs/ENGINE.md](docs/ENGINE.md)), 실행기에는 `host/ondol/src/builtin.rs`로 끼웠다. QEMU는 가상화까지 쓸 수 있을 때만 저절로 고르고, `ONDOL_ENGINE=qemu|builtin`이 이긴다.
+- 된 것(개발 빌드로 확인): 커널, `ondold`([docs/GUEST.md](docs/GUEST.md)), Linux 실행기([docs/HOST.md](docs/HOST.md)), `snap`/`rewind`, `ondol-cdr`, 검역, 예열, 내장 엔진과 그 봉인(seccomp), Windows(실행기, HostFS, 파이프, 창, 등록. wine에서), `mkdist`의 Windows 묶음.
+- 남은 것: 새 검증기로 모든 부분(두 엔진), 문서, 회귀.
+- 차례: `verify_os_v5.py` 전체 → 문서 → v1~v4 회귀와 `v5-pass` → `verify_commercial.py` 2회.
 - `tests/v5/devlock.sh`는 이제 돌리지 않는다. 잠근 파일을 바꾸게 된다.
 - v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).
 
@@ -21,11 +22,16 @@
 | `v3-pass` | 9684be0의 코드 | 2026-12-26 KST. `verify_os_v3.py` PASS(G10 121개, G11 59개, G12 46개, 812초), `verify_os.py` PASS(28초), `verify_os_v2.py` PASS(163초, G6 배율 2.01) |
 | `v4-phase1-locked` | 5f38943 | 기준 리눅스 G13·G14·G15 통과, 고장 낸 구현 50가지가 모두 떨어짐([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 3절) |
 | `v4-pass` | d483c91의 코드 | 2026-12-26 KST. `verify_os_v4.py` PASS(G13 42개, G14 74개, G15 147개, 345초), `verify_os_v3.py` PASS(814초), `verify_os.py` PASS(29초), `verify_os_v2.py` PASS(182초, G6 배율 2.94와 3.39). 저장소의 시험 모두, `mutate.py`는 심은 버그 58개를 모두 잡음 |
-| `v5-phase1-locked` | 442a6cb | 정상 모형 통과, 고장 낸 구현 102가지가 모두 떨어짐([REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md)의 3절) |
+| `v5-phase1-locked` | 다시 잠금(아래) | 모형은 `engine`과 켜지는 시간 말고 모두 통과, 고장 낸 구현 126가지가 모두 떨어짐([REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md)의 3절). 처음 잠금은 442a6cb |
 | `v5-pass` | 아직 | |
 
 표식을 원격에 올리는 것은 이 작업 환경의 git 통로가 막는다(HTTP 403, 정해진 브랜치에만 밀 수 있음). 표식은 로컬에 찍고, 이 표에 커밋을 적는다.
 원격에도 필요하면 사용자가 `git push origin v3-phase1-locked`처럼 직접 밀면 된다. 새로 받은 저장소에서는 `git tag -a 이름 커밋`으로 다시 만든다.
+
+### v5 검증기를 다시 잠근 까닭 (2026-12-26)
+
+처음 잠금(442a6cb)은 기계가 늘 QEMU라고 여겼다. 사용자가 QEMU와 가상화 없이 돌아야 한다고 해서 구현을 멈추고 1A → 1B → 1C를 다시 했다. 무엇이 달라졌는지는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md)의 첫머리에 있다. v1~v4의 잠금은 그대로다.
+새 검증기의 적의 커널(`targets_v5/evil_kernel.c`)이 내장 엔진에서 진짜 구멍 넷을 찾았다. 그것을 고친 것은 잠근 다음의 커밋이다.
 
 ### v3 검증기를 다시 잠근 까닭 (2026-12-25)
 
