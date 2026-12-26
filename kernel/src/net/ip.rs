@@ -486,8 +486,9 @@ pub fn timers(ns: &Arc<NetNs>, now: u64) -> u64 {
     ns.next_piece.fetch_min(next, Ordering::SeqCst);
     for q in late {
         count(&ns.counts.reassembly_failed);
-        // The sender hears of it if we know what it was about.
+        // The sender hears of it if we know what it was about. Nobody complains about a complaint.
         if let Some(first) = q.parts.get(&0)
+            && !is_complaint(q.head.protocol, first.data())
             && let Some(mut p) = Packet::new(q.header.len() + first.len())
         {
             let (a, b) = p.data_mut().split_at_mut(q.header.len());
@@ -507,6 +508,16 @@ const UNREACHABLE: u8 = 3;
 const UNREACHABLE6: u8 = 1;
 /// Complaints per second to other machines.
 const COMPLAINTS: u64 = 100;
+
+/// Whether this is an ICMP message about another packet. If those were answered with their like, two machines
+/// could go on forever (RFC 1122, 3.2.2; RFC 4443, 2.4).
+fn is_complaint(protocol: u8, message: &[u8]) -> bool {
+    match (protocol, message.first()) {
+        (ICMP, Some(kind)) => matches!(kind, 3 | 4 | 5 | 11 | 12),
+        (ICMP6, Some(kind)) => *kind < 128 || *kind == 137,
+        _ => false,
+    }
+}
 
 /// What became of a packet that we have sent, as far as we were told.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -8,9 +8,9 @@
 
 - 마일스톤: **3 (v5), 구현.** 검증기를 내장 엔진에 맞춰 다시 잠갔다(`v5-phase1-locked`). 규약은 [docs/CONTRACT_V5.md](docs/CONTRACT_V5.md), 검증기가 보는 것은 [docs/VERIFIER_V5.md](docs/VERIFIER_V5.md), 감사는 [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
 - **사용자의 새 요구(2026-12-26): QEMU도 가상화도 없이 실행돼야 한다.** Revision 3.1의 QEMU 기반보다 우선한다. 엔진은 `host/engine`([docs/ENGINE.md](docs/ENGINE.md)), 실행기에는 `host/ondol/src/builtin.rs`로 끼웠다. QEMU는 가상화까지 쓸 수 있을 때만 저절로 고르고, `ONDOL_ENGINE=qemu|builtin`이 이긴다.
-- 된 것(개발 빌드로 확인): 커널, `ondold`([docs/GUEST.md](docs/GUEST.md)), Linux 실행기([docs/HOST.md](docs/HOST.md)), `snap`/`rewind`, `ondol-cdr`, 검역, 예열, 내장 엔진과 그 봉인(seccomp), Windows(실행기, HostFS, 파이프, 창, 등록. wine에서), `mkdist`의 Windows 묶음.
-- 남은 것: 새 검증기로 모든 부분(두 엔진), 문서, 회귀.
-- 차례: `verify_os_v5.py` 전체 → 문서 → v1~v4 회귀와 `v5-pass` → `verify_commercial.py` 2회.
+- 구현은 끝났고 `verify_os_v5.py`가 통과했다(G16, G17-L. G17-W는 `PENDING_WINDOWS_RUNNER`). 저장소의 시험도 모두 통과했다.
+- 남은 것: `verify_commercial.py` 2회 연속(G18)과 `v5-pass`, 보고.
+- 첫 연속 실행(5b01f17, 2026-12-26 18시 KST)은 G11의 검사 하나로 떨어졌다. 아래 "G18의 첫 시도"에 적었다.
 - `tests/v5/devlock.sh`는 이제 돌리지 않는다. 잠근 파일을 바꾸게 된다.
 - v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).
 
@@ -27,6 +27,14 @@
 
 표식을 원격에 올리는 것은 이 작업 환경의 git 통로가 막는다(HTTP 403, 정해진 브랜치에만 밀 수 있음). 표식은 로컬에 찍고, 이 표에 커밋을 적는다.
 원격에도 필요하면 사용자가 `git push origin v3-phase1-locked`처럼 직접 밀면 된다. 새로 받은 저장소에서는 `git tag -a 이름 커밋`으로 다시 만든다.
+
+### G18의 첫 시도 (2026-12-26)
+
+1회차에서 G11의 "incomplete packets are given up"만 떨어졌다(0개가 되기까지 24.8초, 한도 18초). 나머지는 모두 통과했다.
+
+- 까닭: 커널은 덜 온 조각을 정한 대로 15초 뒤에 버렸다. 그런데 공격이 끝나고 9.8초 뒤에 호스트의 Linux가 ICMP(자기 쪽에서 조각이 모자란 패킷을 포기했다는 알림)를 보냈고, 시험의 회선이 그것을 둘로 자른 뒤 한 조각을 버렸다. 그 패킷도 15초를 기다린다. 회선 기록에서 조각이 온 때와 커널이 포기한 때를 맞춰 보았다(85.69초와 100.71초).
+- 잠근 검사는 공격 뒤에 온 다른 패킷을 가리지 않는다. 회선이 무작위라 드물게 다시 일어날 수 있다. 검증기도, 기다리는 시간도 바꾸지 않았다.
+- 같은 기록에서 찾은 커널의 버그: 덜 온 ICMP 오류를 포기하면서 다시 ICMP 오류로 알렸다(RFC 1122 3.2.2가 금지). 고쳤고 시험은 `tests/v3/complaints.py`다. 고치기 전에는 떨어지고, 고친 뒤와 기준 리눅스에서는 통과한다.
 
 ### v5 검증기를 다시 잠근 까닭 (2026-12-26)
 
