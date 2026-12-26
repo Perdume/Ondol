@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """What the launcher does when something around it is not as it should be: a QEMU that does not work although there
-seems to be virtualization, and a process in the background that is just ending.
+seems to be virtualization, a process in the background that is just ending, and a copy of the folder that is made
+while a machine is on.
 
     ./mkdist --linux && python3 tests/v5/launcher.py [FOLDER]     FOLDER: another one than dist/ondol-linux
 
@@ -112,6 +113,25 @@ def ending(o):
     check(o("down")[0] == 0, "down")
 
 
+def moving(o, work):
+    """A copy of the folder."""
+    home, there = work + "/home", work + "/there"
+    os.mkdir(home)
+    check(o("run", "--", "sh", "-c", "echo keep > /root/k; sync")[0] == 0, "up, with something on its disk")
+    r = o("install", "--dir", there, HOME=home)
+    check(r[0] == 1 and "ondol down" in r[2] and not os.path.lexists(home + "/.local/bin/ondol"), "the disk of a machine that is on is not copied", r)
+    o("down")
+    r = o("install", "--dir", there, HOME=home)
+    check(r[0] == 0 and os.path.exists(home + "/.local/bin/ondol"), "once it is off it works, although there is half a copy", r)
+    a, b = (os.stat(x + "/data/main.img") for x in (o.root, there))
+    check(b.st_size == a.st_size and b.st_blocks <= a.st_blocks + 2048, "the holes of the disk are holes in the copy", (a.st_blocks, b.st_blocks))
+    o.root, old = there, o.root
+    r = o("run", "--", "cat", "/root/k")
+    check(r[:2] == (0, "keep\n"), "the copy has the same on its disk", r)
+    check(o("down")[0] == 0 and o("uninstall", HOME=home)[0] == 0, "down and uninstall")
+    o.root = old
+
+
 def main():
     source = sys.argv[1] if len(sys.argv) > 1 else REPO + "/dist/ondol-linux"
     work = tempfile.mkdtemp(prefix="ondol-launcher-")
@@ -119,6 +139,7 @@ def main():
         o = Folder(source, work + "/o")
         engines(o, work)
         ending(o)
+        moving(o, work)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print("%s" % ("PASS" if not failures else "FAIL  %d" % failures))

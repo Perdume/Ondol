@@ -4,6 +4,7 @@ use super::{check, is, wide};
 use ondol_win32::*;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::ops::Range;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,51 @@ pub fn make_sparse(f: &File) -> io::Result<bool> {
     // SAFETY: an open file; nothing is given and nothing comes back.
     let r = check(unsafe { DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE as u32, null_mut(), 0, null_mut(), 0, &mut n, null_mut()) });
     if r.as_ref().is_err_and(|e| is(e, ERROR_INVALID_FUNCTION as u32) || is(e, ERROR_NOT_SUPPORTED as u32)) { Ok(false) } else { r.map(|()| true) }
+}
+
+/// Where something has been written to a file, in this order. Everywhere else it is full of zeros.
+pub fn written(f: &File) -> io::Result<Vec<Range<u64>>> {
+    let len = f.metadata()?.len();
+    let mut all = Vec::new();
+    let mut at = 0;
+    while at < len {
+        let mut ask = FILE_ALLOCATED_RANGE_BUFFER::default();
+        ask.FileOffset.QuadPart = at as i64;
+        ask.Length.QuadPart = (len - at) as i64;
+        let mut found = [FILE_ALLOCATED_RANGE_BUFFER::default(); 256];
+        let mut bytes = 0;
+        // SAFETY: an open file, and two places of the sizes that are said.
+        let r = check(unsafe {
+            DeviceIoControl(
+                f.as_raw_handle(),
+                FSCTL_QUERY_ALLOCATED_RANGES as u32,
+                (&raw mut ask).cast(),
+                size_of_val(&ask) as u32,
+                found.as_mut_ptr().cast(),
+                size_of_val(&found) as u32,
+                &mut bytes,
+                null_mut(),
+            )
+        });
+        let there_is_more = match r {
+            Ok(()) => false,
+            Err(e) if is(&e, ERROR_MORE_DATA as u32) => true,
+            // There are no holes on this disk.
+            Err(e) if is(&e, ERROR_INVALID_FUNCTION as u32) || is(&e, ERROR_NOT_SUPPORTED as u32) => return Ok(vec![0..len]),
+            Err(e) => return Err(e),
+        };
+        let before = at;
+        for r in &found[..bytes as usize / size_of::<FILE_ALLOCATED_RANGE_BUFFER>()] {
+            // SAFETY: Windows has filled in both.
+            let (start, n) = unsafe { (r.FileOffset.QuadPart as u64, r.Length.QuadPart as u64) };
+            at = start + n;
+            all.push(start..at.min(len));
+        }
+        if !there_is_more || at <= before {
+            break;
+        }
+    }
+    Ok(all)
 }
 
 /// The path without links in it, as people write it.

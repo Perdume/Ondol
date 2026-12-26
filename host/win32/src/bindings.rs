@@ -354,6 +354,17 @@ pub struct FILETIME {
 }
 pub const FILE_ADD_FILE: i32 = 2;
 pub const FILE_ADD_SUBDIRECTORY: i32 = 4;
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct FILE_ALLOCATED_RANGE_BUFFER {
+    pub FileOffset: LARGE_INTEGER,
+    pub Length: LARGE_INTEGER,
+}
+impl Default for FILE_ALLOCATED_RANGE_BUFFER {
+    fn default() -> Self {
+        unsafe { core::mem::zeroed() }
+    }
+}
 pub const FILE_ATTRIBUTE_DEVICE: i32 = 64;
 pub const FILE_ATTRIBUTE_DIRECTORY: i32 = 16;
 pub const FILE_ATTRIBUTE_NORMAL: i32 = 128;
@@ -467,6 +478,7 @@ pub const FILE_TRAVERSE: i32 = 32;
 pub const FILE_TYPE_DISK: i32 = 1;
 pub const FILE_TYPE_PIPE: i32 = 3;
 pub const FILE_WRITE_ATTRIBUTES: i32 = 256;
+pub const FSCTL_QUERY_ALLOCATED_RANGES: i32 = 606415;
 pub const FSCTL_SET_SPARSE: i32 = 590020;
 pub const FileAttributeTagInfo: FILE_INFO_BY_HANDLE_CLASS = 9;
 pub const FileDispositionInfo: FILE_INFO_BY_HANDLE_CLASS = 4;

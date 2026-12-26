@@ -2,7 +2,7 @@
 
 use crate::folder::{Folder, SYSTEM};
 use crate::say;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -59,19 +59,24 @@ fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
     if to.exists() && !to.join(SYSTEM).exists() && to.read_dir().map_err(bad(to))?.next().is_some() {
         return Err(format!("{}에 다른 것이 있습니다.", to.display()));
     }
+    // This comes first, so that a copy that was not finished is known by it.
+    let system = to.join(SYSTEM);
+    let above = system.parent().unwrap_or(to);
+    fs::create_dir_all(above).map_err(bad(above))?;
+    copy_file(&from.join(SYSTEM), &system, copy_whole)?;
     let mut folders: Vec<PathBuf> = vec![PathBuf::new()];
     while let Some(here) = folders.pop() {
         fs::create_dir_all(to.join(&here)).map_err(bad(&to.join(&here)))?;
         for e in from.join(&here).read_dir().map_err(bad(&from.join(&here)))? {
             let e = e.map_err(bad(from))?;
             let (name, kind) = (here.join(e.file_name()), e.file_type().map_err(bad(&e.path()))?);
-            let its_own = here == Path::new("data") && name != Path::new(SYSTEM);
-            if name == Path::new(STATE) {
+            let its_own = here == Path::new("data");
+            if name == Path::new(STATE) || name == Path::new(SYSTEM) {
                 continue;
             } else if kind.is_dir() {
                 folders.push(name);
             } else if kind.is_file() && !(its_own && to.join(&name).exists()) {
-                copy_file(&e.path(), &to.join(&name))?;
+                copy_file(&e.path(), &to.join(&name), if its_own { copy_disk } else { copy_whole })?;
             }
         }
     }
@@ -79,14 +84,29 @@ fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
 }
 
 /// Next to its place first, so that there never is a half of it.
-fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_file(from: &Path, to: &Path, copy: fn(&Path, &Path) -> io::Result<()>) -> Result<(), String> {
     let mut new = to.as_os_str().to_owned();
     new.push(".new");
     let new = PathBuf::from(new);
-    fs::copy(from, &new).and_then(|_| fs::rename(&new, to)).map_err(|e| {
+    copy(from, &new).and_then(|()| fs::rename(&new, to)).map_err(|e| {
         let _ = fs::remove_file(&new);
         bad(to)(e)
     })
+}
+
+fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
+    fs::copy(from, to).map(drop)
+}
+
+/// The disk of an instance is mostly holes, and nothing but a machine that is off leaves it alone.
+fn copy_disk(from: &Path, to: &Path) -> io::Result<()> {
+    let from = File::open(from)?;
+    if !ondol_sys::lock(&from)? {
+        return Err(io::Error::other("이 자료를 쓰는 기계가 켜져 있습니다. `ondol down`으로 끈 뒤 다시 해 주세요."));
+    }
+    let to = File::create(to)?;
+    ondol_sys::make_sparse(&to)?;
+    ondol_image::instance::copy(&from, &ondol_sys::written(&from)?, &to)
 }
 
 #[cfg(unix)]

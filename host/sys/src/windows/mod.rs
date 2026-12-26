@@ -8,7 +8,7 @@ mod processes;
 mod registration;
 
 pub use console::{Output, Terminal, close_output, close_own_console, listen_for_events};
-pub use files::{Unfinished, canonical, is_program, lock, make_sparse, open_to_read};
+pub use files::{Unfinished, canonical, is_program, lock, make_sparse, open_to_read, written};
 pub use pipes::{Channel, Listener, Stream, address, connect, inherited};
 pub use processes::{Child, can_virtualize, computer, give_up_rights, is_raised, start, start_background};
 pub use registration::{UserPath, desktop, expand, folder_for_programs};

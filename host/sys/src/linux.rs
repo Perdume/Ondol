@@ -5,6 +5,7 @@ use std::ffi::{CString, OsStr, OsString, c_char, c_int, c_ulong, c_void};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, Read, Write};
 use std::net::Shutdown;
+use std::ops::Range;
 use std::os::unix::ffi::OsStringExt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -26,6 +27,9 @@ const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
 const LOCK_EX: c_int = 2;
 const LOCK_NB: c_int = 4;
+const SEEK_DATA: c_int = 3;
+const SEEK_HOLE: c_int = 4;
+const ENXIO: i32 = 6;
 const MSDOS_SUPER_MAGIC: u64 = 0x4d44;
 const EXFAT_SUPER_MAGIC: u64 = 0x2011_bab0;
 const PR_SET_PDEATHSIG: c_int = 1;
@@ -67,6 +71,7 @@ unsafe extern "C" {
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
     fn linkat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char, flags: c_int) -> c_int;
     fn flock(fd: c_int, how: c_int) -> c_int;
+    fn lseek(fd: c_int, at: i64, from: c_int) -> i64;
     fn fstatfs(fd: c_int, about: *mut u64) -> c_int;
     fn prctl(what: c_int, ...) -> c_int;
     fn fork() -> c_int;
@@ -464,6 +469,30 @@ pub fn make_sparse(f: &File) -> io::Result<bool> {
     // SAFETY: an open file, and more room than `struct statfs` needs, which begins with the kind of the file system.
     check(unsafe { fstatfs(f.as_raw_fd(), about.as_mut_ptr()) })?;
     Ok(!matches!(about[0], MSDOS_SUPER_MAGIC | EXFAT_SUPER_MAGIC))
+}
+
+/// Where something has been written to a file, in this order. Everywhere else it is full of zeros.
+pub fn written(f: &File) -> io::Result<Vec<Range<u64>>> {
+    let len = f.metadata()?.len();
+    let mut all = Vec::new();
+    let mut at = 0;
+    loop {
+        // SAFETY: an open file. Nobody else needs the place where it is read next.
+        let find = |from: u64, what| match unsafe { lseek(f.as_raw_fd(), from as i64, what) } {
+            n if n < 0 => Err(io::Error::last_os_error()),
+            n => Ok(n as u64),
+        };
+        let start = match find(at, SEEK_DATA) {
+            Err(e) if e.raw_os_error() == Some(ENXIO) => return Ok(all),
+            r => r?,
+        };
+        at = find(start, SEEK_HOLE)?;
+        // There is a hole at the end of every file.
+        if at <= start || start >= len {
+            return Ok(all);
+        }
+        all.push(start..at.min(len));
+    }
 }
 
 /// The path without links in it, as people write it.

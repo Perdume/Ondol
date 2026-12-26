@@ -5,6 +5,7 @@ use crate::layout::{self, SECTOR};
 use crate::{read_at, rootfs, write_at};
 use std::fs::File;
 use std::io;
+use std::ops::Range;
 
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
@@ -51,6 +52,24 @@ fn make(image: &File, size: u64) -> io::Result<()> {
     image.sync_all()?;
     write_at(image, &layout::table(&[(data, size), (swap, SWAP)]), 0)?;
     image.sync_all()
+}
+
+/// Copies a disk to an empty file. `written`: where there is something in it, so that its holes are holes in the copy.
+/// Nobody else may be at it.
+pub fn copy(from: &File, written: &[Range<u64>], to: &File) -> io::Result<()> {
+    let mut b = vec![0; MIB as usize];
+    to.set_len(from.metadata()?.len())?;
+    for part in written {
+        for at in part.clone().step_by(b.len()) {
+            let piece = &mut b[..(part.end - at).min(MIB) as usize];
+            read_at(from, piece, at)?;
+            // Not every disk knows where its holes are.
+            if piece.iter().any(|c| *c != 0) {
+                write_at(to, piece, at)?;
+            }
+        }
+    }
+    to.sync_all()
 }
 
 #[cfg(test)]
@@ -115,6 +134,26 @@ mod tests {
         // It keeps its size wherever it goes.
         prepare(&t.1, true).unwrap();
         assert_eq!(t.1.metadata().unwrap().len(), MIB + SWAP + DATA_IF_WHOLE);
+    }
+
+    #[test]
+    fn a_copy_is_the_same_and_not_larger() {
+        let (a, b) = (Temporary::new("from"), Temporary::new("to"));
+        prepare(&a.1, true).unwrap();
+        let far = MIB + SWAP + DATA - 5;
+        write_at(&a.1, b"there", far).unwrap();
+        write_at(&a.1, b"across", 300 * MIB - 3).unwrap();
+        let len = a.1.metadata().unwrap().len();
+        // One long part is what there is to know on some disks. That takes longer here than anything else.
+        copy(&a.1, &[0..310 * MIB, len - 2 * MIB..len], &b.1).unwrap();
+        assert_eq!((b.1.metadata().unwrap().len(), sector(&b.1)), (len, sector(&a.1)));
+        let mut got = [0; 6];
+        read_at(&b.1, &mut got, 300 * MIB - 3).unwrap();
+        assert_eq!(&got, b"across");
+        read_at(&b.1, &mut got[..5], far).unwrap();
+        assert_eq!(&got[..5], b"there");
+        #[cfg(unix)]
+        assert!(std::os::unix::fs::MetadataExt::blocks(&b.1.metadata().unwrap()) * 512 < 16 * MIB);
     }
 
     #[test]
