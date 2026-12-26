@@ -6,15 +6,9 @@
 
 ## 지금
 
-- 2026-12-26 01:08 KST에 다시 시작함. 사용자가 올린 번들은 "기존 v3에 골라 합치기"로 정해짐(아래 "번들").
-- 마일스톤: **2 (v4), 구현.** 검증기는 잠갔다(`v4-phase1-locked`). 규약은 [docs/CONTRACT_V4.md](docs/CONTRACT_V4.md), 감사는 [REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md).
-- 끝난 것: 메모리(번들의 스왑, 회수, memcg)와 디스크 여러 개, `mkimage --data` ([docs/SWAP.md](docs/SWAP.md)). `verify_os_v4.py --gates G13` 42개 통과.
-- 끝난 것: 들머리의 `clac`, KASLR, PVH ([docs/BOOT.md](docs/BOOT.md) 9, 10절). `tests/kernel/run.py`의 `places`와 `direct`가 본다.
-- `tests/mm/host`는 스왑까지 돌린다. `mutate.py`가 심은 버그 58개를 모두 잡는다.
-- 끝난 것: 네임스페이스, OverlayFS, cgroup v2, 커널 객체의 셈 ([docs/CONTAINERS.md](docs/CONTAINERS.md)). `--gates G14` 74개 통과(46bc0b8의 코드).
-- 끝난 것: 서명된 패키지, A/B 디스크, `ondol-init`·`ondol-update`·`ondol-boot-confirm`, `ondol-boot` ([docs/UPDATE.md](docs/UPDATE.md)). `--gates G15` 147개 통과. 거절의 까닭은 `tests/v4/update.py`가 본다([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 4절).
-- 차례: v1~v3 검증기와 저장소의 모든 시험 → `verify_os_v4.py` 전체를 한 번에 → `verify_smoke.py`에 v4를 더함 → 표식 `v4-pass`.
-- v4가 통과하기 전에는 v5를 한 줄도 쓰지 않는다.
+- 마일스톤: **3 (v5), Phase 1A.** v4는 통과했다(아래 표). v5의 규약, 검증기, 공격 도구를 먼저 만들어 감사하고 잠근다. 그 전에는 구현을 한 줄도 쓰지 않는다.
+- 차례: `docs/CONTRACT_V5.md` → `verify_os_v5.py`, `targets_v5/`, `verify_commercial.py`, Windows 검증(`verify_windows_g17w.ps1`, `g17w_attack.c`) → 파이썬 모형(`tests/v5/model/`, 손님은 기준 리눅스)으로 통과하는 것을 봄 → 고장 낸 모형이 모두 떨어짐 → `REDTEAM_AUDIT_v5.md` → `LOCKFILE_V5.sha256`.
+- v4에서 끝난 것: 스왑과 회수([docs/SWAP.md](docs/SWAP.md)), KASLR·SMEP·SMAP([docs/BOOT.md](docs/BOOT.md)), 컨테이너([docs/CONTAINERS.md](docs/CONTAINERS.md)), A/B 업데이트([docs/UPDATE.md](docs/UPDATE.md)).
 
 ## 표식
 
@@ -23,7 +17,7 @@
 | `v3-phase1-locked` | 08a7e06 | [REDTEAM_AUDIT_v3.md](REDTEAM_AUDIT_v3.md)의 3절. 옛 기준의 잠금은 963da91 |
 | `v3-pass` | 9684be0의 코드 | 2026-12-26 KST. `verify_os_v3.py` PASS(G10 121개, G11 59개, G12 46개, 812초), `verify_os.py` PASS(28초), `verify_os_v2.py` PASS(163초, G6 배율 2.01) |
 | `v4-phase1-locked` | 5f38943 | 기준 리눅스 G13·G14·G15 통과, 고장 낸 구현 50가지가 모두 떨어짐([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 3절) |
-| `v4-pass` | 아직 | |
+| `v4-pass` | d483c91의 코드 | 2026-12-26 KST. `verify_os_v4.py` PASS(G13 42개, G14 74개, G15 147개, 345초), `verify_os_v3.py` PASS(814초), `verify_os.py` PASS(29초), `verify_os_v2.py` PASS(182초, G6 배율 2.94와 3.39). 저장소의 시험 모두, `mutate.py`는 심은 버그 58개를 모두 잡음 |
 | `v5-phase1-locked` | 아직 | |
 | `v5-pass` | 아직 | |
 
