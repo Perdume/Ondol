@@ -127,6 +127,9 @@ impl Node {
         self.open = None;
     }
 
+    /// Nothing that is open here is in anybody's way.
+    pub fn let_go(&mut self) {}
+
     /// The same folder once more.
     pub fn twin(&self) -> Result<Node> {
         Ok(Node { root: self.root.clone(), file: self.file.clone(), id: self.id, kind: self.kind, open: None })

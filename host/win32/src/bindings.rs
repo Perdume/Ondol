@@ -441,6 +441,7 @@ pub const FILE_LIST_DIRECTORY: i32 = 1;
 pub const FILE_NAME_NORMALIZED: i32 = 0;
 pub const FILE_NON_DIRECTORY_FILE: i32 = 64;
 pub const FILE_OPEN: i32 = 1;
+pub const FILE_OPEN_BY_FILE_ID: i32 = 8192;
 pub const FILE_OPEN_NO_RECALL: i32 = 4194304;
 pub const FILE_OPEN_REPARSE_POINT: i32 = 2097152;
 pub const FILE_READ_ATTRIBUTES: i32 = 128;

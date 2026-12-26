@@ -11,6 +11,8 @@ mod os;
 #[path = "windows.rs"]
 mod os;
 mod server;
+#[cfg(all(test, windows))]
+mod tests;
 
 pub use server::Server;
 

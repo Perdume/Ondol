@@ -7,7 +7,9 @@
 //! same file is opened once more by its handle, whatever its name is now.
 //!
 //! What Windows does differently: a file that is about to lose its name has to be open already, or else nobody can open
-//! it any more (`keep_contents`). And a folder cannot get another name while anything in it is open (`Slot`).
+//! it any more (`keep_contents`). And a folder cannot get another name while anything in it is open, whoever wants to
+//! give it one. The guest remembers hundreds of files, so what it has is a number, and nothing is open that it is not
+//! busy with (`Slot`).
 
 use crate::{Access, Errno, Item, Result, Space};
 use ondol_proto::files::{Attr, Kind};
@@ -318,13 +320,17 @@ struct Share {
     base: Mutex<Vec<u16>>,
     /// The number of the volume, if files on it keep theirs whatever happens to their names.
     serial: Option<u32>,
+    /// Files can be opened by their number, and one that is gone never leaves it to another.
+    by_number: bool,
     slots: Mutex<Vec<Weak<Mutex<Slot>>>>,
 }
 
 /// What is open of a file that the guest has. All of it below a folder has to be closed for a moment while that folder
 /// gets another name.
 struct Slot {
-    /// For looking. None if the file was not there any more afterwards.
+    number: u64,
+    /// For looking. None if it is opened by its number whenever it is needed, or if it was not there any more after a
+    /// folder above it had got another name.
     look: Option<Handle>,
     /// The contents, while the guest is busy with them.
     contents: Option<(Access, Handle)>,
@@ -333,8 +339,8 @@ struct Slot {
 }
 
 impl Slot {
-    fn look(&self) -> Result<&Handle> {
-        self.look.as_ref().ok_or(Errno::ESTALE)
+    fn any(&self) -> Option<&Handle> {
+        self.look.as_ref().or(self.contents.as_ref().map(|(_, h)| h))
     }
 }
 
@@ -349,6 +355,25 @@ impl Share {
             below(&base, &path).ok_or(Errno::ESTALE)?;
         }
         Ok(path)
+    }
+
+    /// The file with this number, if it still is in the shared folder.
+    fn again(&self, number: u64) -> Result<Handle> {
+        // It takes the place of the name.
+        let name = [0, 16, 32, 48].map(|n| (number >> n) as u16);
+        let gone = |e| if matches!(e, ENOENT | EBUSY | Errno::EINVAL) { Errno::ESTALE } else { e };
+        let h = open_in(&self.root, &name, LOOK, FILE_OPEN, FILE_OPEN_BY_FILE_ID).map_err(gone)?;
+        self.inside(&h)?;
+        Ok(h)
+    }
+
+    /// Does something with a file that the guest has.
+    fn with<T>(&self, s: &Slot, f: impl FnOnce(&Handle) -> Result<T>) -> Result<T> {
+        match s.any() {
+            Some(h) => f(h),
+            None if self.by_number => f(&self.again(s.number)?),
+            None => Err(Errno::ESTALE),
+        }
     }
 
     /// Whatever Windows takes for this name, with its path.
@@ -376,7 +401,7 @@ impl Share {
             // The number could be that of another file by now. So nobody ever has the same one.
             None => (u64::MAX, LAST.fetch_add(1, Ordering::Relaxed)),
         };
-        let slot = Arc::new(Mutex::new(Slot { look: Some(h), contents, stays_open: false }));
+        let slot = Arc::new(Mutex::new(Slot { number: number(&i), look: Some(h), contents, stays_open: false }));
         let mut slots = lock(&self.slots);
         if slots.len() == slots.capacity() {
             slots.retain(|s| s.strong_count() > 0);
@@ -426,9 +451,14 @@ impl Root {
         // SAFETY: there is room for as many characters as is said, and nothing else is asked for.
         let ok = unsafe { GetVolumeInformationByHandleW(root.0.as_raw_handle(), null_mut(), 0, &mut serial, null_mut(), null_mut(), system.as_mut_ptr(), system.len() as u32) };
         let len = system.iter().position(|c| *c == 0).unwrap_or(0);
-        let is_steady = ok != 0 && [text("NTFS"), text("ReFS")].iter().any(|s| s[..] == system[..len]);
+        let is = |name: &str| ok != 0 && text(name)[..] == system[..len];
+        let is_steady = is("NTFS") || is("ReFS");
         let me = open(Some(&root), &[], access, FILE_OPEN, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT).map_err(refused)?;
-        let share = Arc::new(Share { root, volume, base: Mutex::new(base), serial: is_steady.then_some(serial), slots: Mutex::default() });
+        let mut share = Share { root, volume, base: Mutex::new(base), serial: is_steady.then_some(serial), by_number: false, slots: Mutex::default() };
+        // The numbers of ReFS are longer than what we have of them. Another computer may say that it has NTFS, and not
+        // open anything by a number.
+        share.by_number = is("NTFS") && me.info().is_ok_and(|i| share.again(number(&i)).is_ok());
+        let share = Arc::new(share);
         // It can be looked at, so what is left is that it is a link, or in a cloud.
         let node = share.node(me, None).map_err(|_| io::Error::other("링크이거나, 이 컴퓨터에 없고 클라우드에만 있는 폴더입니다"))?;
         Ok((Root(share), node))
@@ -463,7 +493,11 @@ impl Node {
         if self.kind == Kind::File {
             // With all the rights that there are to have.
             [Access::Write, Access::Read].into_iter().any(|a| self.contents(a, |_| Ok(())).is_ok());
-            lock(&self.slot).stays_open = true;
+            let mut s = lock(&self.slot);
+            if s.look.is_none() {
+                s.look = self.share.with(&s, |me| open_in(me, &[], LOOK, FILE_OPEN, 0)).ok();
+            }
+            s.stays_open = true;
         }
         Ok(())
     }
@@ -473,7 +507,7 @@ impl Node {
     }
 
     pub fn attr(&self) -> Result<Attr> {
-        let i = lock(&self.slot).look()?.info()?;
+        let i = self.share.with(&lock(&self.slot), Handle::info)?;
         let time = (i.ftLastWriteTime.dwHighDateTime as i64) << 32 | i.ftLastWriteTime.dwLowDateTime as i64;
         Ok(Attr {
             kind: self.kind,
@@ -494,6 +528,21 @@ impl Node {
         }
     }
 
+    /// Closes what can be opened again, because nobody else can rename a folder while something in it is open. What the
+    /// guest writes to stays open until it says that it is done.
+    pub fn let_go(&mut self) {
+        let mut s = lock(&self.slot);
+        if s.stays_open {
+            return;
+        }
+        if self.share.by_number {
+            s.look = None;
+        }
+        if matches!(s.contents, Some((Access::Read, _))) {
+            s.contents = None;
+        }
+    }
+
     /// The same folder once more.
     pub fn twin(&self) -> Result<Node> {
         Ok(Node { share: self.share.clone(), slot: self.slot.clone(), id: self.id, kind: self.kind })
@@ -504,10 +553,10 @@ impl Node {
         if self.kind != Kind::Folder {
             return Err(Errno::ENOTDIR);
         }
-        let s = lock(&self.slot);
-        let me = s.look()?;
-        self.share.inside(me)?;
-        f(me)
+        self.share.with(&lock(&self.slot), |me| {
+            self.share.inside(me)?;
+            f(me)
+        })
     }
 
     pub fn lookup(&self, name: &[u8]) -> Result<Node> {
@@ -639,13 +688,14 @@ impl Node {
         }
         let mut s = lock(&self.slot);
         if s.contents.as_ref().is_none_or(|(a, _)| *a < need) {
-            let me = s.look()?;
-            let again = |access| open_in(me, &[], access, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
-            // Not every file that may be written may be read.
-            let h = match (need, again(if need == Access::Write { FILE_GENERIC_READ | FILE_GENERIC_WRITE } else { FILE_GENERIC_READ })) {
-                (Access::Write, Err(Errno::EACCES)) => again(FILE_GENERIC_WRITE)?,
-                (_, h) => h?,
-            };
+            let h = self.share.with(&s, |me| {
+                let again = |access| open_in(me, &[], access, FILE_OPEN, FILE_NON_DIRECTORY_FILE);
+                // Not every file that may be written may be read.
+                match (need, again(if need == Access::Write { FILE_GENERIC_READ | FILE_GENERIC_WRITE } else { FILE_GENERIC_READ })) {
+                    (Access::Write, Err(Errno::EACCES)) => again(FILE_GENERIC_WRITE | LOOK),
+                    (_, h) => h,
+                }
+            })?;
             // It may have got a second name since, or have gone to a cloud.
             h.kind()?;
             s.contents = Some((need, h));
@@ -690,7 +740,7 @@ impl Node {
 
     /// Opens it for something other than its contents.
     fn aside(&self, access: i32) -> Result<Handle> {
-        open_in(lock(&self.slot).look()?, &[], access, FILE_OPEN, 0)
+        self.share.with(&lock(&self.slot), |me| open_in(me, &[], access, FILE_OPEN, 0))
     }
 
     pub fn sync(&mut self) -> Result<()> {
@@ -749,10 +799,12 @@ impl Share {
         let mut closed = Vec::new();
         for slot in &slots {
             let mut s = lock(slot);
-            let Some(at) = s.look.as_ref().and_then(|h| h.path(self.volume).ok()) else { continue };
+            let Some(at) = s.any().and_then(|h| h.path(self.volume).ok()) else { continue };
             if let Some(rest) = below(path, &at).filter(|r| !r.is_empty()) {
                 (s.look, s.contents) = (None, None);
-                closed.push((slot, rest.to_vec()));
+                if !self.by_number {
+                    closed.push((slot, rest.to_vec()));
+                }
             }
         }
         let r = f();
