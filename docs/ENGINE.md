@@ -12,7 +12,7 @@ target/release/ondol-vm --kernel target/x86_64-unknown-none/release/ondol-kernel
 ```
 
 Windows용은 `--target x86_64-pc-windows-gnu`로 만든 `ondol-vm.exe`이고, 쓰는 법이 같다. Windows에 원래 있는 DLL만 부른다.
-다른 옵션: `--read-only 파일`, `--port 이름=주소:포트`(채널), `--log 파일`(커널의 기록), `--no-input`, `--counts`.
+다른 옵션: `--read-only 파일`, `--port 이름=주소:포트`(채널), `--network`(인터넷), `--log 파일`(커널의 기록), `--no-input`, `--counts`.
 
 프로그램에서는 `ondol_engine::run(Machine { … })`을 부른다. 기계가 끝날 때까지 돌아오지 않고, 끝난 까닭(`End`)을 준다.
 `Machine::remote`를 복제해 두면 다른 스레드에서 끄기(`stop`), NMI(`nmi`), 멈추기(`pause`), 들여다보기(`look`, `read`)를 할 수 있다.
@@ -36,9 +36,20 @@ Windows에서 동기 파이프 핸들 하나로는 읽기와 쓰기를 동시에
 
 ## 3. 장치
 
-커널이 쓰는 것만 있다: APIC와 IOAPIC, PIT의 채널 2, RTC, COM1, PCI, `virtio-blk`, `virtio-console`(채널), 커널 기록(0xe9), 실행기에 하는 말(0xe8), ACPI 전원 끄기.
+커널이 쓰는 것만 있다: APIC와 IOAPIC, PIT의 채널 2, RTC, COM1, PCI, `virtio-blk`, `virtio-console`(채널), `virtio-net`, 커널 기록(0xe9), 실행기에 하는 말(0xe8), ACPI 전원 끄기.
 
 디스크의 읽기와 쓰기는 스레드 하나가, FLUSH는 다른 하나가 한다. FLUSH에는 호스트의 디스크가 다 쓴 뒤에 답한다(`fdatasync`, Windows는 `FlushFileBuffers`).
+
+### 네트워크
+카드(`net.rs`)는 이더넷 프레임을 `Wire`에 넘길 뿐이다. `Machine::network`가 없으면 카드도 없고, 게스트에서 밖으로 나가는 길도 없다.
+
+`Share`(`share.rs`)는 관리자 권한 없이 PC의 인터넷을 나눠 쓰는 `Wire`다. 게스트의 TCP와 UDP를 여기서 끝내고 이 프로세스의 보통 소켓으로 잇는다. 주소는 QEMU의 `user`와 같다: 게스트 10.0.2.15, 라우터 10.0.2.2, 이름 서버 10.0.2.3.
+
+- 이름은 PC가 푸는 방식 그대로 푼다(`getaddrinfo`). 답하는 것은 A와 빈 AAAA뿐이다.
+- 밖에서 게스트로 먼저 들어올 수는 없다.
+- PC 자신만 닿는 주소(127.0.0.0/8, 169.254.0.0/16 등)는 막는다. QEMU와 달리 10.0.2.2로 PC의 127.0.0.1에 닿을 수도 없다.
+- **같은 공유기에 있는 다른 기기와, PC가 바깥에 열어 둔 포트에는 닿는다.** QEMU의 `user`와 같다. 못 믿을 것을 돌릴 때는 네트워크를 주지 않는다.
+- 게스트가 확인하지 않은 것은 다시 보낸다. 연결은 512개, UDP 포트는 256개까지다.
 
 BIOS가 없다. 커널의 ELF를 PVH 입구로 바로 켠다. 부트로더가 든 디스크만으로는 켤 수 없다.
 
@@ -49,7 +60,9 @@ BIOS가 없다. 커널의 ELF를 PVH 입구로 바로 켠다. 부트로더가 �
 | `cargo test -p ondol-engine` | 무작위 명령을 엔진과 실제 CPU에서 돌려 레지스터, 플래그, 메모리를 견준다(`SEED`, `ROUNDS`). 이 PC에 없는 명령이 실제 CPU에 닿지 않는지 모든 명령 번호로 본다 |
 | `PATH=$PWD/host/engine/tests/as-qemu:$PATH python3 verify_os.py` | 저장소의 시험을 고치지 않고 QEMU 자리에 엔진을 끼워 돌린다. `examples/as-qemu.rs`가 QEMU의 옵션과 QMP 중 시험이 쓰는 것을 알아듣는다 |
 
-끼워 돌리기 전에 `cargo build --release -p ondol-engine --examples`와 커널을 만들어 둔다. 이때 검증기가 적는 "QEMU"는 이 엔진이다. 공식 판정은 아니다.
+끼워 돌리기 전에 `cargo build --release -p ondol-engine --examples`와 커널을 만들어 둔다. `host/engine/tests/share.py`는 `Share`를 시험한다: 큰 전송, 연결 40개 동시, 거절과 끊김, 쪼개진 데이터그램. `ONDOL_LOSS=50`을 주면 프레임을 50개에 하나꼴로 잃게 한다.
+
+이때 검증기가 적는 "QEMU"는 이 엔진이다. 공식 판정은 아니다.
 
 ## 5. 결과
 
@@ -71,12 +84,13 @@ CPU 4개로 켜면 셸까지 엔진 0.29, QEMU 0.57초다. 이때 호스트 메�
 네 프로세스가 한꺼번에 시스템 호출만 할 때는 엔진 1.41, QEMU 5.19초다(한 번 잼).
 같은 컨테이너의 Wine 9.0에서 Windows용 exe는 CPU 4개로 셸까지 0.37~0.76초 걸렸다.
 
-엔진을 QEMU 자리에 끼우고 통과한 것: `verify_os.py`(G1~G5)와 `verify_os_v2.py`(G6~G9) 전부, v3의 G10, v4의 G13·G14·G15, `tests/kernel/run.py`의 자체 시험(CPU 1개와 4개), 일부러 넘어뜨리기, NMI, `tests/v5/channels.py`(두 채널 동시에 각각 약 340 MiB/s).
-돌리지 못한 것: G11과 G12(네트워크), v5의 검증기.
+엔진을 QEMU 자리에 끼우고 통과한 것: `verify_os.py`(G1~G5)와 `verify_os_v2.py`(G6~G9) 전부, v3의 G10·G11·G12, v4의 G13·G14·G15, `tests/kernel/run.py`의 자체 시험(CPU 1개와 4개), 일부러 넘어뜨리기, NMI, `tests/v5/channels.py`(두 채널 동시에 각각 약 340 MiB/s).
+`share.py`도 통과했다. PC에서 게스트로 64 MiB를 보낼 때 82 MiB/s였다(한 번 잼).
+돌리지 못한 것: v5의 검증기.
 
 ## 6. 한계
 
-- **네트워크 장치가 없다.** `apk`, `curl`처럼 바깥으로 나가는 일은 못 하고, 네트워크를 보는 G11과 G12는 돌리지 못했다.
+- `Share`는 IPv4의 TCP와 UDP만 잇는다. IPv6와 밖으로 나가는 `ping`은 안 되고, 게스트가 쪼개 보낸 IP 패킷은 버린다.
 - **실제 Windows에서는 아직 확인하지 않았다.** Windows용 exe는 Wine 9.0에서 켜 보았다.
 - PC는 x86-64여야 한다. ARM PC에서는 만들어지지 않는다.
 - 게스트의 CPU에는 AVX, BMI, XSAVE가 없다. 16비트 `push`와 `pop`은 #UD다.

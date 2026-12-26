@@ -14,7 +14,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(unix)]
 mod unix {
     use crate::nbd::Nbd;
-    use ondol_engine::{Disk, End, Machine, Port, Registers, Remote, Store, run};
+    use ondol_engine::{Disk, End, Machine, Network, Port, Registers, Remote, Share, Store, Wire, run};
     use std::collections::HashMap;
     use std::fs::File;
     use std::io::{self, BufRead, BufReader, Read, Write};
@@ -69,6 +69,75 @@ mod unix {
         }
     }
 
+    const MAC: [u8; 6] = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
+
+    /// A wire as QEMU puts it through a socket: every frame with its length in front.
+    struct Cable(UnixStream);
+
+    impl Wire for Cable {
+        fn send(&self, frame: &[u8]) {
+            let _ = (&self.0).write_all(&[&(frame.len() as u32).to_be_bytes(), frame].concat());
+        }
+
+        fn receive(&self, to: &mut [u8]) -> io::Result<usize> {
+            let (mut len, mut rest) = ([0; 4], [0; 256]);
+            (&self.0).read_exact(&mut len)?;
+            let len = u32::from_be_bytes(len) as usize;
+            let n = len.min(to.len());
+            (&self.0).read_exact(&mut to[..n])?;
+            let mut left = len - n;
+            while left > 0 {
+                let n = left.min(rest.len());
+                (&self.0).read_exact(&mut rest[..n])?;
+                left -= n;
+            }
+            Ok(n)
+        }
+
+        fn close(&self) {
+            let _ = self.0.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    fn loss() -> u64 {
+        std::env::var("ONDOL_LOSS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+
+    /// Loses about one of so many frames, in each direction; none if that is 0.
+    struct Lossy {
+        wire: Arc<dyn Wire>,
+        every: u64,
+        n: AtomicU64,
+    }
+
+    impl Lossy {
+        fn loses(&self) -> bool {
+            let n = self.n.fetch_add(1, Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            self.every != 0 && (n ^ n >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 32 & 0xffff_ffff < (1 << 32) / self.every
+        }
+    }
+
+    impl Wire for Lossy {
+        fn send(&self, frame: &[u8]) {
+            if !self.loses() {
+                self.wire.send(frame);
+            }
+        }
+
+        fn receive(&self, to: &mut [u8]) -> io::Result<usize> {
+            loop {
+                let n = self.wire.receive(to)?;
+                if n == 0 || !self.loses() {
+                    return Ok(n);
+                }
+            }
+        }
+
+        fn close(&self) {
+            self.wire.close();
+        }
+    }
+
     /// `a=b,c=d,e` with `,,` for a comma.
     fn parts(v: &str) -> HashMap<String, String> {
         let v = v.replace(",,", "\0");
@@ -83,6 +152,7 @@ mod unix {
     struct Options {
         drives: HashMap<String, HashMap<String, String>>,
         characters: HashMap<String, HashMap<String, String>>,
+        wires: HashMap<String, String>,
         disks: Vec<String>,
         ports: Vec<(String, String)>,
         qmp: Option<String>,
@@ -112,7 +182,16 @@ mod unix {
             match a.as_str() {
                 "-nographic" | "-nodefaults" | "-no-user-config" => {}
                 "-no-reboot" => o.restarts = false,
-                "-machine" | "-accel" | "-cpu" | "-monitor" | "-nic" | "-display" | "-d" | "-rtc" => _ = value(),
+                "-machine" | "-accel" | "-cpu" | "-monitor" | "-display" | "-d" | "-rtc" => _ = value(),
+                "-nic" => {
+                    if value().starts_with("user") {
+                        m.network = Some(Network { mac: MAC, wire: Arc::new(Lossy { wire: Share::new(), every: loss(), n: AtomicU64::new(1) }) });
+                    }
+                }
+                "-netdev" => {
+                    let p = parts(value());
+                    o.wires.insert(p["id"].clone(), p["addr.path"].clone());
+                }
                 "-m" => m.memory_mib = value().trim_end_matches('M').parse().expect("MiB"),
                 "-smp" => m.cpus = value().split(',').next().unwrap().parse().expect("a number"),
                 "-kernel" => o.kernel = Some(value().into()),
@@ -143,6 +222,11 @@ mod unix {
                             sink(&mut m, number(&p["iobase"]), to);
                         }
                         "virtio-serial-pci" => {}
+                        "virtio-net-pci" => {
+                            let mut mac = p["mac"].split(':').map(|b| u8::from_str_radix(b, 16).expect("a MAC address"));
+                            let stream = UnixStream::connect(&o.wires[&p["netdev"]]).expect("the other end of the wire");
+                            m.network = Some(Network { mac: std::array::from_fn(|_| mac.next().unwrap()), wire: Arc::new(Cable(stream)) });
+                        }
                         "virtserialport" => consoles.push((p["name"].clone(), p["chardev"].clone())),
                         d => panic!("no such device here: {d}"),
                     }

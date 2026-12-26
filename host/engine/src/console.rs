@@ -244,7 +244,7 @@ pub fn receive(vm: Weak<Vm>, stream: Arc<dyn Stream>, device: usize, port: usize
     }
 }
 
-fn gather(m: &Memory, c: &Chain, to: &mut Vec<u8>) {
+pub fn gather(m: &Memory, c: &Chain, to: &mut Vec<u8>) {
     for &(pa, len) in &c.from {
         let at = to.len();
         to.resize(at + len as usize, 0);
@@ -253,7 +253,7 @@ fn gather(m: &Memory, c: &Chain, to: &mut Vec<u8>) {
 }
 
 /// Returns how much there was room for.
-fn scatter(vm: &Vm, c: &Chain, mut b: &[u8]) -> usize {
+pub fn scatter(vm: &Vm, c: &Chain, mut b: &[u8]) -> usize {
     let mut done = 0;
     for &(pa, len) in &c.to {
         let n = b.len().min(len as usize);

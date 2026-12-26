@@ -13,8 +13,10 @@ mod decode;
 mod disk;
 mod emit;
 mod legacy;
+mod net;
 mod os;
 mod state;
+mod share;
 mod step;
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -25,6 +27,8 @@ mod vm;
 pub use console::Stream;
 pub use cpu::Counts;
 pub use disk::Store;
+pub use net::Wire;
+pub use share::Share;
 
 use board::{Board, Parts};
 use std::fs::File;
@@ -59,6 +63,12 @@ pub struct Disk {
 pub struct Port {
     pub name: String,
     pub stream: Arc<dyn Stream>,
+}
+
+/// A network card and what it is connected to.
+pub struct Network {
+    pub mac: [u8; 6],
+    pub wire: Arc<dyn Wire>,
 }
 
 /// What a processor of the guest is doing.
@@ -166,6 +176,7 @@ pub struct Machine {
     /// vda, vdb, and so on
     pub disks: Vec<Disk>,
     pub ports: Vec<Port>,
+    pub network: Option<Network>,
     /// What the guest writes to its serial port, and what is typed there.
     pub serial_out: Option<Box<dyn Write + Send>>,
     pub serial_in: Option<Box<dyn Read + Send>>,
@@ -189,6 +200,7 @@ impl Default for Machine {
             cpus: 1,
             disks: Vec::new(),
             ports: Vec::new(),
+            network: None,
             serial_out: None,
             serial_in: None,
             log: None,
@@ -231,7 +243,9 @@ pub fn run(m: Machine) -> io::Result<End> {
     let streams: Vec<_> = m.ports.iter().map(|p| p.stream.clone()).collect();
     let ports: Vec<_> = m.ports.into_iter().map(|p| (p.name, p.stream)).collect();
     let console = (!ports.is_empty()).then(|| console::Console::new(ports));
-    let parts = Parts { disks, console, serial: m.serial_out, log: m.log, words: m.words, texts: m.texts };
+    let wire = m.network.as_ref().map(|n| n.wire.clone());
+    let card = m.network.map(|n| net::Card::new(n.mac, n.wire));
+    let parts = Parts { disks, console, card, serial: m.serial_out, log: m.log, words: m.words, texts: m.texts };
     let vm = Arc::new(vm::Vm::new(memory, m.cpus, Board::new(m.cpus, boot, parts)));
     os::fine_timer();
 
@@ -253,6 +267,11 @@ pub fn run(m: Machine) -> io::Result<End> {
                 let too = d.clone();
                 help("disk", Box::new(move |vm| d.work(vm, &vm.board.devices[i])))?;
                 help("flush", Box::new(move |vm| too.run(vm, &vm.board.devices[i])))?;
+            }
+            if let Some(wire) = wire.clone().filter(|_| vm.board.card(i).is_some()) {
+                help("network", Box::new(move |vm| vm.board.card(i).unwrap().send(vm, &vm.board.devices[i])))?;
+                let weak = Arc::downgrade(&vm);
+                thread::Builder::new().name("wire".into()).stack_size(256 << 10).spawn(move || net::receive(weak, wire, i))?;
             }
             for port in 0..vm.board.console(i).map_or(0, |c| c.count()) {
                 help("port", Box::new(move |vm| vm.board.console(i).unwrap().send(vm, &vm.board.devices[i], port)))?;

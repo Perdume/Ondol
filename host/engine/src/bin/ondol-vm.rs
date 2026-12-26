@@ -1,11 +1,11 @@
 //! Runs a machine from the command line, with its serial port at the terminal. For tests and for finding out what
 //! is wrong; `ondol` itself uses the library.
 
-use ondol_engine::{Disk, End, Machine, run};
+use ondol_engine::{Disk, End, Machine, Network, Share, run};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ondol-vm --kernel FILE [--append LINE] [--memory MIB] [--cpus N] [--disk FILE]... [--read-only FILE]...
-                [--port NAME=ADDRESS:PORT]... [--log FILE] [--no-input] [--counts]";
+                [--port NAME=ADDRESS:PORT]... [--network] [--log FILE] [--no-input] [--counts]";
 
 fn machine() -> Result<Machine, String> {
     let mut m = Machine { serial_out: Some(Box::new(std::io::stdout())), ..Machine::default() };
@@ -15,6 +15,10 @@ fn machine() -> Result<Machine, String> {
         match a.as_str() {
             "--no-input" => {
                 input = false;
+                continue;
+            }
+            "--network" => {
+                m.network = Some(Network { mac: [0x52, 0x54, 0, 0x12, 0x34, 0x56], wire: Share::new() });
                 continue;
             }
             "--counts" => {

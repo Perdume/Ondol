@@ -5,6 +5,7 @@ use crate::End;
 use crate::apic::{self, Clock, Lines};
 use crate::boot::Boot;
 use crate::console::Console;
+use crate::net::Card;
 use crate::disk::Disk;
 use crate::virtio::{Bell, Device, EACH, WINDOW, lock};
 use crate::vm::Vm;
@@ -113,6 +114,7 @@ pub struct Board {
     pub boot: Boot,
     pub devices: Vec<Device>,
     consoles: Vec<Option<Arc<Console>>>,
+    cards: Vec<Option<Arc<Card>>>,
     pub disks: Vec<Option<Arc<Disk>>>,
     pub serial: Sink,
     pub log: Sink,
@@ -135,6 +137,7 @@ pub const PCI_LINES: [u8; 4] = [5, 9, 10, 11];
 pub struct Parts {
     pub disks: Vec<Disk>,
     pub console: Option<Console>,
+    pub card: Option<Card>,
     pub serial: Option<Box<dyn Write + Send>>,
     pub log: Option<Box<dyn Write + Send>>,
     pub words: Option<Box<dyn Write + Send>>,
@@ -149,6 +152,7 @@ impl Board {
             boot,
             devices: Vec::new(),
             consoles: Vec::new(),
+            cards: Vec::new(),
             disks: Vec::new(),
             serial: Sink::new(p.serial),
             log: Sink::new(p.log),
@@ -166,12 +170,21 @@ impl Board {
             b.add(Box::new(d.clone()));
             b.disks.push(Some(d));
             b.consoles.push(None);
+            b.cards.push(None);
         }
         if let Some(c) = p.console {
             let c = Arc::new(c);
             b.add(Box::new(c.clone()));
             b.disks.push(None);
             b.consoles.push(Some(c));
+            b.cards.push(None);
+        }
+        if let Some(c) = p.card {
+            let c = Arc::new(c);
+            b.add(Box::new(c.clone()));
+            b.disks.push(None);
+            b.consoles.push(None);
+            b.cards.push(Some(c));
         }
         b
     }
@@ -179,6 +192,10 @@ impl Board {
     fn add(&mut self, d: Box<dyn crate::virtio::Backend>) {
         let n = self.devices.len();
         self.devices.push(Device::new(n, PCI_LINES[n % PCI_LINES.len()], d));
+    }
+
+    pub fn card(&self, device: usize) -> Option<&Card> {
+        self.cards.get(device)?.as_deref()
     }
 
     pub fn console(&self, device: usize) -> Option<&Console> {

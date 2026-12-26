@@ -459,7 +459,7 @@ fn begin(c: &mut Cpu, s: &mut State) {
 }
 
 fn machine(memory: Memory, prepare: fn(&mut Cpu, &mut State)) -> (End, Arc<Vm>) {
-    let parts = Parts { disks: Vec::new(), console: None, serial: None, log: None, words: None, texts: Vec::new() };
+    let parts = Parts { disks: Vec::new(), console: None, card: None, serial: None, log: None, words: None, texts: Vec::new() };
     let vm = Arc::new(Vm::new(memory, 1, Board::new(1, Boot::for_test(prepare), parts)));
     let c = Cpu::new(vm.clone(), 0).unwrap();
     std::thread::Builder::new().stack_size(8 << 20).spawn(move || c.run()).unwrap().join().unwrap();
