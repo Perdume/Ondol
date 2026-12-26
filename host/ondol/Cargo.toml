@@ -17,3 +17,6 @@ ondol-hostfs = { path = "../hostfs" }
 ondol-image = { path = "../../image" }
 ondol-proto = { path = "../../proto" }
 ondol-sys = { path = "../sys" }
+
+[target.'cfg(windows)'.dependencies]
+ondol-window = { path = "../window" }

@@ -12,7 +12,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const O_NONBLOCK: i32 = 0o4000;
 const O_DIRECTORY: i32 = 0o200000;
@@ -26,6 +26,8 @@ const FD_CLOEXEC: c_int = 1;
 const LOCK_EX: c_int = 2;
 const LOCK_NB: c_int = 4;
 const PR_SET_PDEATHSIG: c_int = 1;
+const PR_SET_SECCOMP: c_int = 22;
+const PR_SET_NO_NEW_PRIVS: c_int = 38;
 const RLIMIT_NOFILE: c_int = 7;
 const TIOCGWINSZ: c_ulong = 0x5413;
 const SIG_BLOCK: c_int = 0;
@@ -171,7 +173,7 @@ impl Listener {
     pub fn accept(&self) -> io::Result<Stream> {
         let s = Stream(self.0.accept()?.0);
         // Whoever has got around the permissions of the file is still somebody else.
-        if s.is_ours()? { Ok(s) } else { Err(denied("another user")) }
+        if s.is_ours()? { Ok(s) } else { Err(denied("다른 사용자의 프로그램입니다")) }
     }
 }
 
@@ -183,7 +185,7 @@ pub fn connect(folder: &Path) -> io::Result<Option<Stream>> {
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Ok(None),
         Err(e) => return Err(e),
     };
-    if s.is_ours()? { Ok(Some(s)) } else { Err(denied("another user listens there")) }
+    if s.is_ours()? { Ok(Some(s)) } else { Err(denied("다른 사용자의 것입니다")) }
 }
 
 // --- Processes -----------------------------------------------------------------------------------------------------
@@ -200,6 +202,11 @@ impl Channel {
         Ok(Channel { ours, theirs })
     }
 
+    /// For a QEMU.
+    pub fn for_qemu() -> io::Result<Channel> {
+        Self::new()
+    }
+
     /// How this very program is told of its end, if it is the one that is started. For `inherited`.
     pub fn name(&self) -> String {
         self.theirs.as_raw_fd().to_string()
@@ -211,7 +218,7 @@ impl Channel {
     }
 
     /// Our end, once the program runs.
-    pub fn open(self, _: &Child) -> io::Result<Stream> {
+    pub fn open(self, _: &mut Child) -> io::Result<Stream> {
         Ok(Stream(self.ours))
     }
 }
@@ -254,9 +261,9 @@ impl Child {
     }
 }
 
-/// Starts a program in this folder. It has nothing of ours but its ends of the channels. The calling thread has to stay
-/// for as long as the program is to live.
-pub fn start(program: &Path, args: &[impl AsRef<OsStr>], folder: &Path, channels: &[&Channel]) -> io::Result<Child> {
+/// Starts a program in this folder. It has nothing of ours but its ends of the channels. If it `only_reads`, it also gets
+/// no more rights than we have, whatever it starts. The calling thread has to stay for as long as the program is to live.
+pub fn start(program: &Path, args: &[impl AsRef<OsStr>], folder: &Path, channels: &[&Channel], only_reads: bool) -> io::Result<Child> {
     let us = std::process::id() as i32;
     let ends: Vec<RawFd> = channels.iter().map(|c| c.theirs.as_raw_fd()).collect();
     let mut c = Command::new(program);
@@ -265,6 +272,9 @@ pub fn start(program: &Path, args: &[impl AsRef<OsStr>], folder: &Path, channels
         // SAFETY: plain system calls, which are allowed between fork and exec. The descriptors are open.
         unsafe {
             check(prctl(PR_SET_PDEATHSIG, SIGKILL))?;
+            if only_reads {
+                check(no_new_rights())?;
+            }
             if getppid() != us {
                 // Too late: we are gone already.
                 _exit(1);
@@ -308,6 +318,119 @@ pub fn close_output() {
     }
 }
 
+unsafe fn no_new_rights() -> c_int {
+    let (yes, unused): (c_ulong, c_ulong) = (1, 0);
+    // SAFETY: a plain system call.
+    unsafe { prctl(PR_SET_NO_NEW_PRIVS, yes, unused, unused, unused) }
+}
+
+/// From now on this process can do nothing but go on with the files and the connections that it has open. With
+/// `network` it can also make new connections. Must be called before other threads are started: they inherit it.
+pub fn give_up_rights(network: bool) -> io::Result<()> {
+    // SAFETY: plain system calls. The filter lives until the call is over, and has as many steps as is said.
+    unsafe {
+        check(no_new_rights())?;
+        if !network {
+            let steps = filter();
+            let program = Program { len: steps.len() as u16, steps: steps.as_ptr() };
+            const FILTER: c_ulong = 2;
+            check(prctl(PR_SET_SECCOMP, FILTER, &raw const program))?;
+        }
+    }
+    Ok(())
+}
+
+/// `struct sock_filter`: what to do, how many steps to skip if it is true and if it is not, and a number.
+type Step = (u16, u8, u8, u32);
+
+/// `struct sock_fprog`
+#[repr(C)]
+struct Program {
+    len: u16,
+    steps: *const Step,
+}
+
+/// What a machine without a network still asks of Linux, in the words of musl. Its files and connections are open
+/// already.
+const NEEDED: [u32; 36] = [
+    0,   // read
+    1,   // write
+    3,   // close
+    5,   // fstat
+    7,   // poll
+    8,   // lseek
+    9,   // mmap
+    10,  // mprotect
+    11,  // munmap
+    12,  // brk
+    14,  // rt_sigprocmask
+    15,  // rt_sigreturn
+    17,  // pread64
+    18,  // pwrite64
+    24,  // sched_yield
+    25,  // mremap
+    28,  // madvise
+    35,  // nanosleep
+    39,  // getpid
+    44,  // sendto
+    45,  // recvfrom
+    48,  // shutdown
+    60,  // exit
+    75,  // fdatasync
+    131, // sigaltstack
+    186, // gettid
+    202, // futex
+    204, // sched_getaffinity
+    219, // restart_syscall
+    228, // clock_gettime
+    230, // clock_nanosleep
+    231, // exit_group
+    271, // ppoll
+    273, // set_robust_list
+    318, // getrandom
+    334, // rseq
+];
+const PRCTL: u32 = 157;
+const CLONE: u32 = 56;
+const STATX: u32 = 332;
+const CLONE3: u32 = 435;
+
+/// The filter. Whatever it does not allow is an error, and nothing dies of it.
+fn filter() -> Vec<Step> {
+    const LOAD: u16 = 0x20;
+    const EQUAL: u16 = 0x15;
+    const HAS: u16 = 0x45;
+    const RETURN: u16 = 0x06;
+    // Places in `struct seccomp_data`.
+    const NUMBER: u32 = 0;
+    const KIND: u32 = 4;
+    const FIRST: u32 = 16;
+    const X86_64: u32 = 0xc000_003e;
+    const ALLOW: u32 = 0x7fff_0000;
+    const KILL: u32 = 0x8000_0000;
+    const ERROR: u32 = 0x0005_0000;
+    const EPERM: u32 = 1;
+    const ENOSYS: u32 = 38;
+    const CLONE_THREAD: u32 = 0x1_0000;
+    const PR_SET_NAME: u32 = 15;
+
+    // The numbers mean something else to programs of 32 bits.
+    let mut f = vec![(LOAD, 0, 0, KIND), (EQUAL, 1, 0, X86_64), (RETURN, 0, 0, KILL), (LOAD, 0, 0, NUMBER)];
+    // Threads, and no processes.
+    f.extend([(EQUAL, 0, 4, CLONE), (LOAD, 0, 0, FIRST), (HAS, 0, 1, CLONE_THREAD), (RETURN, 0, 0, ALLOW), (RETURN, 0, 0, ERROR | EPERM)]);
+    // The names of threads.
+    f.extend([(EQUAL, 0, 4, PRCTL), (LOAD, 0, 0, FIRST), (EQUAL, 0, 1, PR_SET_NAME), (RETURN, 0, 0, ALLOW), (RETURN, 0, 0, ERROR | EPERM)]);
+    // The library then uses the older ones, of which more can be seen here.
+    for n in [STATX, CLONE3] {
+        f.extend([(EQUAL, 0, 1, n), (RETURN, 0, 0, ERROR | ENOSYS)]);
+    }
+    for n in NEEDED {
+        f.extend([(EQUAL, 0, 1, n), (RETURN, 0, 0, ALLOW)]);
+    }
+    f.push((RETURN, 0, 0, ERROR | EPERM));
+    f
+}
+
 /// So many files this program may have open. It asks for as many as it can get.
 pub fn most_files() -> usize {
     let mut l = [0; 2];
@@ -334,6 +457,11 @@ pub fn lock(f: &File) -> io::Result<bool> {
 /// Only what has been written takes place on the disk. Here all files are like that.
 pub fn make_sparse(_: &File) -> io::Result<()> {
     Ok(())
+}
+
+/// The path without links in it, as people write it.
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    path.canonicalize()
 }
 
 /// An ordinary file that is only read. Anything else is an error, and nobody waits for it.
@@ -417,6 +545,14 @@ pub fn is_program(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// Has to be called once, at the beginning of the program.
+pub fn begin() {}
+
+/// Can programs use here what the processor has for virtual machines? If not, the error says why.
+pub fn can_virtualize() -> io::Result<()> {
+    OpenOptions::new().read(true).write(true).open("/dev/kvm").map(drop)
+}
+
 // --- Terminals -----------------------------------------------------------------------------------------------------
 
 /// The terminal in which this program runs, as it was found.
@@ -459,6 +595,35 @@ impl Terminal {
     }
 }
 
+/// The standard output or the standard error, for bytes of any kind.
+pub struct Output {
+    is_error: bool,
+}
+
+impl Output {
+    pub fn normal() -> Output {
+        Output { is_error: false }
+    }
+    pub fn error() -> Output {
+        Output { is_error: true }
+    }
+}
+
+impl Write for Output {
+    /// They go out at once.
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        if self.is_error {
+            return io::stderr().write(b);
+        }
+        let mut o = io::stdout().lock();
+        o.write_all(b)?;
+        o.flush().map(|()| b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// From now on `tell` hears of these things, in a thread of its own. Without it they do what they do to any program.
 /// Must be called before other threads are started.
 pub fn listen_for_events(mut tell: impl FnMut(Event) + Send + 'static) -> io::Result<()> {
@@ -486,18 +651,4 @@ pub fn listen_for_events(mut tell: impl FnMut(Event) + Send + 'static) -> io::Re
         }
     })?;
     Ok(())
-}
-
-/// Waits until `test` is true, for this long.
-pub fn wait_until(time: Duration, mut test: impl FnMut() -> bool) -> bool {
-    let end = Instant::now() + time;
-    loop {
-        if test() {
-            return true;
-        }
-        if Instant::now() >= end {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }

@@ -37,7 +37,9 @@ const PIECE: usize = 64 << 10;
 /// faster the next time.
 const REST: Duration = Duration::from_millis(300);
 
-/// To whoever has started this process, on the standard output: it works.
+/// Comes after the answer to whoever has started this process, which goes to the standard output.
+pub const ANSWER_END: u8 = 0;
+/// The answer: it works.
 pub const STARTED: &str = "+";
 /// Another process has the instance.
 pub const TAKEN: &str = "=";
@@ -46,7 +48,7 @@ pub const TAKEN: &str = "=";
 pub fn serve(folder: &Folder, instance: &str, options: Options) -> u8 {
     let answer = |text: &str| {
         // Whoever has asked may have gone, and the machine is there for others as well.
-        let _ = io::stdout().write_all(text.as_bytes()).and_then(|()| io::stdout().flush());
+        let _ = io::stdout().write_all(&[text.as_bytes(), &[ANSWER_END]].concat()).and_then(|()| io::stdout().flush());
         ondol_sys::close_output();
     };
     match Daemon::start(folder, instance, options) {

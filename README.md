@@ -1,27 +1,46 @@
 # Ondol
 
-An x86_64 operating system written from scratch. It runs Linux programs compiled by other people (`busybox` from Alpine, `sqlite3` built from the sqlite.org source, `tcc` built from its official source) **without changing a single byte of them**, and its files and databases survive a reboot or a power cut in the middle of a write.
+A small, portable computer in one folder, for opening files you do not trust. No installation, no administrator rights, no QEMU, and no virtualization support in the BIOS.
 
-- The kernel and file system are written in Rust (`no_std`). The only external code in them is the TCP state machine of [smoltcp](vendor/README.md), unmodified and vendored. The boot loader is NASM assembly.
-- It runs on several CPUs at once. There is no big kernel lock, and unmapping memory returns only after the other cores' TLBs have been flushed by IPI.
-- Inside the guest, `tcc` compiles its own source, and the result is byte-for-byte identical to the one built on the host.
-- It uses no source code from other kernels and no OS framework.
-- A single disk image boots by itself. That image is both the `virtio-blk` disk and the root file system. There is no RAM disk, and QEMU's `-kernel` option is not used.
+- **Ondol Drop** opens a suspicious PDF, image or ZIP inside a disposable machine that has no network and no access to your files. Only pixels come out, and from these the host makes a clean copy (PDF or PNG). The machine is destroyed after every file.
+- **`ondol`** is a Linux-compatible command line in the same kind of machine: `python3`, `git`, `sqlite3`, `tcc` and a shell, with snapshots that rewind in well under a second.
+- Under both is an **x86_64 operating system written from scratch**. It runs Linux programs compiled by other people (`busybox`, CPython and `git` from Alpine, `sqlite3`, `redis`, `tcc`) without changing a byte of them. It uses no source code from other kernels and no OS framework.
+- The machine is run by **Ondol's own engine**, an ordinary process that translates the guest's code. If the computer has KVM or the Windows Hypervisor Platform enabled *and* QEMU is present, that is used instead.
+
+> **Status.** Everything below has been tested on Linux. The Windows version has only been run under Wine; the test for a real Windows 11 is in the bundle (`verify_windows_g17w.ps1`), and until it has passed there, treat the Windows version as untested.
 
 ## Quick start
 
-You need Rust 1.97 or later with the `x86_64-unknown-none` target, `nasm`, and `qemu-system-x86_64`. On Ubuntu:
+You need Rust 1.97 or later, `nasm`, `gcc`, and for the Windows bundle `gcc-mingw-w64-x86-64`. Every crate is vendored, so a build needs no network.
 
 ```sh
-sudo apt install nasm qemu-system-x86
-rustup target add x86_64-unknown-none
+rustup target add x86_64-unknown-none x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+git clone https://github.com/Perdume/Ondol
+cd Ondol
+./mkdist                 # dist/ondol-linux/, dist/ondol-win64/ and dist/ondol-win64-portable.zip
 ```
+
+`./mkdist --linux` or `--windows` makes only one of them. The Linux bundle is three files that can be moved anywhere:
+
+```sh
+cd dist/ondol-linux
+./ondol quarantine suspicious.pdf --out safe.pdf      # open it in a throwaway machine, keep only what it looks like
+./ondol shell                                         # a shell in a machine of its own
+./ondol run -- python3 -c 'print(6 * 7)'              # one command, with its input, output and exit code
+./ondol up --mount ~/work                             # that folder, and nothing else, appears as /mnt/host
+./ondol snap before && ./ondol rewind before          # keep the files as they are now, and go back to them
+./ondol doctor                                        # what the machine runs on here, and why
+```
+
+On Windows, unpack `ondol-win64-portable.zip` and double-click `ondol.exe`, or run `.\ondol.exe drop --ui`.
+
+### The bare system in QEMU
+
+The system also boots by itself from a disk image, with its own boot loader. This needs `qemu-system-x86_64`.
 
 Build a 256 MiB image and boot it with four cores:
 
 ```sh
-git clone https://github.com/Perdume/Ondol
-cd Ondol
 ./mkimage /tmp/ondol.img 256 /bin/busybox=targets/busybox /bin/sqlite3=targets/sqlite3
 qemu-system-x86_64 -machine pc -cpu max -smp 4 -accel tcg,thread=multi -m 512M -nographic -no-reboot -nic none \
   -device virtio-blk-pci,drive=hd0 -drive file=/tmp/ondol.img,if=none,id=hd0,format=raw,cache=writeback
@@ -38,18 +57,32 @@ poweroff -f
 
 Use `poweroff -f` to shut down. Boot the same image again and your files are still there.
 
-## Status and limitations
+## What keeps a bad file in
 
-Ondol has only been run on QEMU's `pc` machine (tested with QEMU 8.2.2 using TCG, its software CPU emulation). It has not been run on real hardware.
+1. The host reads the file without interpreting it. The decoders for PDF, JPEG, PNG, WebP and ZIP exist only inside the guest.
+2. In the guest, an unprivileged process with no capabilities, no network, 96 MiB of memory and a 64 MiB RAM disk decodes it.
+3. That runs on Ondol's kernel, in a machine without a network device and without a shared folder.
+4. The machine is a separate process. On Linux a seccomp filter leaves it nothing but the files and connections it already has; on Windows it runs at low integrity and cannot start programs.
+5. Its answer is treated as hostile: a fixed header, at most 4096 x 4096 raw RGBA per page, and a strictly parsed report. The host writes the PDF or PNG itself.
+6. Ten seconds after it began, whatever has not finished is killed.
 
-- **Disk:** `virtio-blk` is the only disk driver, so it does not boot on real PCs or on virtual machines that do not offer a `virtio-blk` disk.
-- **Not implemented:** networking, dynamic linking (`PT_INTERP`), multi-user login, extended attributes, and swap.
+No sandbox is perfect. Limits that are known are listed in [docs/ENGINE.md](docs/ENGINE.md), [docs/HOST.md](docs/HOST.md) and section 2 of [REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md).
+
+## Limitations
+
+- A safe copy is a picture. Its text cannot be selected or searched.
+- Real hardware is not supported: the only drivers are for `virtio` devices, and there is no USB, Wi-Fi, sound or graphical desktop in the guest.
+- The computer must be x86-64.
+- `ondol.exe` is not signed, so Windows SmartScreen may ask before the first start.
 
 ## Architecture
 
 ```
-Disk: MBR → stage2 → kernel ELF → partition 1 (root file system)
-
+Host     ondol            commands, the window of Ondol Drop (Windows), one background process per machine
+         host/hostfs      /mnt/host: one folder, one path component at a time, no links
+         host/engine      x86-64 to x86-64 translation, virtio devices, user-mode network
+──────────────────────── virtio-console: CH0 commands and terminals, CH1 files, CH2 quarantine
+Guest    ondold, ondol-cdr
 User (ring 3)      busybox init → busybox sh → …, sqlite3
 ──────────────────────────────────── syscalls / faults / interrupts
 System calls       syscall/          argument checks and errno per call, in the order Linux does them
@@ -58,11 +91,13 @@ Terminal, pipes    tty.rs pipe.rs    line editing, job control, 64 KB pipes and 
 Files              vfs/              path lookup, fd tables, /dev, /proc, poll, record locks
 File system        ../fs/            OFS, a custom format whose journal also covers file data;
                                      the kernel and the host tools share this code
-Virtual memory     mm/               4-level page tables, demand paging, copy-on-write, mmap,
-                                     frame and heap allocators
+Containers         proc/ vfs/ mm/    namespaces, memory cgroups, OverlayFS
+Network            net/              TCP (smoltcp), UDP, ICMP, SYN cookies, bounded reassembly
+Virtual memory     mm/               4-level page tables, demand paging, copy-on-write, mmap, swap,
+                                     reclaim, frame and heap allocators
 Scheduler          sched.rs sync.rs  fair, timer-preemptive, one run queue per core; spinlocks,
                                      wait queues, sleeping locks
-Disk               drivers/          PCI, virtio-blk (legacy and modern), interrupt-driven completion
+Disk               drivers/          PCI, virtio-blk, virtio-net, virtio-console
 Machine            arch/             core startup, per-CPU data, traps, GDT/IDT/TSS, LAPIC/IOAPIC,
                                      PIT/TSC, serial, ACPI
 ```
@@ -83,10 +118,15 @@ Rules the kernel keeps:
 |---|---|
 | `boot/` | Boot loader |
 | `kernel/`, `fs/` | Kernel and file system crates |
+| `host/` | The launcher `ondol`, its engine, the shared folder and the Windows window |
+| `ondold/`, `cdr/`, `proto/` | The guest's side of the launcher, the quarantine decoders, and the frames both sides speak |
+| `store/`, `launcher/`, `ab/`, `system/` | Packages, containers and signed A/B updates in the guest |
+| `mkdist` | Builds the bundles that people get |
 | `mkimage`, `tools/` | Disk image builder |
-| `targets/`, `targets_v2/` | Locked test binaries and sources, with their origin and build steps ([v1](targets/build/README.md), [v2](targets_v2/build/README.md)) |
-| `verify_os.py`, `verify_os_v2.py` | Locked black-box verifiers |
-| `nbd_adversary.py` | Locked NBD server that simulates power cuts by dropping, reordering or tearing unflushed writes |
+| `vendor/` | Crates of others, unchanged, with [the reason for each](vendor/README.md) |
+| `targets/` to `targets_v5/` | Locked test binaries and sources, with their origin and build steps ([v1](targets/build/README.md), [v2](targets_v2/build/README.md)) |
+| `verify_os*.py`, `verify_commercial.py` | Locked black-box verifiers |
+| `nbd_adversary.py`, `net_adversary.py` | Locked. An NBD server that simulates power cuts by dropping, reordering or tearing unflushed writes, and a hostile network |
 | `tests/` | All other tests |
 | `refs/linux/` | Tools that build the real Linux image used as the reference for the verifiers and comparison tests. Not part of Ondol |
 | `docs/` | Specifications |
@@ -94,22 +134,27 @@ Rules the kernel keeps:
 The documents in `docs/` are written in Korean:
 
 - **Kernel:** [boot](docs/BOOT.md), [memory](docs/MM.md), [processes](docs/PROC.md), [files](docs/VFS.md), [file system and disk](docs/FS.md), [shared mappings and page cache](docs/PAGECACHE.md), [Linux ABI](docs/ABI.md), [internal interfaces](docs/INTERFACES.md)
+- **Launcher and quarantine:** [launcher](docs/HOST.md), [engine](docs/ENGINE.md), [guest side](docs/GUEST.md), [channels](docs/CHANNELS.md), [containers](docs/CONTAINERS.md), [updates](docs/UPDATE.md), [packages](docs/STORE.md)
+- **Network and memory:** [network](docs/NET.md), [mounts](docs/MOUNTS.md), [swap and reclaim](docs/SWAP.md)
 - **Multicore:** [design](docs/SMP.md), [core startup and scheduler](docs/SMP_BOOT.md), [TLB shootdown and threads](docs/SMP_PROC.md), [evidence that there is no big lock](docs/LOCKS.md)
-- **Testing:** [verifier v1](docs/VERIFIER.md), [verifier v2](docs/VERIFIER_V2.md), [power-cut tests](docs/CRASH.md), [NBD power cuts](docs/NBD.md), [tcc in the guest](docs/TCC.md)
-- **Project contracts:** [v1](docs/CONTRACT.md), [v2](docs/CONTRACT_V2.md)
+- **Testing:** [verifier v1](docs/VERIFIER.md), [v2](docs/VERIFIER_V2.md), [v3](docs/VERIFIER_V3.md), [v4](docs/VERIFIER_V4.md), [v5](docs/VERIFIER_V5.md), [power-cut tests](docs/CRASH.md), [NBD power cuts](docs/NBD.md), [tcc in the guest](docs/TCC.md)
+- **Project contracts:** [v1](docs/CONTRACT.md), [v2](docs/CONTRACT_V2.md), [v4](docs/CONTRACT_V4.md), [v5](docs/CONTRACT_V5.md)
 
 ## Verification
 
-Two black-box verifiers boot the image in QEMU and check it from the outside. They measure speed as well, so run them on an otherwise idle machine.
+Each stage has a black-box verifier that was written, audited against deliberately broken systems, and locked before the work on that stage began. They measure speed as well, so run them on an otherwise idle machine.
 
 | Command | What it checks |
 |---|---|
-| `sha256sum -c LOCKFILE.sha256 LOCKFILE_V2.sha256` | The verifiers and target binaries are unchanged since they were locked, before the matching kernel work began |
-| `python3 verify_os_v2.py` | Verifier v2, about 3 to 5 minutes: four cores (G6), shared mappings and SQLite WAL (G7), power cuts on a disk that drops unflushed writes (G8), `tcc` self-compilation (G9), and all v1 gates twice, once as written and once on four cores |
-| `python3 verify_os.py` | Verifier v1, about 1 minute: gates G1 to G5 over six boots |
-| `tests/v2/official.sh` | The official run: both lock files, v1 once, then v2 three times in a row. It needs a clean git working tree and overwrites `verification_report_v2.log` |
+| `python3 verify_commercial.py` | All five lock files, then every gate from G1 to G17-L, twice in a row from a fresh clone |
+| `python3 verify_os_v5.py` | G16: start-up time, memory of four machines, snapshots, warm quarantine. G17-L: portability, terminals, shared folder, quarantine, forged answers, a hostile kernel attacking the engine, the Windows bundle |
+| `python3 verify_os_v4.py` | G13: swap and reclaim. G14: kernel exploits. G15: containers and A/B updates |
+| `python3 verify_os_v3.py` | G10 to G12: dynamic linking, the Linux ABI, networking under attack |
+| `python3 verify_os_v2.py` | G6 to G9: four cores, shared mappings and SQLite WAL, power cuts, `tcc` compiling itself |
+| `python3 verify_os.py` | G1 to G5: the basics |
+| `verify_windows_g17w.ps1` (in the Windows bundle) | G17-W: what only a real Windows 11 can answer. On Linux it is always reported as `PENDING_WINDOWS_RUNNER` |
 
-Records of three consecutive passing runs are in [verification_report.log](verification_report.log) (v1) and [verification_report_v2.log](verification_report_v2.log) (v2). The commit IDs and paths in these logs, and those in the documents, refer to the repository where Ondol was first developed.
+What each audit found is in [REDTEAM_AUDIT_v3.md](REDTEAM_AUDIT_v3.md), [v4](REDTEAM_AUDIT_v4.md) and [v5](REDTEAM_AUDIT_v5.md). Records of passing runs are in the `verification_report*.log` files. The commit IDs and paths in the first two of these, and those in the older documents, refer to the repository where Ondol was first developed.
 
 <details>
 <summary>More tests</summary>
@@ -135,14 +180,16 @@ Records of three consecutive passing runs are in [verification_report.log](verif
 
 ## Locked files
 
-Do not edit the files listed in `LOCKFILE.sha256` and `LOCKFILE_V2.sha256`. Git does not keep read-only permissions, so make them read-only again after cloning:
+Do not edit the files listed in `LOCKFILE.sha256` and `LOCKFILE_V2.sha256` to `LOCKFILE_V5.sha256`. Git does not keep read-only permissions, so make them read-only again after cloning:
 
 ```sh
-awk '{print $2}' LOCKFILE.sha256 LOCKFILE_V2.sha256 | xargs chmod 444
+awk '{print $2}' LOCKFILE*.sha256 | xargs chmod 444
 ```
 
 ## Third-party software
 
-The binaries and sources under `targets/` and `targets_v2/` include BusyBox, SQLite, TinyCC and musl. They are test programs that run on Ondol, not part of the kernel, and each remains under its own license. Where each one came from is recorded in [targets/build/README.md](targets/build/README.md) and [targets_v2/build/README.md](targets_v2/build/README.md).
+The binaries and sources under `targets/` to `targets_v5/` include BusyBox, SQLite, TinyCC, musl and packages of Alpine Linux, among them CPython and git. They run on Ondol and are not part of the kernel. `mkdist` puts some of them into the system image of the bundles. Each remains under its own license. Where each one came from is recorded in [targets/build/README.md](targets/build/README.md) and [targets_v2/build/README.md](targets_v2/build/README.md).
+
+The crates in `vendor/` are under permissive licenses, whose texts are in the bundles at `/usr/share/licenses` of the guest. QEMU is not part of any bundle.
 
 No open-source license has been chosen for Ondol's own code.

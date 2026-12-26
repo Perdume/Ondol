@@ -1,0 +1,14 @@
+# The window of Ondol Drop (src/lib.rs). There is nothing in it on other systems.
+[package]
+name = "ondol-window"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ondol-win32 = { path = "../win32" }

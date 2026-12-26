@@ -13,6 +13,41 @@ pub struct Page {
     pub pixels: Vec<u8>,
 }
 
+/// A page as it is kept: the lines of a PNG, compressed.
+pub struct Sheet {
+    pub width: u32,
+    pub height: u32,
+    /// With a fourth value for how opaque it is, or lying on white paper.
+    is_glass: bool,
+    data: Vec<u8>,
+}
+
+impl Sheet {
+    /// `may_be_glass`: what can be seen through stays like that. A PDF has no such pages.
+    pub fn new(page: &Page, may_be_glass: bool) -> Sheet {
+        let is_glass = may_be_glass && page.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+        let data = if is_glass { pack::<4>(page) } else { pack::<3>(page) };
+        Sheet { width: page.width, height: page.height, is_glass, data }
+    }
+}
+
+/// How a page is drawn in a window: blue, green, red and nothing, in lines from the top.
+#[cfg(windows)]
+impl ondol_window::Page for Sheet {
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn pixels(&self) -> Vec<u8> {
+        fn turn<const C: usize>(s: &Sheet, colours: impl Fn(&[u8; C]) -> [u8; 3]) -> Option<Vec<u8>> {
+            let data = unpack::<C>(&s.data, s.width as usize)?;
+            Some(data.as_chunks::<C>().0.iter().flat_map(|p| { let [r, g, b] = colours(p); [b, g, r, 0] }).collect())
+        }
+        let made = if self.is_glass { turn::<4>(self, |p| colours(*p)) } else { turn::<3>(self, |p| *p) };
+        made.expect("it was made here")
+    }
+}
+
 /// The files that are being made. They get their names all at once when everything is in them.
 pub enum Paper {
     Pdf(Pdf),
@@ -30,15 +65,15 @@ impl Paper {
         if pdf { Pdf::new(first).map(Paper::Pdf) } else { Ok(Paper::Png(target.into(), vec![first])) }
     }
 
-    pub fn add(&mut self, number: u32, page: &Page) -> io::Result<()> {
+    pub fn add(&mut self, number: u32, sheet: &Sheet) -> io::Result<()> {
         match self {
-            Paper::Pdf(p) => p.add(page),
+            Paper::Pdf(p) => p.add(sheet),
             Paper::Png(target, files) => {
                 if number > 0 {
                     files.push(Unfinished::new(&numbered(target, number + 1))?);
                 }
                 let file = files.last_mut().expect("there is one from the beginning").file();
-                png(file, page)
+                png(file, sheet)
             }
         }
     }
@@ -50,6 +85,18 @@ impl Paper {
             Paper::Png(_, files) => files,
         };
         files.into_iter().map(Unfinished::finish).collect()
+    }
+}
+
+#[cfg(windows)]
+impl Paper {
+    /// As above, for only one file: with the first of these names that is free.
+    pub fn finish_as_new(self, names: impl Iterator<Item = PathBuf>) -> io::Result<PathBuf> {
+        let file = match self {
+            Paper::Pdf(p) => p.end()?,
+            Paper::Png(_, mut files) => files.swap_remove(0),
+        };
+        file.finish_as_new(names)
     }
 }
 
@@ -66,8 +113,7 @@ fn numbered(target: &Path, number: u32) -> PathBuf {
 
 // --- PNG -----------------------------------------------------------------------------------------------------------
 
-fn png(out: &mut impl Write, page: &Page) -> io::Result<()> {
-    let clear = page.pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255);
+fn png(out: &mut impl Write, sheet: &Sheet) -> io::Result<()> {
     out.write_all(b"\x89PNG\r\n\x1a\n")?;
     let mut chunk = |name: &[u8; 4], data: &[u8]| {
         out.write_all(&(data.len() as u32).to_be_bytes())?;
@@ -75,12 +121,11 @@ fn png(out: &mut impl Write, page: &Page) -> io::Result<()> {
         out.write_all(data)?;
         out.write_all(&(!crc(crc(!0, name), data)).to_be_bytes())
     };
-    let (width, height) = (page.width.to_be_bytes(), page.height.to_be_bytes());
-    let head = [&width[..], &height, &[8, if clear { 6 } else { 2 }, 0, 0, 0]].concat();
-    let data = if clear { pack::<4>(page) } else { pack::<3>(page) };
+    let (width, height) = (sheet.width.to_be_bytes(), sheet.height.to_be_bytes());
+    let head = [&width[..], &height, &[8, if sheet.is_glass { 6 } else { 2 }, 0, 0, 0]].concat();
     chunk(b"IHDR", &head)?;
     // One chunk may not be longer than 2^31 - 1. No page comes near that.
-    chunk(b"IDAT", &data)?;
+    chunk(b"IDAT", &sheet.data)?;
     chunk(b"IEND", &[])
 }
 
@@ -205,6 +250,26 @@ fn band<const C: usize>(page: &Page, width: usize, from: usize, to: usize) -> Ve
     out
 }
 
+/// The other way round. For the lines that are made here, nothing else.
+#[cfg(any(windows, test))]
+fn unpack<const C: usize>(data: &[u8], width: usize) -> Option<Vec<u8>> {
+    let lines = miniz_oxide::inflate::decompress_to_vec_zlib(data).ok()?;
+    let mut out: Vec<u8> = Vec::with_capacity(lines.len());
+    for line in lines.chunks(1 + width * C) {
+        let start = out.len();
+        out.extend_from_slice(&line[1..]);
+        match line[0] {
+            2 if start > 0 => {
+                let (above, now) = out[start - width * C..].split_at_mut(width * C);
+                now.iter_mut().zip(above).for_each(|(x, a)| *x = x.wrapping_add(*a));
+            }
+            1 => (start + C..out.len()).for_each(|i| out[i] = out[i].wrapping_add(out[i - C])),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 fn difference(to: &mut [u8], a: &[u8], b: &[u8]) {
     to.iter_mut().zip(a.iter().zip(b)).for_each(|(to, (a, b))| *to = a.wrapping_sub(*b));
 }
@@ -249,8 +314,11 @@ impl Pdf {
         f.write_all(b"endobj\n")
     }
 
-    fn add(&mut self, page: &Page) -> io::Result<()> {
-        let (w, h) = (page.width, page.height);
+    fn add(&mut self, sheet: &Sheet) -> io::Result<()> {
+        if sheet.is_glass {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (w, h) = (sheet.width, sheet.height);
         // 150 pixels are an inch, and an inch is 72 points.
         let points = |n: u32| n as f64 * 72.0 / 150.0;
         let (across, down) = (points(w), points(h));
@@ -259,13 +327,12 @@ impl Pdf {
         self.object(&format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {across:.2} {down:.2}]/Resources<</XObject<</I {picture} 0 R>>>>/Contents {what} 0 R>>"), None)?;
         let draw = format!("q {across:.2} 0 0 {down:.2} 0 0 cm /I Do Q");
         self.object(&format!("<</Length {}>>", draw.len()), Some(draw.as_bytes()))?;
-        let data = pack::<3>(page);
         self.object(
             &format!(
                 "<</Type/XObject/Subtype/Image/Width {w}/Height {h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/FlateDecode/DecodeParms<</Predictor 15/Colors 3/BitsPerComponent 8/Columns {w}>>/Length {}>>",
-                data.len()
+                sheet.data.len()
             ),
-            Some(&data),
+            Some(&sheet.data),
         )
     }
 
@@ -289,7 +356,6 @@ impl Pdf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use miniz_oxide::inflate::decompress_to_vec_zlib;
 
     fn page(width: u32, height: u32, seed: u32) -> Page {
         let mut x = seed | 1;
@@ -301,30 +367,13 @@ mod tests {
         Page { width, height, pixels }
     }
 
-    /// Takes the differences back.
-    fn unpack<const C: usize>(data: &[u8], width: usize) -> Vec<u8> {
-        let mut out: Vec<u8> = Vec::new();
-        for line in decompress_to_vec_zlib(data).expect("a good stream with the right sum").chunks(1 + width * C) {
-            let start = out.len();
-            for (i, x) in line[1..].iter().enumerate() {
-                let before = match line[0] {
-                    2 if start > 0 => out[start + i - width * C],
-                    1 if i >= C => out[start + i - C],
-                    _ => 0,
-                };
-                out.push(x.wrapping_add(before));
-            }
-        }
-        out
-    }
-
     #[test]
     fn pixels_come_back() {
         for (w, h) in [(1, 1), (1, 1000), (1000, 1), (3, 65), (257, 129), (640, 1000)] {
             let p = page(w, h, w * h);
-            assert!(unpack::<4>(&pack::<4>(&p), w as usize) == p.pixels, "{w} x {h}");
+            assert!(unpack::<4>(&pack::<4>(&p), w as usize).unwrap() == p.pixels, "{w} x {h}");
             let white: Vec<u8> = p.pixels.as_chunks::<4>().0.iter().flat_map(|p| colours::<3>(*p)).collect();
-            assert!(unpack::<3>(&pack::<3>(&p), w as usize) == white, "{w} x {h}");
+            assert!(unpack::<3>(&pack::<3>(&p), w as usize).unwrap() == white, "{w} x {h}");
         }
     }
 

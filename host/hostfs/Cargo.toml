@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 ondol-proto = { path = "../../proto" }
+
+[target.'cfg(windows)'.dependencies]
+ondol-win32 = { path = "../win32" }

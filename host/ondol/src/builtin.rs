@@ -6,6 +6,7 @@ use crate::say;
 use ondol_engine::{End, Network, Port, Share, Stream as Plug};
 use ondol_sys::{Channel, Stream};
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
@@ -19,10 +20,10 @@ pub fn start(m: &Machine) -> io::Result<Running> {
     let console = Channel::new()?;
     let ports = m.ports.iter().map(|_| Channel::new()).collect::<io::Result<Vec<_>>>()?;
     let all: Vec<&Channel> = std::iter::once(&console).chain(&ports).collect();
-    let mut process = ondol_sys::start(&std::env::current_exe()?, &arguments(m, &console, &ports), &m.folder, &all)?;
+    let mut process = ondol_sys::start(&std::env::current_exe()?, &arguments(m, &console, &ports), &m.folder, &all, m.only_reads())?;
     let complaints = process.complaints().map(Tail::of).unwrap_or_default();
-    let console = Tail::of(Reader(Arc::new(console.open(&process)?)));
-    let ports = ports.into_iter().map(|p| p.open(&process).map(Arc::new)).collect::<io::Result<_>>()?;
+    let console = Tail::of(Reader(Arc::new(console.open(&mut process)?)));
+    let ports = ports.into_iter().map(|p| p.open(&mut process).map(Arc::new)).collect::<io::Result<_>>()?;
     Ok(Running { process: Some(process), ports, accel: Accel::Builtin, complaints, console })
 }
 
@@ -76,7 +77,11 @@ impl Plug for Reader {
 
 /// What such a process does: it is the machine. Gives the exit code.
 pub fn be_a_machine(args: impl Iterator<Item = OsString>) -> u8 {
-    let end = read(args).and_then(|m| ondol_engine::run(m).map_err(|e| e.to_string()));
+    let end = read(args).and_then(|m| {
+        // All that it needs is open. Whoever breaks out of the guest finds nothing here that he could use.
+        ondol_sys::give_up_rights(m.network.is_some()).map_err(|e| format!("권한을 내려놓을 수 없습니다: {e}"))?;
+        ondol_engine::run(m).map_err(|e| e.to_string())
+    });
     match end {
         // Whoever has started it finds out by himself that it has ended.
         Ok(End::PowerOff | End::Stopped) => 0,
@@ -101,7 +106,11 @@ fn read(mut args: impl Iterator<Item = OsString>) -> Result<ondol_engine::Machin
             Some("--net") if value == "none" => {}
             Some("--net") if value == "user" => m.network = Some(Network { mac: MAC, wire: Share::new() }),
             Some("--console") => m.serial_out = Some(Box::new(open(&value)?)),
-            Some(kind @ ("--disk" | "--read-only")) => m.disks.push(ondol_engine::Disk { path: value.into(), read_only: kind == "--read-only", store: None }),
+            Some(kind @ ("--disk" | "--read-only")) => {
+                let read_only = kind == "--read-only";
+                let file = File::options().read(true).write(!read_only).open(&value).map_err(|e| format!("{value}: {e}"))?;
+                m.disks.push(ondol_engine::Disk { path: value.into(), read_only, store: Some(Arc::new(file)) });
+            }
             Some("--port") => {
                 let (name, end) = value.split_once('=').ok_or_else(wrong)?;
                 m.ports.push(Port { name: name.into(), stream: Arc::new(open(end)?) });

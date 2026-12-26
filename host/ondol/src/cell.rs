@@ -160,6 +160,12 @@ impl Cell {
         self.machine.is_none()
     }
 
+    /// To close it is to end whatever is done with this machine.
+    #[cfg(windows)]
+    pub fn line(&self) -> Arc<Stream> {
+        self.stream.clone()
+    }
+
     /// Gives it all of this, in a thread of its own: a machine that has been taken over may not want it.
     pub fn give(&self, parts: [Vec<u8>; 2]) {
         const PIECE: usize = 256 << 10;

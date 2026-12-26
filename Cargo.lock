@@ -471,6 +471,7 @@ dependencies = [
  "ondol-image",
  "ondol-proto",
  "ondol-sys",
+ "ondol-window",
 ]
 
 [[package]]
@@ -513,6 +514,7 @@ name = "ondol-hostfs"
 version = "0.1.0"
 dependencies = [
  "ondol-proto",
+ "ondol-win32",
 ]
 
 [[package]]
@@ -553,6 +555,9 @@ dependencies = [
 [[package]]
 name = "ondol-sys"
 version = "0.1.0"
+dependencies = [
+ "ondol-win32",
+]
 
 [[package]]
 name = "ondol-system"
@@ -568,6 +573,17 @@ version = "0.1.0"
 dependencies = [
  "ondol-ab",
  "ondol-image",
+]
+
+[[package]]
+name = "ondol-win32"
+version = "0.1.0"
+
+[[package]]
+name = "ondol-window"
+version = "0.1.0"
+dependencies = [
+ "ondol-win32",
 ]
 
 [[package]]

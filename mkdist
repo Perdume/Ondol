@@ -8,20 +8,23 @@ git. It is put together once and kept in target/ until something of it changes.
 CARGO_TARGET_DIR says where cargo builds, as for cargo itself.
 """
 import argparse
+import codecs
 import hashlib
 import io
 import json
 import os
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(HERE, "target", "dist"))
 CACHE = os.path.join(HERE, "target", "dist-cache")
-KERNEL, GUEST, HOST = "x86_64-unknown-none", "x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"
+KERNEL, GUEST, HOST, WINDOWS = "x86_64-unknown-none", "x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"
 sys.path.insert(0, os.path.join(HERE, "targets_v3"))
 sys.dont_write_bytecode = True
 import assets  # noqa: E402
@@ -44,6 +47,16 @@ ETC = {
     "gitconfig": "[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = *\n",
     "profile": "export PAGER=less\numask 022\n",
 }
+# The texts of the bundle for Windows: name there, and file here. With a byte order mark, or PowerShell 5.1 takes them for ANSI.
+TEXTS = {
+    "setup-qemu-portable.ps1": "host/ondol/windows/setup-qemu-portable.ps1",
+    "README_WINDOWS.txt": "host/ondol/windows/README_WINDOWS.txt",
+    "verify_windows_g17w.ps1": "targets_v5/windows/verify_windows_g17w.ps1",
+}
+LICENSES = "usr/share/licenses"
+A_LICENSE = re.compile(r"(?i)(un)?licen[sc]e|copying|notice")
+
+
 def fail(why):
     sys.exit("mkdist: " + why)
 
@@ -140,6 +153,13 @@ def system():
     return top
 
 
+def licenses():
+    """What the authors of the crates in vendor/ want to be passed on with their work: {path in the guest: file here}."""
+    vendor = os.path.join(HERE, "vendor")
+    return {posixpath.join(LICENSES, os.path.relpath(os.path.join(d, f), vendor)): os.path.join(d, f)
+            for d, _, files in os.walk(vendor) for f in files if A_LICENSE.match(f) and not f.endswith(".rs")}
+
+
 def base(out, mkimage):
     """The system together with Ondol's own programs, as a disk that is only read."""
     top = os.path.join(CACHE, "tree")
@@ -149,25 +169,66 @@ def base(out, mkimage):
     for name in ("ondold", "ondol-cdr"):
         shutil.copyfile(os.path.join(cargo(GUEST, name), name), top + "/sbin/" + name)
         os.chmod(top + "/sbin/" + name, 0o755)
+    for guest, source in sorted(licenses().items()):
+        write(os.path.join(top, guest), read(source))
     run(mkimage, "--base", out, top)
     shutil.rmtree(top)
+
+
+def fresh(folder):
+    if os.path.isdir(folder):
+        shutil.rmtree(folder)
+    for d in ("kernel", "data"):
+        os.makedirs(os.path.join(folder, d))
+    return folder
+
+
+def machine(folder):
+    """The kernel and the system, which are the same everywhere."""
+    mkimage = os.path.join(cargo(HOST, "ondol-tools"), "ondol-mkimage")
+    run(mkimage, "--bare", folder + "/kernel/ondol.elf", os.path.join(cargo(KERNEL, "ondol-kernel"), "ondol-kernel"))
+    base(folder + "/data/base.img", mkimage)
+
+
+def linux(folder):
+    shutil.copyfile(os.path.join(cargo(GUEST, "ondol"), "ondol"), folder + "/ondol")
+    os.chmod(folder + "/ondol", 0o755)
+
+
+def windows(folder):
+    shutil.copyfile(os.path.join(cargo(WINDOWS, "ondol"), "ondol.exe"), folder + "/ondol.exe")
+    run("sh", os.path.join(HERE, "targets_v5/windows/build.sh"), folder + "/g17w_attack.exe")
+    for name, source in TEXTS.items():
+        data = read(os.path.join(HERE, source))
+        if not data.startswith(codecs.BOM_UTF8):
+            fail(source + " has no byte order mark")
+        write(os.path.join(folder, name), data)
+    with zipfile.ZipFile(folder + "-portable.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        for d, folders, files in os.walk(folder):
+            folders.sort()
+            for f in sorted(files):
+                path = os.path.join(d, f)
+                # Always the same bytes from the same files.
+                info = zipfile.ZipInfo(os.path.relpath(path, folder), (2025, 12, 25, 0, 0, 0))
+                info.compress_type, info.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+                z.writestr(info, read(path))
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(HERE, "dist"), metavar="FOLDER")
     ap.add_argument("--linux", action="store_true")
+    ap.add_argument("--windows", action="store_true")
     args = ap.parse_args()
-    linux = os.path.join(args.out, "ondol-linux")
-    if os.path.isdir(linux):
-        shutil.rmtree(linux)
-    for d in ("kernel", "data"):
-        os.makedirs(os.path.join(linux, d))
-    mkimage = os.path.join(cargo(HOST, "ondol-tools"), "ondol-mkimage")
-    run(mkimage, "--bare", linux + "/kernel/ondol.elf", os.path.join(cargo(KERNEL, "ondol-kernel"), "ondol-kernel"))
-    base(linux + "/data/base.img", mkimage)
-    shutil.copyfile(os.path.join(cargo(GUEST, "ondol"), "ondol"), linux + "/ondol")
-    os.chmod(linux + "/ondol", 0o755)
+    both = args.linux == args.windows
+    kinds = [(n, f) for n, f, wanted in (("ondol-linux", linux, args.linux), ("ondol-win64", windows, args.windows)) if wanted or both]
+    folders = [fresh(os.path.join(args.out, n)) for n, _ in kinds]
+    machine(folders[0])
+    for folder in folders[1:]:
+        for f in ("kernel/ondol.elf", "data/base.img"):
+            shutil.copyfile(os.path.join(folders[0], f), os.path.join(folder, f))
+    for (_, finish), folder in zip(kinds, folders):
+        finish(folder)
 
 
 main()

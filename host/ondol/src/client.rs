@@ -1,7 +1,7 @@
 //! What a command does: it finds the process in the background, or starts it, and asks it.
 
 use crate::args::{Options, SERVE};
-use crate::daemon::{STARTED, TAKEN};
+use crate::daemon::{ANSWER_END, STARTED, TAKEN};
 use crate::folder::Folder;
 use crate::json::Json;
 use crate::link::{self, Hello, TROUBLE, WAIT};
@@ -11,7 +11,7 @@ use ondol_proto::commands::{ask, tell};
 use ondol_proto::{Dec, Enc, Header};
 use ondol_sys::Stream;
 use std::ffi::OsString;
-use std::io::{self, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::time::Duration;
 
 /// Until the process that somebody else has just started listens.
@@ -25,10 +25,7 @@ pub struct Connection {
 impl Connection {
     /// None if the instance is not running.
     fn find(folder: &Folder, instance: &str) -> Result<Option<Connection>, String> {
-        let s = ondol_sys::connect(&folder.state(instance)).map_err(|e| match e.kind() {
-            io::ErrorKind::PermissionDenied => "이 폴더의 기계는 다른 사용자의 것입니다.".into(),
-            _ => format!("기계를 맡은 프로세스와 이어지지 않습니다: {e}"),
-        })?;
+        let s = ondol_sys::connect(&folder.state(instance)).map_err(|e| format!("기계를 맡은 프로세스와 이어지지 않습니다: {e}"))?;
         let Some(stream) = s else { return Ok(None) };
         let hello = link::receive_hello(&stream)?;
         Ok(Some(Connection { stream, hello }))
@@ -46,15 +43,17 @@ impl Connection {
         let mut args: Vec<OsString> = vec![SERVE.into(), "--instance".into(), instance.into()];
         if let Some(share) = &options.share {
             // The other process is somewhere else.
-            let whole = share.canonicalize().and_then(|p| p.read_dir().map(|_| p));
+            let whole = ondol_sys::canonical(share).and_then(|p| p.read_dir().map(|_| p));
             args.extend(["--mount".into(), whole.map_err(|e| format!("{}을(를) 나눌 수 없습니다: {e}", share.display()))?.into()]);
         }
         if options.net == Net::User {
             args.extend(["--net".into(), "user".into()]);
         }
         let failed = |e: io::Error| format!("기계를 맡을 프로세스를 띄울 수 없습니다: {e}");
-        let mut answer = String::new();
-        ondol_sys::start_background(&args, &["PATH", CHOICE]).map_err(failed)?.read_to_string(&mut answer).map_err(failed)?;
+        let mut answer = Vec::new();
+        BufReader::new(ondol_sys::start_background(&args, &["PATH", CHOICE]).map_err(failed)?).read_until(ANSWER_END, &mut answer).map_err(failed)?;
+        answer.pop_if(|c| *c == ANSWER_END);
+        let answer = String::from_utf8_lossy(&answer);
         match &*answer {
             STARTED | TAKEN => {}
             "" => return Err("기계를 맡을 프로세스가 말없이 끝났습니다.".into()),
@@ -145,7 +144,7 @@ pub fn status(folder: &Folder, instance: &str, json: bool) -> Result<(), String>
         let j = Json::object([
             ("instance", instance.into()),
             ("state", if h.is_some() { "up" } else { "down" }.into()),
-            ("qemu_pid", h.map(|h| h.machine).into()),
+            ("machine_pid", h.map(|h| h.machine).into()),
             ("daemon_pid", h.map(|h| h.daemon).into()),
             ("accel", h.map(|h| h.accel.name()).into()),
             ("socket", address.into()),

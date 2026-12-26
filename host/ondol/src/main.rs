@@ -19,6 +19,8 @@ mod qemu;
 mod quarantine;
 mod report;
 mod session;
+#[cfg(windows)]
+mod viewer;
 mod warm;
 
 use args::{Args, Command};
@@ -46,10 +48,13 @@ pub fn say(text: &str) {
 }
 
 fn main() -> ExitCode {
+    ondol_sys::begin();
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|a| a == builtin::MACHINE).is_some() {
         return ExitCode::from(builtin::be_a_machine(args));
     }
+    #[cfg(windows)]
+    let args = window_if_clicked(args.collect());
     match args::parse(args).and_then(run) {
         Ok(code) => ExitCode::from(code),
         Err(Fail::Usage(why)) => {
@@ -62,6 +67,13 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Whoever clicks on a program without knowing more wants to see something.
+#[cfg(windows)]
+fn window_if_clicked(args: Vec<std::ffi::OsString>) -> std::vec::IntoIter<std::ffi::OsString> {
+    let clicked = args.is_empty() && ondol_sys::close_own_console();
+    if clicked { vec!["drop".into(), "--ui".into()] } else { args }.into_iter()
 }
 
 fn run(a: Args) -> Result<u8, Fail> {
@@ -120,6 +132,12 @@ fn run(a: Args) -> Result<u8, Fail> {
             let time = std::time::Duration::from_secs(seconds.into());
             quarantine::quarantine(&folder, &quarantine::Order { file: &file, out: &out, pdf, time }, json)
         }
+        #[cfg(windows)]
+        Command::DropWindow => {
+            viewer::run(&folder).map_err(|e| format!("창을 열 수 없습니다: {e}"))?;
+            0
+        }
+        #[cfg(not(windows))]
         Command::DropWindow => return Err(Fail::Usage("창은 Windows에만 있습니다. 여기서는 `ondol quarantine 파일 --out 사본.pdf`를 써 주세요.".into())),
         Command::DropServer => {
             warm::serve(&folder)?;

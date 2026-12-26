@@ -37,6 +37,13 @@ pub struct Machine {
     pub net: Net,
 }
 
+impl Machine {
+    /// Nothing on this computer is changed by it.
+    pub fn only_reads(&self) -> bool {
+        self.net == Net::None && self.disks.iter().all(|d| !d.writable)
+    }
+}
+
 /// What makes a processor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Accel {

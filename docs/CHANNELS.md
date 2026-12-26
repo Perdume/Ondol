@@ -55,3 +55,12 @@
 - 폴더에서 무엇을 하기 전에 그 폴더가 아직 나눈 폴더 안에 있는지 본다. 호스트의 누가 밖으로 옮겼으면 `ESTALE`.
 - Linux: `O_PATH` 디스크립터가 파일을 붙들고, `/proc/self/fd/N`으로 내용과 이름에 닿는다. 마지막 마디는 `O_NOFOLLOW`나 링크를 안 따라가는 호출로만.
 - 게스트가 쥘 수 있는 파일의 수에 끝이 있다(`ENFILE`). 실행기의 다른 일이 디스크립터를 못 얻는 일이 없게.
+
+### Windows (`windows.rs`)
+- 여는 길은 하나다. 이미 연 폴더를 `RootDirectory`에 두고 이름 한 마디를 `NtCreateFile`로 연다. 경로로 여는 함수(`CreateFileW`, `std::fs`)는 이 파일에 없다.
+- 정션, 심볼릭 링크, 마운트된 폴더, 클라우드가 비워 둔 파일은 모두 재분석 지점이다. `FILE_OPEN_REPARSE_POINT`로 그것 자체를 열고, 따라가지 않고 `EACCES`를 준다.
+- 연 다음에 Windows에게 그 경로를 묻는다(`GetFinalPathNameByHandleW`). 나눈 폴더의 경로로 시작하고 물은 이름 그대로 끝나야 한다(`CompareStringOrdinal`, 대소문자를 가림). `PROGRA~1`이나 `README`로 `readme`를 여는 일이 없다.
+- 이름이 둘 이상인 파일(`nNumberOfLinks > 1`)은 `EACCES`. 장치 이름(`CON.txt`, `NUL.log`, `COM1`~`COM9`, `COM¹`, `LPT1`~`LPT9` 등), `:`(대체 스트림), 끝의 점과 빈칸, 제어 문자, `\`는 `EINVAL`.
+- 연 채로 지워지고 바뀐다(`FILE_DISPOSITION_POSIX_SEMANTICS`, `FILE_RENAME_POSIX_SEMANTICS`). 그것을 모르는 파일 시스템(FAT, 네트워크 폴더)에서는 옛 파일을 `.ondol-gone-…`으로 비켜 놓고 새것에 이름을 준 다음 지운다. 도중에 PC가 꺼지면 그 이름의 파일이 남을 수 있다.
+- Windows는 안의 것이 열려 있는 폴더의 이름을 못 바꾼다. 그래서 그 아래의 손잡이를 잠깐 닫았다가 같은 검사를 거쳐 다시 연다.
+- 실행 비트는 저장할 데가 없다. 모든 파일이 실행할 수 있는 것으로 보인다.

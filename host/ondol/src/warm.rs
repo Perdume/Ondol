@@ -30,6 +30,9 @@ struct State {
     /// are better used for the file that somebody waits for.
     busy: u32,
     ending: bool,
+    /// Why there is no machine. Nobody tries again until somebody has read it.
+    #[cfg(windows)]
+    trouble: Option<String>,
 }
 
 /// Keeps one machine warm in a thread of its own.
@@ -58,6 +61,44 @@ impl Warmer {
         Some(m)
     }
 
+    /// The same, as soon as there is one. The error says why there will be none. None if `stop` says that nobody wants it
+    /// any more.
+    #[cfg(windows)]
+    pub fn wait(&self, stop: impl Fn() -> bool) -> Result<Option<Running>, String> {
+        let mut st = self.lock();
+        // That was an answer to somebody else, and things may be better now.
+        if st.trouble.take().is_some() {
+            self.changed.notify_all();
+        }
+        loop {
+            if stop() || st.ending {
+                return Ok(None);
+            }
+            if let Some(m) = st.ready.take() {
+                st.busy += 1;
+                self.changed.notify_all();
+                return Ok(Some(m));
+            }
+            if let Some(why) = &st.trouble {
+                return Err(why.clone());
+            }
+            st = self.changed.wait_timeout(st, LOOK).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+
+    /// Until there is one, for whoever comes first. The error says why there will be none.
+    #[cfg(windows)]
+    pub fn first(&self) -> Result<(), String> {
+        let mut st = self.lock();
+        while !st.ending && st.ready.is_none() && st.busy == 0 {
+            if let Some(why) = &st.trouble {
+                return Err(why.clone());
+            }
+            st = self.changed.wait_timeout(st, LOOK).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        Ok(())
+    }
+
     pub fn is_gone(&self) {
         self.lock().busy -= 1;
         self.changed.notify_all();
@@ -70,6 +111,26 @@ impl Warmer {
 
     fn pid(&self) -> Option<u32> {
         self.lock().ready.as_ref().and_then(|m| m.process.as_ref()).map(Child::pid)
+    }
+
+    /// The same as `keep`, but when there is a reason why no machine comes up, it is told to those who wait, and whoever
+    /// comes after them makes it try again.
+    #[cfg(windows)]
+    pub fn keep_trying(&self, folder: &Folder) {
+        loop {
+            let missing = folder.missing();
+            let r = if missing.is_empty() { Engine::find(folder).and_then(|e| self.keep(folder, &e)) } else { Err(missing.join(" ")) };
+            let Err(why) = r else { return };
+            let mut st = self.lock();
+            st.trouble = Some(why);
+            self.changed.notify_all();
+            while st.trouble.is_some() && !st.ending {
+                st = self.changed.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
+            if st.ending {
+                return;
+            }
+        }
     }
 
     /// Until `end`. The machines end with the thread that calls this.
@@ -98,6 +159,7 @@ impl Warmer {
                 Ok(m) => {
                     failures = 0;
                     self.lock().ready = Some(m);
+                    self.changed.notify_all();
                 }
                 Err(why) => {
                     failures += 1;
@@ -221,7 +283,7 @@ pub fn status(folder: &Folder, json: bool) {
         Some(_) => ("preparing", None),
     };
     if json {
-        println!("{}", Json::object([("state", state.into()), ("qemu_pid", pid.into())]));
+        println!("{}", Json::object([("state", state.into()), ("machine_pid", pid.into())]));
     } else {
         say(match state {
             "off" => "미리 켜 둔 기계가 없습니다. 파일을 검역할 때마다 새로 켭니다.",

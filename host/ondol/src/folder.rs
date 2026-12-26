@@ -20,7 +20,7 @@ pub struct Folder {
 impl Folder {
     /// The one that this program is in.
     pub fn here() -> Result<Folder, String> {
-        let me = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| format!("실행 파일의 자리를 알 수 없습니다: {e}"))?;
+        let me = std::env::current_exe().and_then(|p| ondol_sys::canonical(&p)).map_err(|e| format!("실행 파일의 자리를 알 수 없습니다: {e}"))?;
         Ok(Folder { root: me.parent().unwrap_or(&me).into() })
     }
 

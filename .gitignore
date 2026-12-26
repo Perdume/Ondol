@@ -1,4 +1,5 @@
 verify-out/
 __pycache__/
 target/
+dist/
 *.pyc

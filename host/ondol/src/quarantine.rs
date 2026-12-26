@@ -7,7 +7,7 @@ use crate::cell::{self, Cell, NotReady, Stop};
 use crate::folder::Folder;
 use crate::json::Json;
 use crate::machine::Engine;
-use crate::paper::{self, Paper};
+use crate::paper::{self, Paper, Sheet};
 use crate::report::Report;
 use crate::say;
 use ondol_proto::quarantine::{Answer, Hint, Job, MOST_FILE, MOST_PIXELS, MOST_SIDE, Page, Status};
@@ -50,6 +50,16 @@ impl Why {
             Why::Crash => "격리된 기계가 도중에 죽었습니다",
         }
     }
+}
+
+/// What comes out of a machine, in this order.
+pub enum Part {
+    /// It is a file of this kind and so many pages follow.
+    #[cfg_attr(not(windows), expect(dead_code, reason = "only the window shows something before it is all there"))]
+    Start { kind: String, pages: u32 },
+    Page(paper::Page),
+    /// A page that could not be drawn.
+    Lost,
 }
 
 pub enum Fail {
@@ -96,7 +106,7 @@ pub struct Order<'a> {
     pub time: Duration,
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, Fail> {
+pub fn read_file(path: &Path) -> Result<Vec<u8>, Fail> {
     let bad = |e: std::io::Error| Fail::Trouble(format!("{}을(를) 읽을 수 없습니다: {e}", path.display()));
     let f = ondol_sys::open_to_read(path).map_err(bad)?;
     let mut data = Vec::new();
@@ -107,7 +117,7 @@ fn read_file(path: &Path) -> Result<Vec<u8>, Fail> {
     Ok(data)
 }
 
-fn hint(path: &Path) -> Hint {
+pub fn hint(path: &Path) -> Hint {
     match path.extension().unwrap_or_default().to_ascii_lowercase().to_str() {
         Some("pdf") => Hint::Pdf,
         Some("jpg" | "jpeg" | "png" | "webp") => Hint::Picture,
@@ -127,9 +137,11 @@ pub fn copy(folder: &Folder, order: &Order, told: &mut Told) -> Result<(), Fail>
     };
     (told.machine, told.warm) = (Some(cell.pid), cell.is_warm());
     let mut number = 0;
-    talk(cell, hint(order.file), data, order.time, told, |page| {
-        paper.add(number, &page).map_err(bad_target)?;
-        number += 1;
+    talk(cell, hint(order.file), data, order.time, told, |part| {
+        if let Part::Page(page) = part {
+            paper.add(number, &Sheet::new(&page, !order.pdf)).map_err(bad_target)?;
+            number += 1;
+        }
         Ok(())
     })?;
     told.count_in_the_copy();
@@ -137,6 +149,11 @@ pub fn copy(folder: &Folder, order: &Order, told: &mut Told) -> Result<(), Fail>
         told.out = paper.finish().map_err(bad_target)?;
         return Ok(());
     }
+    nothing_shown(told)
+}
+
+/// Is that all right?
+pub fn nothing_shown(told: &Told) -> Result<(), Fail> {
     // It is all right if nothing in an archive can be shown, but not if something could not be.
     let lost = |why| told.lost.iter().any(|l| l.1 == why);
     match () {
@@ -164,15 +181,15 @@ fn start(folder: &Folder, told: &mut Told) -> Result<Cell, Fail> {
     }
 }
 
-/// Gives the file to the machine and every page that comes of it to `take`, which works on it while the next one is on
+/// Gives the file to the machine and everything that comes of it to `take`, which works on it while the next page is on
 /// its way.
-pub fn talk(mut cell: Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &mut Told, mut take: impl FnMut(paper::Page) -> Result<(), Fail> + Send) -> Result<(), Fail> {
+pub fn talk(mut cell: Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &mut Told, mut take: impl FnMut(Part) -> Result<(), Fail> + Send) -> Result<(), Fail> {
     let in_vain = AtomicBool::new(false);
     std::thread::scope(|scope| {
         // One page is on its way, one waits and one is worked on.
-        let (send, pages) = mpsc::sync_channel::<paper::Page>(1);
+        let (send, parts) = mpsc::sync_channel::<Part>(1);
         let is_in_vain = &in_vain;
-        let worker = scope.spawn(move || pages.into_iter().take_while(|_| !is_in_vain.load(Relaxed)).try_for_each(&mut take));
+        let worker = scope.spawn(move || parts.into_iter().take_while(|_| !is_in_vain.load(Relaxed)).try_for_each(&mut take));
         let r = converse(&mut cell, hint, data, time, told, |p| send.send(p).is_ok());
         in_vain.store(r.is_err(), Relaxed);
         cell.burn();
@@ -183,7 +200,7 @@ pub fn talk(mut cell: Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &mu
     })
 }
 
-fn converse(cell: &mut Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &mut Told, mut send: impl FnMut(paper::Page) -> bool) -> Result<(), Fail> {
+fn converse(cell: &mut Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &mut Told, mut send: impl FnMut(Part) -> bool) -> Result<(), Fail> {
     use Fail::{Blocked, Unsupported};
     // Nobody could answer who has not read the job.
     let id = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), data.len());
@@ -208,13 +225,24 @@ fn converse(cell: &mut Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &m
         Status::Late => return Err(Blocked(Why::TimeIsUp)),
         why => return Err(Unsupported(why)),
     }
-    told.report = Some(Report::parse(&report, answer.pages).ok_or(Blocked(Why::Protocol))?);
+    let report = Report::parse(&report, answer.pages).ok_or(Blocked(Why::Protocol))?;
+    let kind = report.kind.clone();
+    told.report = Some(report);
+    // Where `send` has nobody any more, it is known there what has gone wrong.
+    if !send(Part::Start { kind, pages: answer.pages }) {
+        return Ok(());
+    }
     let mut room = MOST_PIXELS;
     for number in 0..answer.pages {
         let mut head = [0; Page::LEN];
         cell.read(&mut head, end).map_err(stopped)?;
         match Page::parse(&head).map_err(wrong)? {
-            Page::Lost { index, why } if index == number => told.lost.push((index, why)),
+            Page::Lost { index, why } if index == number => {
+                told.lost.push((index, why));
+                if !send(Part::Lost) {
+                    return Ok(());
+                }
+            }
             Page::Shown { index, width, height } if index == number && width.max(height) <= job.side => {
                 let len = width as u64 * height as u64 * 4;
                 room = room.checked_sub(len).ok_or(Blocked(Why::Protocol))?;
@@ -223,8 +251,7 @@ fn converse(cell: &mut Cell, hint: Hint, data: Vec<u8>, time: Duration, told: &m
                 told.first_page.get_or_insert_with(|| start.elapsed());
                 told.shown += 1;
                 let now = Instant::now();
-                if !send(paper::Page { width, height, pixels }) {
-                    // The reason is known where it has gone wrong.
+                if !send(Part::Page(paper::Page { width, height, pixels })) {
                     return Ok(());
                 }
                 // The time is that of the machine, not ours.
@@ -257,37 +284,62 @@ pub fn quarantine(folder: &Folder, order: &Order, json: bool) -> u8 {
     code
 }
 
+impl Fail {
+    /// What to tell a person.
+    pub fn words(&self) -> String {
+        match self {
+            Fail::Trouble(why) => why.clone(),
+            Fail::Blocked(why) => format!("안전하게 막았습니다. {}. 파일을 연 기계는 없앴고, 사본은 만들지 않았습니다.", why.words()),
+            Fail::Unsupported(Status::Unknown) => "보여 줄 수 없는 파일입니다. PDF, JPEG, PNG, WebP, ZIP만 되고, 암호가 걸린 것은 안 됩니다.".into(),
+            Fail::Unsupported(_) => "깨진 파일이라 보여 줄 수 없습니다.".into(),
+        }
+    }
+}
+
+impl Told {
+    /// What a person should know of a file that has been opened.
+    pub fn notes(&self) -> Vec<String> {
+        let Some(report) = &self.report else { return Vec::new() };
+        let mut all = Vec::new();
+        let missing = report.pages.saturating_sub(self.shown as u64);
+        if missing > 0 {
+            all.push(format!("{}쪽 가운데 {missing}쪽은 사본에 없습니다.", report.pages));
+        }
+        if !report.found.is_empty() {
+            let found: Vec<_> = report.found.iter().map(|(what, count)| format!("{what} {count}개")).collect();
+            all.push(format!("원래 파일에 있던 것 가운데 사본에 없는 것: {}", found.join(", ")));
+        }
+        all
+    }
+
+    /// What is in the archive, if it is one.
+    pub fn entries(&self) -> impl Iterator<Item = String> {
+        self.report.iter().flat_map(|r| r.entries.iter().flatten()).map(|e| {
+            let more = match (&e.danger, e.page) {
+                (Some(d), _) => format!("  주의: {d}"),
+                (_, Some(p)) => format!("  {}쪽부터", p + 1),
+                _ => String::new(),
+            };
+            format!("{}{}{more}", e.name, if e.folder { "/" } else { "" })
+        })
+    }
+}
+
 fn explain(order: &Order, told: &Told, r: &Result<(), Fail>) {
     let file = order.file.display();
     match r {
         Ok(()) => {}
+        // These say of which file they speak.
         Err(Fail::Trouble(why)) => return say(why),
-        Err(Fail::Blocked(why)) => return say(&format!("{file}: 안전하게 막았습니다. {}. 파일을 연 기계는 없앴고, 사본은 만들지 않았습니다.", why.words())),
-        Err(Fail::Unsupported(Status::Unknown)) => return say(&format!("{file}: 보여 줄 수 없는 파일입니다. PDF, JPEG, PNG, WebP, ZIP만 되고, 암호가 걸린 것은 안 됩니다.")),
-        Err(Fail::Unsupported(_)) => return say(&format!("{file}: 깨진 파일이라 보여 줄 수 없습니다.")),
+        Err(e) => return say(&format!("{file}: {}", e.words())),
     }
-    let Some(report) = &told.report else { return };
     match &told.out[..] {
         [] => say(&format!("{file}: 안에 보여 줄 그림이나 PDF가 없습니다. 목록만 있습니다.")),
         [one] => say(&format!("{file}: 안전한 사본을 만들었습니다. {} ({}쪽)", one.display(), told.shown)),
         [first, ..] => say(&format!("{file}: 안전한 사본을 만들었습니다. {}부터 {}개", first.display(), told.out.len())),
     }
-    let missing = report.pages.saturating_sub(told.shown as u64);
-    if missing > 0 {
-        say(&format!("{}쪽 가운데 {missing}쪽은 사본에 없습니다.", report.pages));
-    }
-    if !report.found.is_empty() {
-        let all: Vec<_> = report.found.iter().map(|(what, count)| format!("{what} {count}개")).collect();
-        say(&format!("원래 파일에 있던 것 가운데 사본에 없는 것: {}", all.join(", ")));
-    }
-    for e in report.entries.iter().flatten() {
-        let more = match (&e.danger, e.page) {
-            (Some(d), _) => format!("  주의: {d}"),
-            (_, Some(p)) => format!("  {}쪽부터", p + 1),
-            _ => String::new(),
-        };
-        eprintln!("  {}{}{more}", e.name, if e.folder { "/" } else { "" });
-    }
+    told.notes().iter().for_each(|n| say(n));
+    told.entries().for_each(|e| eprintln!("  {e}"));
 }
 
 fn as_json(told: &Told, result: &'static str, reason: Option<&'static str>, total: Duration) -> Json {
@@ -317,7 +369,7 @@ fn as_json(told: &Told, result: &'static str, reason: Option<&'static str>, tota
         ("first_frame_ms", told.first_page.map_or(Json::Null, ms)),
         ("total_ms", ms(total)),
         ("warm", Json::Bool(told.warm)),
-        ("qemu_pid", told.machine.into()),
+        ("machine_pid", told.machine.into()),
     ])
 }
 

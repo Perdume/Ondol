@@ -22,7 +22,7 @@
 | `v3-pass` | 9684be0의 코드 | 2026-12-26 KST. `verify_os_v3.py` PASS(G10 121개, G11 59개, G12 46개, 812초), `verify_os.py` PASS(28초), `verify_os_v2.py` PASS(163초, G6 배율 2.01) |
 | `v4-phase1-locked` | 5f38943 | 기준 리눅스 G13·G14·G15 통과, 고장 낸 구현 50가지가 모두 떨어짐([REDTEAM_AUDIT_v4.md](REDTEAM_AUDIT_v4.md)의 3절) |
 | `v4-pass` | d483c91의 코드 | 2026-12-26 KST. `verify_os_v4.py` PASS(G13 42개, G14 74개, G15 147개, 345초), `verify_os_v3.py` PASS(814초), `verify_os.py` PASS(29초), `verify_os_v2.py` PASS(182초, G6 배율 2.94와 3.39). 저장소의 시험 모두, `mutate.py`는 심은 버그 58개를 모두 잡음 |
-| `v5-phase1-locked` | 다시 잠금(아래) | 모형은 `engine`과 켜지는 시간 말고 모두 통과, 고장 낸 구현 126가지가 모두 떨어짐([REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md)의 3절). 처음 잠금은 442a6cb |
+| `v5-phase1-locked` | e3dd6fb(다시 잠금, 아래) | 모형은 `engine`과 켜지는 시간 말고 모두 통과, 고장 낸 구현 126가지가 모두 떨어짐([REDTEAM_AUDIT_v5.md](REDTEAM_AUDIT_v5.md)의 3절). 처음 잠금은 442a6cb |
 | `v5-pass` | 아직 | |
 
 표식을 원격에 올리는 것은 이 작업 환경의 git 통로가 막는다(HTTP 403, 정해진 브랜치에만 밀 수 있음). 표식은 로컬에 찍고, 이 표에 커밋을 적는다.

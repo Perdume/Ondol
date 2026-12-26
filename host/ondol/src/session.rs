@@ -5,7 +5,7 @@ use crate::folder::Folder;
 use crate::say;
 use ondol_proto::commands::{MOST_PIECE, Open, WINDOW, ask, tell};
 use ondol_proto::{Dec, Enc};
-use ondol_sys::{Event, Terminal};
+use ondol_sys::{Event, Output, Terminal};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -125,13 +125,14 @@ impl Session {
 
     /// From the program to here, until it has ended. Gives its exit code.
     fn print(&self) -> Result<u8, String> {
+        let (mut output, mut errors) = (Output::normal(), Output::error());
         loop {
             let (h, body) = self.c.receive()?;
             let number = || Dec::new(&body).u32().map_err(|_| strange());
             match h.kind {
                 tell::OUT | tell::ERR => {
-                    let r = if h.kind == tell::OUT { put(io::stdout().lock(), &body) } else { put(io::stderr().lock(), &body) };
-                    if let Err(e) = r {
+                    let to = if h.kind == tell::OUT { &mut output } else { &mut errors };
+                    if let Err(e) = to.write_all(&body) {
                         if e.kind() != io::ErrorKind::BrokenPipe {
                             say(&format!("출력을 쓸 수 없습니다: {e}"));
                         }
@@ -151,9 +152,4 @@ impl Session {
             }
         }
     }
-}
-
-fn put(mut to: impl Write, b: &[u8]) -> io::Result<()> {
-    to.write_all(b)?;
-    to.flush()
 }

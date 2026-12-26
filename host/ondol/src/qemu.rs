@@ -44,13 +44,13 @@ impl Qemu {
 
     pub fn start(&self, m: &Machine) -> io::Result<Running> {
         let accel = accel().0;
-        let console = Channel::new()?;
-        let ports = m.ports.iter().map(|_| Channel::new()).collect::<io::Result<Vec<_>>>()?;
+        let console = Channel::for_qemu()?;
+        let ports = m.ports.iter().map(|_| Channel::for_qemu()).collect::<io::Result<Vec<_>>>()?;
         let all: Vec<&Channel> = std::iter::once(&console).chain(&ports).collect();
-        let mut process = ondol_sys::start(&self.path, &arguments(m, accel, &console, &ports), &m.folder, &all)?;
+        let mut process = ondol_sys::start(&self.path, &arguments(m, accel, &console, &ports), &m.folder, &all, false)?;
         let complaints = process.complaints().map(Tail::of).unwrap_or_default();
-        let console = Tail::of(Reader(console.open(&process)?));
-        let ports = ports.into_iter().map(|p| p.open(&process).map(Arc::new)).collect::<io::Result<_>>()?;
+        let console = Tail::of(Reader(console.open(&mut process)?));
+        let ports = ports.into_iter().map(|p| p.open(&mut process).map(Arc::new)).collect::<io::Result<_>>()?;
         Ok(Running { process: Some(process), ports, accel, complaints, console })
     }
 }
@@ -63,11 +63,14 @@ impl io::Read for Reader {
     }
 }
 
+const VIRTUAL: Accel = if cfg!(windows) { Accel::Whpx } else { Accel::Kvm };
+const ITS_PLACE: &str = if cfg!(windows) { "Windows 하이퍼바이저 플랫폼" } else { "/dev/kvm" };
+
 /// The best that QEMU can use here, and why.
 pub fn accel() -> (Accel, String) {
-    match std::fs::File::options().read(true).write(true).open("/dev/kvm") {
-        Ok(_) => (Accel::Kvm, "/dev/kvm을 쓸 수 있습니다.".into()),
-        Err(e) => (Accel::Tcg, format!("/dev/kvm을 쓸 수 없습니다({e}).")),
+    match ondol_sys::can_virtualize() {
+        Ok(()) => (VIRTUAL, format!("{ITS_PLACE}을 쓸 수 있습니다.")),
+        Err(e) => (Accel::Tcg, format!("{ITS_PLACE}을 쓸 수 없습니다({e}).")),
     }
 }
 
@@ -77,6 +80,8 @@ fn arguments(m: &Machine, accel: Accel, console: &Channel, ports: &[Channel]) ->
     add(&["-nodefaults", "-no-user-config", "-display", "none", "-no-reboot", "-machine", "pc"]);
     match accel {
         Accel::Tcg => add(&["-accel", &format!("tcg,thread=multi,tb-size={TRANSLATED_MIB}")]),
+        // The interrupt controller of the hypervisor and the older chips of this machine do not get along.
+        Accel::Whpx => add(&["-accel", "whpx,kernel-irqchip=off"]),
         a => add(&["-accel", a.name()]),
     }
     add(&["-cpu", "max", "-smp", &m.processors.to_string(), "-m", &format!("{}M", m.memory_mib)]);
