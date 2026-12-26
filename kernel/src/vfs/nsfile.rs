@@ -7,7 +7,7 @@ use crate::arch;
 use crate::errno::{Errno, Res};
 use crate::net::NetNs;
 use crate::proc::ns::Uts;
-use crate::proc::{self, PidNs};
+use crate::proc::{self, PidNs, Process};
 use crate::sync::KCell;
 use alloc::format;
 use alloc::string::String;
@@ -89,7 +89,9 @@ pub fn setns(file: &dyn File, kind: u64) -> Res<()> {
         }
         Space::Mnt(n) => {
             let ctx = p.fs.with(|f| f.clone());
-            if p.threads().len() > 1 || Arc::strong_count(&ctx) > 2 {
+            // The dead have what the first process has, and somebody may just be looking: only the living count.
+            let shares = |q: &Arc<Process>| q.pid != p.pid && !q.is_dying() && q.fs.with(|f| Arc::ptr_eq(f, &ctx));
+            if p.threads().len() > 1 || proc::all().iter().any(shares) {
                 return Err(Errno::EINVAL);
             }
             let root = n.root();

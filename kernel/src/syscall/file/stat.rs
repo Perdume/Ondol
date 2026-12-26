@@ -1,10 +1,10 @@
 //! Attributes: stat, access, chmod, chown, times, statfs.
 
 use super::names::{at, on_fd, path_arg};
-use super::{words_in, words_out};
+use super::{space, words_in, words_out};
 use crate::arch;
 use crate::errno::{Errno, Res};
-use crate::proc::Cred;
+use crate::proc::{Cred, rules_machine};
 use crate::vfs::abi::*;
 use crate::vfs::{Base, File, NOEXEC, Names, RDONLY, Spot, Stat, Target, Want, check_ours, edit, may, names, stat_node, walk, without_set_id};
 use ondol_fs::SetAttr;
@@ -140,8 +140,39 @@ pub fn fchmod(fd: i32, mode: u32) -> Res {
 }
 
 /// Pipes and the like keep no attributes that could be changed.
-fn nameless(_: &dyn File) -> Res {
+fn nameless<T>(_: &dyn File) -> Res<T> {
     Err(Errno::EPERM)
+}
+
+/// The one extended attribute that there is: the mark of a folder in an upper layer of an overlay that hides what is
+/// below it (docs/CONTAINERS.md, section 3). It is there to copy layers, so it is for whoever rules the machine.
+fn is_opaque_mark(name: u64) -> Res<()> {
+    let name = space().cstr(name, 256)?;
+    if name == b"trusted.overlay.opaque" && rules_machine() { Ok(()) } else { Err(Errno::EOPNOTSUPP) }
+}
+
+/// lgetxattr
+pub fn get_opaque(path: u64, name: u64, out: u64, size: u64) -> Res {
+    is_opaque_mark(name)?;
+    let path = path_arg(path, 0)?;
+    let is = at(names, AT_FDCWD, &path, AT_SYMLINK_NOFOLLOW, |g, _, s| g.is_opaque(s.node), nameless)?;
+    match size {
+        _ if !is => return Err(Errno::ENODATA),
+        0 => {}
+        _ => space().put(out, b"y")?,
+    }
+    Ok(1)
+}
+
+/// lsetxattr
+pub fn set_opaque(path: u64, name: u64, value: u64, size: u64, flags: u64) -> Res {
+    is_opaque_mark(name)?;
+    if size != 1 || flags != 0 || space().get::<u8>(value)? != b'y' {
+        return Err(Errno::EINVAL);
+    }
+    let path = path_arg(path, 0)?;
+    let set = SetAttr { opaque: Some(true), ..Default::default() };
+    at(edit, AT_FDCWD, &path, AT_SYMLINK_NOFOLLOW, |g, c, s| change(g, c, s, |_| Ok(set)), nameless)
 }
 
 /// An id of -1 stays as it is. The set-ID bits of a file do not survive a change of owner.

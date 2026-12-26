@@ -1,8 +1,9 @@
 //! PID 1, until there is a system.
 
 use crate::boot::Boot;
-use crate::copy::copy;
 use crate::update;
+use ondol_calls::Side;
+use ondol_calls::copy::copy;
 use ondol_calls::{self as calls, BIND};
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -54,7 +55,7 @@ fn start() -> Result<Never, String> {
     say("up").map_err(|e| format!("{LAUNCHER}: {e}"))?;
     aside(stay_alive)?;
     aside(move || clean(&epoch))?;
-    let (init, args) = ("/bin/busybox", ["/bin/busybox".into(), "init".into()]);
+    let (init, args) = ("/bin/busybox", ["/bin/busybox", "init"]);
     let env: Vec<String> = std::env::vars().map(|(k, v)| format!("{k}={v}")).collect();
     Err(format!("{init}: {}", calls::exec(init, &args, &env)))
 }
@@ -72,7 +73,7 @@ fn data(boot: &Boot) -> Result<PathBuf, String> {
         // A trial before this one may have left something behind.
         remove(&own)?;
         remove(Path::new(UNFINISHED))?;
-        copy(&place(from), Path::new(UNFINISHED))?;
+        copy(&[place(from)], Path::new(UNFINISHED)).map_err(|e| e.to_string())?;
         calls::sync();
         fs::rename(UNFINISHED, &own).map_err(|e| format!("{}: {e}", own.display()))?;
         calls::sync();
@@ -109,7 +110,7 @@ fn say(word: &str) -> io::Result<File> {
 
 /// Lets another process do something while this one goes on.
 fn aside(what: impl FnOnce()) -> Result<(), String> {
-    if calls::split().map_err(|e| format!("fork: {e}"))? {
+    if calls::split().map_err(|e| format!("fork: {e}"))? == Side::Child {
         what();
         std::process::exit(0);
     }

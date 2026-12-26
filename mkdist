@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Build the bundles that people get: ./mkdist [--linux] [--windows] [--out FOLDER], docs/CONTRACT_V5.md section 1.
+
+Everything comes from this repository; nothing is downloaded. The system of the guest (data/base.img) is made of the
+programs of the verifiers: busybox, sqlite3 and tcc, and the Alpine packages of targets_v3/apk, among them python3 and
+git. It is put together once and kept in target/ until something of it changes.
+
+CARGO_TARGET_DIR says where cargo builds, as for cargo itself.
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import posixpath
+import shutil
+import subprocess
+import sys
+import tarfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TARGET = os.environ.get("CARGO_TARGET_DIR", os.path.join(HERE, "target", "dist"))
+CACHE = os.path.join(HERE, "target", "dist-cache")
+KERNEL, GUEST, HOST = "x86_64-unknown-none", "x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"
+sys.path.insert(0, os.path.join(HERE, "targets_v3"))
+sys.dont_write_bytecode = True
+import assets  # noqa: E402
+
+# Packages that are only there for the verifiers, and parts of the others that nobody here opens.
+NOT_IN_THE_SYSTEM = ("redis-", "python3-tests-")
+PYTHON = "usr/lib/python3.14/"
+SKIP = ("usr/share/", "lib/apk/", "usr/lib/pkgconfig/", "usr/libexec/git-core/mergetools/",
+        *(PYTHON + n + "/" for n in ("idlelib", "ensurepip", "turtledemo", "pydoc_data", "tkinter", "test")))
+KEEP = ("usr/share/git-core/",)
+FOLDERS = "bin sbin dev proc sys run tmp data etc root home var/tmp opt mnt/host quarantine usr/local/bin".split()
+ETC = {
+    "passwd": "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/:/bin/false\n",
+    "group": "root:x:0:\nnobody:x:65534:\n",
+    "hosts": "127.0.0.1 localhost ondol\n",
+    "hostname": "ondol\n",
+    # What QEMU answers for with --net user.
+    "resolv.conf": "nameserver 10.0.2.3\n",
+    "os-release": "NAME=Ondol\nID=ondol\nPRETTY_NAME=Ondol\n",
+    "gitconfig": "[init]\n\tdefaultBranch = main\n[safe]\n\tdirectory = *\n",
+    "profile": "export PAGER=less\numask 022\n",
+}
+def fail(why):
+    sys.exit("mkdist: " + why)
+
+
+def run(*argv, **more):
+    r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **more)
+    if r.returncode:
+        fail("%s\n%s" % (" ".join(argv[:4]), r.stdout.decode("utf-8", "replace")))
+
+
+def cargo(target, *packages, **env):
+    """Build these for this target, without a path of this machine in them. Gives the folder of the programs."""
+    away = ["--remap-path-prefix=%s=/ondol" % HERE, "--remap-path-prefix=%s=/cargo" % os.environ.get("CARGO_HOME", os.path.expanduser("~/.cargo"))]
+    name = "CARGO_TARGET_%s_RUSTFLAGS" % target.upper().replace("-", "_")
+    clean = {k: v for k, v in os.environ.items() if k not in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_TARGET", name)}
+    args = [a for p in packages for a in ("-p", p)]
+    run("cargo", "build", "--release", "--offline", "--config", "target.%s.rustflags=%s" % (target, json.dumps(away)), "--target", target, *args,
+        cwd=HERE, env={**clean, "CARGO_TARGET_DIR": TARGET, "PATH": os.environ["PATH"] + ":" + os.path.expanduser("~/.cargo/bin"), **env})
+    return os.path.join(TARGET, target, "release")
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def write(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data if isinstance(data, bytes) else data.encode())
+    os.chmod(path, mode)
+
+
+def packages():
+    return [p for p in assets.packages() if not os.path.basename(p).startswith(NOT_IN_THE_SYSTEM)]
+
+
+def others():
+    """The programs that no package has: {path in the guest: file here}."""
+    tcc = os.path.join(HERE, "targets_v2/tcc")
+    files = {"/bin/busybox": "targets/busybox", "/bin/sqlite3": "targets/sqlite3", "/bin/tcc": "targets_v2/tcc/stage1_tcc"}
+    listed = json.loads(read(tcc + "/build.json"))["guest_files"]
+    files.update({g: "targets_v2/tcc/" + s for g, s in listed.items() if not g.startswith("/usr/src/")})
+    return files
+
+
+def system():
+    """The folder with everything in base.img but Ondol's own programs."""
+    h = hashlib.sha256(read(os.path.abspath(__file__)))
+    for p in packages() + [os.path.join(HERE, s) for s in others().values()]:
+        h.update(p.encode() + hashlib.sha256(read(p)).digest())
+    top = os.path.join(CACHE, "system-" + h.hexdigest()[:16])
+    if os.path.isdir(top):
+        return top
+    os.makedirs(CACHE, exist_ok=True)
+    for old in os.listdir(CACHE):
+        shutil.rmtree(os.path.join(CACHE, old))
+    new = top + ".new"
+    for d in FOLDERS:
+        os.makedirs(os.path.join(new, d))
+    links = {}
+    for path in packages():
+        with tarfile.open(fileobj=io.BytesIO(assets.members(path)[2][1])) as tar:
+            for m in tar:
+                if m.name.startswith(SKIP) and not m.name.startswith(KEEP):
+                    continue
+                if m.issym():
+                    links["/" + m.name] = m.linkname
+                elif m.isreg():
+                    write(os.path.join(new, m.name), tar.extractfile(m).read(), m.mode)
+    for guest, source in others().items():
+        write(new + guest, read(os.path.join(HERE, source)), 0o755 if guest.startswith("/bin/") else 0o644)
+    while True:                                 # a link may point to another one
+        fit = {n: t for n, t in links.items() if not os.path.lexists(new + n) and os.path.lexists(new + posixpath.normpath(posixpath.join(posixpath.dirname(n), t)))}
+        for name, target in fit.items():
+            os.makedirs(os.path.dirname(new + name), exist_ok=True)
+            os.symlink(target, new + name)
+        if not fit:
+            break
+    for name, text in ETC.items():
+        write(os.path.join(new, "etc", name), text)
+    os.chmod(new + "/tmp", 0o1777), os.chmod(new + "/var/tmp", 0o1777), os.chmod(new + "/root", 0o700)
+    applets = subprocess.run([new + "/bin/busybox", "--list"], stdout=subprocess.PIPE, check=True).stdout.decode().split()
+    for a in applets:
+        if not any(os.path.lexists(os.path.join(new, d, a)) for d in ("bin", "sbin", "usr/bin", "usr/sbin")):
+            os.symlink("busybox", os.path.join(new, "bin", a))
+    # Without them every start of Python takes seconds. Their names must not say where they were made.
+    lib = new + "/usr/lib"
+    run(new + "/lib/ld-musl-x86_64.so.1", "--library-path", lib + ":" + new + "/lib", new + "/usr/bin/python3.14", "-I", "-S", "-B", "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash", "-s", new, "-p", "/", os.path.join(new, PYTHON))
+    for folder, _, files in os.walk(new):
+        for n in files + ["."]:
+            os.utime(os.path.join(folder, n), (1766620800, 1766620800), follow_symlinks=False)
+    os.rename(new, top)
+    return top
+
+
+def base(out, mkimage):
+    """The system together with Ondol's own programs, as a disk that is only read."""
+    programs = cargo(GUEST, "ondold")
+    top = os.path.join(CACHE, "tree")
+    shutil.rmtree(top, ignore_errors=True)
+    # Links to the files cost nothing, and what is new is put in place of them.
+    shutil.copytree(system(), top, symlinks=True, copy_function=os.link)
+    shutil.copyfile(os.path.join(programs, "ondold"), top + "/sbin/ondold")
+    os.chmod(top + "/sbin/ondold", 0o755)
+    run(mkimage, "--base", out, top)
+    shutil.rmtree(top)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default=os.path.join(HERE, "dist"), metavar="FOLDER")
+    ap.add_argument("--linux", action="store_true")
+    args = ap.parse_args()
+    linux = os.path.join(args.out, "ondol-linux")
+    if os.path.isdir(linux):
+        shutil.rmtree(linux)
+    for d in ("kernel", "data"):
+        os.makedirs(os.path.join(linux, d))
+    mkimage = os.path.join(cargo(HOST, "ondol-tools"), "ondol-mkimage")
+    run(mkimage, "--bare", linux + "/kernel/ondol.elf", os.path.join(cargo(KERNEL, "ondol-kernel"), "ondol-kernel"))
+    base(linux + "/data/base.img", mkimage)
+    shutil.copyfile(os.path.join(cargo(GUEST, "ondol"), "ondol"), linux + "/ondol")
+    os.chmod(linux + "/ondol", 0o755)
+
+
+main()

@@ -31,6 +31,9 @@ pub(super) fn open(minor: u32, st: Status) -> Res<Arc<dyn File>> {
         2 => "ondol.ch2",
         _ => return Err(Errno::ENXIO),
     };
+    if !crate::proc::rules_machine() {
+        return Err(Errno::EPERM);
+    }
     let (port, bit) = (port(name).ok_or(Errno::ENXIO)?, 1 << minor);
     if TAKEN.fetch_or(bit, Ordering::Acquire) & bit != 0 {
         return Err(Errno::EBUSY);

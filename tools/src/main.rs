@@ -10,12 +10,14 @@ use ondol_ab::package::{Part, hash};
 use ondol_ab::{BLOCK, Header, Meta, Package, PublicKey, Refusal, Region, SecretKey};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: ondol-mkimage --mbr FILE --stage2 FILE --kernel ELF [--no-fs] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
        ondol-mkimage --data OUT.img SIZE_MIB
        ondol-mkimage --base OUT.img FOLDER
+       ondol-mkimage --bare OUT.elf ELF
        ondol-mkimage --package OUT.opk --key KEY.pem --version TEXT --security-epoch N --kernel ELF SYSTEM_MIB DEST=SRC [DEST=SRC ...]
        ondol-mkimage --device OUT.img --trust PUB.pem --slot-mib N --data-mib N PACKAGE";
 const MIB: u64 = 1 << 20;
@@ -34,6 +36,8 @@ enum What {
     Data { mib: u64 },
     /// The system of `ondol`, which is only read: exactly as large as it has to be, with what is in the folder.
     Base { tree: PathBuf },
+    /// A kernel for a launcher: only what is loaded.
+    Bare { kernel: PathBuf },
     /// A signed kernel and system (docs/UPDATE.md).
     Package { system_mib: u64, key: PathBuf, version: String, security: u64, kernel: PathBuf, files: Files },
     /// A disk with two slots for them, and one of them in the first.
@@ -62,7 +66,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let usage = |why: String| format!("{why}\n{USAGE}");
     let (mut given, mut plain) = (BTreeMap::new(), Vec::new());
     while let Some(a) = args.next() {
-        if matches!(a.as_str(), "--no-fs" | "--data" | "--base") {
+        if matches!(a.as_str(), "--no-fs" | "--data" | "--base" | "--bare") {
             given.insert(a, String::new());
         } else if VALUES.contains(&a.as_str()) {
             let value = args.next().ok_or_else(|| usage(format!("{a} needs a value")))?;
@@ -80,6 +84,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         Args { out: next("OUT.img")?.into(), what: What::Data { mib: number(&next("SIZE_MIB")?)? } }
     } else if given.remove("--base").is_some() {
         Args { out: next("OUT.img")?.into(), what: What::Base { tree: next("FOLDER")?.into() } }
+    } else if given.remove("--bare").is_some() {
+        Args { out: next("OUT.elf")?.into(), what: What::Bare { kernel: next("ELF")?.into() } }
     } else if let Some(out) = given.remove("--package") {
         let mut value = |k: &str| given.remove(k).ok_or_else(|| usage(format!("--package needs {k}")));
         let (key, version, security, kernel) = (value("--key")?, value("--version")?, value("--security-epoch")?, value("--kernel")?);
@@ -174,6 +180,11 @@ fn build(a: &Args) -> Result<String, String> {
             let part = io("partition table", layout::place_data(&image, bytes))?;
             io("filesystem", rootfs::build_base(&image, part.first_block, part.blocks, &tree))?;
             format!("{} MiB, the system of ondol", bytes / MIB)
+        }
+        What::Bare { kernel } => {
+            let elf = kernel::stripped(&read(kernel)?).map_err(|e| format!("{}: {e}", kernel.display()))?;
+            io("the kernel", image.write_all(&elf))?;
+            format!("a kernel of {} bytes", elf.len())
         }
         What::System { mib: size, mbr, stage2, kernel, no_fs, files } => {
             let bytes = mib(*size)?;

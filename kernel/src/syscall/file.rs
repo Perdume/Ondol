@@ -94,6 +94,8 @@ fn call_once(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
         168 => names::swapoff(a[0]),
         187 => readahead(fd),
         // Extended attributes: this file system has none.
+        189 => stat::set_opaque(a[0], a[1], a[2], a[3], a[4]),
+        192 => stat::get_opaque(a[0], a[1], a[2], a[3]),
         188..=199 => Err(Errno::EOPNOTSUPP),
         217 => getdents(fd, a[1], a[2] as u32, false),
         221 => fadvise(fd, a[2] as i64, a[3] as u32),

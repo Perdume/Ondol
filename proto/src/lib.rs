@@ -6,10 +6,11 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod commands;
 pub mod files;
 pub mod wire;
 
-pub use wire::{Bad, Dec, Enc, Header};
+pub use wire::{Bad, Dec, Enc, Header, Inbox};
 
 /// The names of the ports. One that is not there means that the machine does not have what it is for.
 pub const COMMANDS: &str = "ondol.ch0";
