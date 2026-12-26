@@ -1,0 +1,11 @@
+# The functions, structures and numbers of Windows that Ondol uses, and nothing else (src/lib.rs).
+[package]
+name = "ondol-win32"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

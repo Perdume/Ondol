@@ -51,6 +51,10 @@ impl Ranges {
         Ranges(Vec::new())
     }
 
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     #[cfg(test)]
     pub fn iter(&self) -> core::slice::Iter<'_, Range> {
         self.0.iter()

@@ -20,7 +20,10 @@ const RDRAND: u32 = 1;
 const SMEP: u32 = 2;
 const SMAP: u32 = 4;
 const UMIP: u32 = 8;
+const XSAVE: u32 = 16;
 static FEATURES: AtomicU32 = AtomicU32::new(0);
+/// What of `Fpu::PARTS` the processor has. 0 if it does not know XSAVE.
+static PARTS_ON: AtomicU32 = AtomicU32::new(0);
 
 /// # Safety
 /// The register must exist and the value must keep the kernel running.
@@ -100,6 +103,9 @@ pub fn init() {
     if l1.ecx & 1 << 30 != 0 {
         f |= RDRAND;
     }
+    if l1.ecx & 1 << 26 != 0 {
+        f |= XSAVE;
+    }
     if max >= 7 {
         let l7 = __cpuid_count(7, 0);
         if l7.ebx & 1 << 7 != 0 {
@@ -118,7 +124,7 @@ pub fn init() {
     // SAFETY: sets architectural protection bits that the kernel is written for. CR4.FSGSBASE
     // stays off, so that user code changes its FS and GS bases through arch_prctl only: the kernel
     // always knows them, and GS never holds a kernel address in user mode, which is what the entry
-    // for NMIs relies on. CR4.OSXSAVE stays off, so FXSAVE covers all user FPU state.
+    // for NMIs relies on.
     unsafe {
         asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags));
         asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
@@ -131,9 +137,17 @@ pub fn init() {
         if f & UMIP != 0 {
             cr4 |= 1 << 11;
         }
+        if f & XSAVE != 0 {
+            cr4 |= 1 << 18; // OSXSAVE
+        }
         asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags));
         asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
         asm!("fninit", options(nomem, nostack));
+        if f & XSAVE != 0 {
+            let parts = __cpuid_count(13, 0).eax & Fpu::PARTS;
+            PARTS_ON.store(parts, Ordering::Relaxed);
+            asm!("xsetbv", in("ecx") 0, in("eax") parts, in("edx") 0, options(nomem, nostack, preserves_flags));
+        }
         wrmsr(MSR_EFER, rdmsr(MSR_EFER) | 1 | 1 << 11); // SCE, NXE
         wrmsr(MSR_FS_BASE, 0);
         if rdtscp {
@@ -151,6 +165,15 @@ pub fn flush_global() {
         asm!("mov cr4, {}", in(reg) cr4 & !(1 << 7), options(nostack, preserves_flags));
         asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags));
     }
+}
+
+pub fn has_smap() -> bool {
+    has(SMAP)
+}
+
+/// Code that has been changed is seen from here on.
+pub fn serialize() {
+    __cpuid(0);
 }
 
 /// From now on the kernel cannot touch user pages by accident. Must wait until the boot loader's
@@ -196,15 +219,24 @@ pub fn brand() -> ([u8; 12], [u8; 48]) {
     (vendor, brand)
 }
 
-/// User-mode FPU and SSE state, as FXSAVE lays it out.
-#[repr(C, align(16))]
+/// The registers for numbers that a program has: x87, SSE and, if the processor has it, AVX. They lie here as
+/// XSAVE puts them, which begins like FXSAVE. Programs that want AVX-512 are told by XCR0 that it is off.
+#[repr(C, align(64))]
 #[derive(Clone)]
-pub struct Fpu(pub [u8; 512]);
+pub struct Fpu(pub [u8; Fpu::SIZE]);
 
 impl Fpu {
-    /// The state a program starts with: x87 control word 0x37f, MXCSR 0x1f80.
+    /// FXSAVE's part, the header, and the upper halves of the AVX registers.
+    pub const SIZE: usize = Self::OLD + 64 + 256;
+    /// What FXSAVE saves. The last 48 bytes of it are never used.
+    pub const OLD: usize = 512;
+    /// Bits of XCR0: x87, SSE, AVX.
+    pub const PARTS: u32 = 7;
+
+    /// The state a program starts with: x87 control word 0x37f, MXCSR 0x1f80, and the header says that all
+    /// registers are as after a reset.
     pub const fn new() -> Self {
-        let mut a = [0; 512];
+        let mut a = [0; Self::SIZE];
         a[0] = 0x7f;
         a[1] = 0x03;
         a[24] = 0x80;
@@ -212,21 +244,43 @@ impl Fpu {
         Fpu(a)
     }
 
+    /// Whether there is more to it than FXSAVE knows.
+    pub fn is_extended() -> bool {
+        PARTS_ON.load(Ordering::Relaxed) != 0
+    }
+
     pub fn save(&mut self) {
-        // SAFETY: 512 bytes, 16-byte aligned. The kernel itself never uses these registers.
-        unsafe { asm!("fxsave64 [{}]", in(reg) self.0.as_mut_ptr(), options(nostack, preserves_flags)) };
+        // SAFETY: the area is large enough and aligned. The kernel itself never uses these registers.
+        unsafe {
+            if Self::is_extended() {
+                asm!("xsave64 [{}]", in(reg) self.0.as_mut_ptr(), in("eax") Self::PARTS, in("edx") 0, options(nostack, preserves_flags));
+            } else {
+                asm!("fxsave64 [{}]", in(reg) self.0.as_mut_ptr(), options(nostack, preserves_flags));
+            }
+        }
     }
 
     pub fn load(&self) {
-        // SAFETY: as above. Reserved MXCSR bits would fault, so whoever takes a state from user
+        // SAFETY: as above. Reserved bits in MXCSR or the header would fault, so whoever takes a state from user
         // memory must run `sanitize` first.
-        unsafe { asm!("fxrstor64 [{}]", in(reg) self.0.as_ptr(), options(nostack, preserves_flags, readonly)) };
+        unsafe {
+            if Self::is_extended() {
+                asm!("xrstor64 [{}]", in(reg) self.0.as_ptr(), in("eax") Self::PARTS, in("edx") 0, options(nostack, preserves_flags, readonly));
+            } else {
+                asm!("fxrstor64 [{}]", in(reg) self.0.as_ptr(), options(nostack, preserves_flags, readonly));
+            }
+        }
     }
 
-    /// Makes a state that came from user memory safe to load.
-    #[allow(dead_code)]
-    pub fn sanitize(&mut self) {
-        let m = u32::from_le_bytes(self.0[24..28].try_into().unwrap()) & 0xffff;
-        self.0[24..28].copy_from_slice(&m.to_le_bytes());
+    /// Makes a state that came from user memory safe to load. If only the old part of it is `valid`, the rest
+    /// is as after a reset.
+    pub fn sanitize(&mut self, valid: usize) {
+        let mask = |from: u32, by: u32| (from & by).to_le_bytes();
+        let word = |a: &[u8], at: usize| u32::from_le_bytes([a[at], a[at + 1], a[at + 2], a[at + 3]]);
+        let mxcsr = mask(word(&self.0, 24), 0xffff);
+        self.0[24..28].copy_from_slice(&mxcsr);
+        let parts = if valid < Self::SIZE { 3 } else { word(&self.0, Self::OLD) };
+        self.0[Self::OLD..Self::OLD + 64].fill(0);
+        self.0[Self::OLD..Self::OLD + 4].copy_from_slice(&mask(parts, PARTS_ON.load(Ordering::Relaxed)));
     }
 }

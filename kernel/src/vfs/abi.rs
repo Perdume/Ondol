@@ -57,7 +57,14 @@ pub const POLLERR: u32 = 0x8;
 pub const POLLHUP: u32 = 0x10;
 pub const POLLNVAL: u32 = 0x20;
 pub const POLLRDNORM: u32 = 0x40;
+pub const POLLRDBAND: u32 = 0x80;
 pub const POLLWRNORM: u32 = 0x100;
+pub const POLLWRBAND: u32 = 0x200;
+pub const POLLRDHUP: u32 = 0x2000;
+
+/// One more event in `File::news`: something to read, or room to write.
+pub const NEWS_IN: u64 = 1;
+pub const NEWS_OUT: u64 = 1 << 32;
 
 pub const FIONREAD: u32 = 0x541b;
 pub const FIONBIO: u32 = 0x5421;
@@ -84,6 +91,14 @@ pub const fn minor(dev: u32) -> u32 {
 }
 
 /// The root file system is the first partition of the only virtio disk.
-pub const DEV_ROOT: u32 = makedev(254, 1);
+/// The number of a disk or a part of it, whose low half this is.
+pub const fn disk_dev(minor: u32) -> u32 {
+    makedev(crate::drivers::MAJOR, minor)
+}
 pub const DEV_PROC: u32 = makedev(0, 4);
+pub const DEV_SYS: u32 = makedev(0, 6);
+pub const DEV_PTS: u32 = makedev(0, 7);
+pub const DEV_CGROUP: u32 = makedev(0, 8);
+pub const DEV_NS: u32 = makedev(0, 8);
+pub const DEV_SOCK: u32 = makedev(0, 8);
 pub const DEV_ANON: u32 = makedev(0, 5);

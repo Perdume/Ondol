@@ -1,7 +1,8 @@
-# Ondol is its own workspace: the kernel builds for x86_64-unknown-none, fs and tools for the host.
+# Ondol is its own workspace: the kernel builds for x86_64-unknown-none, store and system for x86_64-unknown-linux-musl,
+# tools and launcher for the host. The others are libraries.
 [workspace]
 resolver = "3"
-members = ["fs", "kernel", "tools"]
+members = ["ab", "calls", "cdr", "fs", "host/engine", "host/hostfs", "host/ondol", "host/sys", "host/win32", "host/window", "image", "kernel", "launcher", "ondold", "proto", "store", "system", "tools"]
 
 [workspace.package]
 version = "0.1.0"

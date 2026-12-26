@@ -166,6 +166,8 @@ pub struct Attr {
     pub ctime: i64,
     /// Goes up each time the inode number is used for a new file.
     pub generation: u32,
+    /// A directory that hides those of the same name below it, for whoever lays several trees over each other.
+    pub opaque: bool,
 }
 
 /// Changes for [`Fs::set_attr`](crate::Fs::set_attr). `None` leaves a field alone.
@@ -178,6 +180,7 @@ pub struct SetAttr {
     pub gid: Option<u32>,
     pub atime: Option<i64>,
     pub mtime: Option<i64>,
+    pub opaque: Option<bool>,
 }
 
 /// What `statfs` reports, in blocks and inodes.
@@ -194,6 +197,9 @@ pub struct StatFs {
 pub const RENAME_NOREPLACE: u32 = 1;
 /// `rename` swaps the two names.
 pub const RENAME_EXCHANGE: u32 = 2;
+
+/// The bit in the mode on the disk that says [`Attr::opaque`]. Linux has none there.
+pub(crate) const OPAQUE: u32 = 1 << 16;
 
 /// Type bits of a mode.
 pub const S_IFMT: u32 = 0o170000;

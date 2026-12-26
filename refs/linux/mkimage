@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Reference image builder: a real Linux that follows the Ondol image contract.
 
-    ./mkimage OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+    ./mkimage [--system] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]
+
+--system adds what Ondol brings along itself: /sbin/ondol-store, here ondol-store.py, and what
+docs/CONTRACT_V4.md wants to see in /proc/ondol, here a kernel module (ondol.c).
+
+    ./mkimage --data OUT.img SIZE_MIB      a disk with one empty file system in its first partition
+    ./mkimage --package OUT.opk --key KEY.pem --version WORD --security-epoch N [--kernel ELF] SIZE_MIB DEST=SRC ...
+    ./mkimage --device OUT.img --trust PUB.pem --slot-mib N --data-mib N PACKAGE
+                                           signed packages and A/B disks, for ./ondol-boot
 
 This is the positive control for verify_os.py ("a correct OS must PASS") and,
 through ONDOL_REF_SABOTAGE, the negative controls ("a broken OS must FAIL").
@@ -39,8 +47,43 @@ and, for verify_os_v2.py:
     flipstage3     one bit of /tmp/tcc_stage3 changes after it was written
     flipoutput     one bit of what the G9 program printed changes
     tmpfs          /tmp is not on the disk
+and, for verify_os_v3.py:
+    noaslr         every program always at the same addresses
+    fliplibrary    one byte of a shared library differs from the package
+    flipobject     one bit of a git object changes after it was written
+    noepoll        no epoll_create1 (notimerfd: no timerfd_create)
+    nosack         TCP without selective acknowledgements (nowscale: without window scaling)
+    noreassembly   IPv4 fragments are thrown away
+    leaksock       eight sockets nobody closes
+    wrongclock     the clock is a year behind (clock3: three seconds ahead)
+    nodefence      Linux's own limits for incomplete packets: 4 MiB, 30 s
+    synlinger      half-open connections stay for a minute
+    starving       a table for 32 half-open connections, and nothing when it is full
+    nopmtu         no path MTU discovery: large packets, to be cut on the way
+    noip6          no IPv6
+    hoarder        a program that keeps taking memory while the network is busy
+and, for verify_os_v4.py (most of them are done by ondol.c):
+    noswap         swapon says yes and does nothing
+    corruptswap    one bit of every 5000th page is wrong when it goes to the swap disk
+    countedallocs  the kernel's own memory is asked for while memory is being reclaimed
+    deadprobe      the counter of those does not count (nopool: nothing is put aside)
+    noreaper       the memory of an OOM victim comes back when it exits, and not before
+    nosmep nosmap  without these two
+    noclac         timer interrupts leave RFLAGS.AC as it was (nosfmask: system calls do)
+    wideuaccess    /proc/ondol/uaccess lists the whole kernel
+    nokaslr        the kernel always at the same address
+    nopermission   everybody may do everything with every file
+    faultpanic     the kernel dies of the 20000th bad pointer
+    foreignfd      directories of another mount namespace lead back there, as Linux has it
+    nokmem         tables, inodes and sockets are not charged to a cgroup
+    leakybase      something writes to the lower layer of the containers
+    ab:WORD        the update tools are broken: nosignature, nohash, writefirst, norollbackcheck, metafirst, inplace, noflush,
+                   keepsecurity, twosteps, noconfirm, sharedepoch, nogc, earlyconfirm (ondol-ota.py, guest-ab.sh)
+                   or the launcher: nowatchdog, forgettries, trustingboot, sameepoch, slowwatchdog, norollback
+    store:WORD     ondol-store.py is broken: twice, writable, everything, lazy, greedy, crumbs, trusting
 """
 import glob
+import hashlib
 import os
 import shutil
 import struct
@@ -49,18 +92,31 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import ab  # noqa: E402
+
 CACHE = os.environ.get("ONDOL_REF_CACHE", os.path.expanduser("~/.cache/ondol-ref"))
 MIB = 1 << 20
 BOOT_MIB = 24
 KNOWN = {"ramroot", "nofsync", "lazydir", "segvpanic", "leakmem", "leakproc",
          "leakfd", "nopreempt", "flipbyte", "flipscript",
          "onecpu", "noshootdown", "noack", "lockleak", "nofutexwake", "nomprotect", "bigkernellock", "privmap", "nolock", "nobarrier",
-         "noflush", "flipstage3", "flipoutput", "tmpfs"}
+         "noflush", "flipstage3", "flipoutput", "tmpfs",
+         "noaslr", "fliplibrary", "flipobject", "noepoll", "notimerfd", "nosack", "nowscale", "noreassembly",
+         "leaksock", "wrongclock", "clock3", "nodefence", "synlinger", "starving", "nopmtu", "noip6", "hoarder",
+         *(MODULE := {"corruptswap", "countedallocs", "deadprobe", "nopool", "noreaper", "noclac", "nosfmask", "wideuaccess",
+                      "nopermission", "faultpanic", "foreignfd", "noswap"}),
+         *("ab:" + w for w in ("nosignature", "nohash", "writefirst", "norollbackcheck", "metafirst", "inplace", "noflush", "keepsecurity",
+                               "twosteps", "noconfirm", "sharedepoch", "nogc", "earlyconfirm", "nowatchdog", "forgettries",
+                               "trustingboot", "sameepoch", "slowwatchdog", "norollback")),
+         "nosmep", "nosmap", "nokaslr", "nokmem", "leakybase",
+         *("store:" + w for w in ("twice", "writable", "everything", "lazy", "greedy", "crumbs", "trusting"))}
 PATCHED = {"bigkernellock": "ksys_read ksys_write __x64_sys_read __x64_sys_write __do_sys_perf_event_open "
                             "sysctl_perf_event_mlock",
            "noshootdown": "native_flush_tlb_multi", "noack": "native_flush_tlb_multi",
            "lockleak": "locks_remove_posix", "nofutexwake": "futex_wake"}
-WRAPPERS = ("nofsync", "nolock", "nomprotect", "privmap")      # around the shell
+WRAPPERS = ("nofsync", "nolock", "nomprotect", "privmap", "noepoll", "notimerfd")      # around the shell
 
 INITTAB = """\
 ::sysinit:/etc/rcS
@@ -70,11 +126,18 @@ ttyS0::respawn:-/bin/busybox sh
 
 RCS = """\
 #!/bin/busybox sh
-B=/bin/busybox
+B=/bin/busybox n=0
 $B mount -t proc proc /proc
 $B mount -t sysfs sysfs /sys
+$B mkdir -p /dev/pts /dev/shm
+$B mount -t devpts -o ptmxmode=666 devpts /dev/pts
+$B mount -t tmpfs tmpfs /dev/shm
+$B ln -s /proc/self/fd /dev/fd
+for i in stdin stdout stderr; do $B ln -s /proc/self/fd/$n /dev/$i; n=$((n+1)); done
 echo 1 > /proc/sys/kernel/printk
 echo 1 > /proc/sys/kernel/panic_on_oops
+# At most 1 MiB of free pages in the hands of the processors: they are missing from MemAvailable.
+echo 1000 > /proc/sys/vm/percpu_pagelist_high_fraction
 %s
 """
 
@@ -104,6 +167,178 @@ def kernel():
     return kernel()
 
 
+def modules():
+    """ondol.ko, built for the cached kernel, and the overlay.ko that belongs to it."""
+    version = os.path.basename(kernel()).removeprefix("vmlinuz-")
+    where, src = os.path.join(CACHE, "modules-" + version), os.path.join(HERE, "ondol.c")
+    built = where + "/ondol.ko"
+    if os.path.exists(built) and os.path.getmtime(built) >= os.path.getmtime(src):
+        return where
+    os.makedirs(where, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        run("apt-get", "download", "linux-headers-" + version, "linux-headers-" + version.removesuffix("-generic"),
+            "linux-modules-" + version, cwd=tmp)
+        for deb in glob.glob(tmp + "/*.deb"):
+            run("dpkg-deb", "-x", deb, tmp + "/x")
+        run("zstd", "-q", "-d", "-f", tmp + "/x/lib/modules/%s/kernel/fs/overlayfs/overlay.ko.zst" % version, "-o", where + "/overlay.ko")
+        os.makedirs(tmp + "/m")
+        shutil.copy(src, tmp + "/m")
+        with open(tmp + "/m/Kbuild", "w") as f:
+            f.write("obj-m := ondol.o\n")
+        run("make", "-C", tmp + "/x/usr/src/linux-headers-" + version, "M=" + tmp + "/m", "modules")
+        run("strip", "--strip-debug", tmp + "/m/ondol.ko")
+        shutil.copy(tmp + "/m/ondol.ko", built + ".%d" % os.getpid())
+        os.replace(built + ".%d" % os.getpid(), built)
+    return where
+
+
+def data_disk(out, size):
+    """MBR, and one ext4 from 1 MiB to the end."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ext = tmp + "/ext4"
+        run("mkfs.ext4", "-q", "-F", "-b", "4096", "-m", "0", "-E", "root_owner=0:0,lazy_itable_init=0", ext, "%dM" % (size - 1))
+        mbr = b"\0" * 446 + struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x83, b"\xfe\xff\xff", 2048, (size - 1) * 2048)
+        with open(tmp + "/disk", "wb") as f:
+            f.write(mbr.ljust(510, b"\0") + b"\x55\xaa")
+            f.truncate(size * MIB)
+        run("dd", "if=" + ext, "of=" + tmp + "/disk", "bs=1M", "seek=1", "conv=notrunc,sparse")
+        run("cp", "--sparse=always", tmp + "/disk", out)
+
+
+# ---- packages and A/B disks -------------------------------------------------------------------
+
+
+def option(name, default=None):
+    if name not in sys.argv:
+        return default
+    i = sys.argv.index(name)
+    value = sys.argv[i + 1]
+    del sys.argv[i:i + 2]
+    return value
+
+
+def vmlinux():
+    """The uncompressed kernel: it has the note that lets QEMU start it without firmware."""
+    out = kernel().replace("vmlinuz-", "vmlinux-")
+    if not os.path.exists(out):
+        with open(kernel(), "rb") as f:
+            packed = f.read()
+        at = packed.index(b"\x28\xb5\x2f\xfd")
+        elf = subprocess.run(["zstd", "-q", "-d", "-c"], input=packed[at:], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+        if elf[:4] != b"\x7fELF":
+            sys.exit("mkimage: no kernel in %s" % kernel())
+        with open(out + ".%d" % os.getpid(), "wb") as f:
+            f.write(elf)
+        os.replace(out + ".%d" % os.getpid(), out)
+    return out
+
+
+def initramfs():
+    with tempfile.TemporaryDirectory() as tmp:
+        for d in ("bin", "dev", "proc", "root"):
+            os.makedirs(tmp + "/r/" + d)
+        shutil.copy(os.path.join(HERE, "../../targets/busybox"), tmp + "/r/bin/busybox")
+        shutil.copy(os.path.join(HERE, "guest-initramfs.sh"), tmp + "/r/init")
+        for n in ("/r/init", "/r/bin/busybox"):
+            os.chmod(tmp + n, 0o755)
+        run("sh", "-c", "find . | bin/busybox cpio -o -H newc -R 0:0 > ../initramfs", cwd=tmp + "/r")
+        new = CACHE + "/initramfs.%d" % os.getpid()
+        shutil.copy(tmp + "/initramfs", new)
+        os.replace(new, CACHE + "/initramfs")
+
+
+def applets(tmp):
+    shutil.copy(os.path.join(HERE, "../../targets/busybox"), tmp + "/busybox")
+    os.chmod(tmp + "/busybox", 0o755)
+    return subprocess.run([tmp + "/busybox", "--list"], stdout=subprocess.PIPE, text=True).stdout.split()
+
+
+def package():
+    out, key, version, epoch = (option(n) for n in ("--package", "--key", "--version", "--security-epoch"))
+    elf = option("--kernel") or vmlinux()
+    sab = {n[3:] for n in os.environ.get("ONDOL_REF_SABOTAGE", "").split(",") if n.startswith("ab:")}
+    size, files = int(sys.argv[1]), [a.split("=", 1) for a in sys.argv[2:]]
+    initramfs()
+    sys.path.insert(0, os.path.join(HERE, "../../targets_v3"))
+    import assets
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = tmp + "/root"
+        for d in ("bin", "sbin", "dev", "proc", "sys", "tmp", "run", "data", "root", "etc/ref"):
+            os.makedirs(root + "/" + d)
+        for p in assets.closure("python3"):         # for ondol-ota.py; Ondol's own needs nothing
+            for name, blob in p.files.items():
+                if name[0] != "." and assets.wanted(name):
+                    os.makedirs(os.path.dirname(root + "/" + name), exist_ok=True)
+                    with open(root + "/" + name, "wb") as f:
+                        f.write(blob)
+                    os.chmod(root + "/" + name, 0o755)
+            for name, target in p.links.items():
+                if name.startswith(("lib/", "usr/lib/", "usr/bin/python")):
+                    os.makedirs(os.path.dirname(root + "/" + name), exist_ok=True)
+                    os.symlink(target, root + "/" + name)
+        for dest, src in files:
+            os.makedirs(os.path.dirname(root + dest), exist_ok=True)
+            shutil.copyfile(src, root + dest)
+            os.chmod(root + dest, 0o755)
+        shutil.copy(HERE + "/ab.py", root + "/etc/ref")
+        shutil.copy(HERE + "/guest-ab.sh", root + "/etc/rcS")
+        for name in ("ondol-update", "ondol-boot-confirm"):
+            shutil.copy(HERE + "/ondol-ota.py", root + "/sbin/" + name)
+            os.chmod(root + "/sbin/" + name, 0o755)
+        for name, text in (("inittab", INITTAB), ("ref/sabotage", ",".join(sab) + "\n")):
+            with open(root + "/etc/" + name, "w") as f:
+                f.write(text)
+        os.chmod(root + "/etc/rcS", 0o755)
+        for name in applets(tmp):
+            if not os.path.lexists(root + "/bin/" + name):
+                os.symlink("busybox", root + "/bin/" + name)
+        ext = tmp + "/ext4"
+        run("mkfs.ext4", "-q", "-F", "-b", "4096", "-m", "0", "-O", "^has_journal", "-E", "root_owner=0:0", "-d", root, ext,
+            "%dM" % max(size, 64))
+        parts = []
+        for path in (elf, ext):
+            with open(path, "rb") as f:
+                parts.append(f.read())
+        head = struct.pack("<8sQ32sQ32sQ32s", ab.PACKAGE, int(epoch), version.encode(), len(parts[0]), hashlib.sha256(parts[0]).digest(),
+                           len(parts[1]), hashlib.sha256(parts[1]).digest()).ljust(4032, b"\0")
+        with open(tmp + "/signed", "wb") as f:
+            f.write(ab.DOMAIN + head)
+        run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", tmp + "/signed", "-out", tmp + "/sig")
+        with open(tmp + "/sig", "rb") as f:
+            head += f.read()
+        with open(out, "wb") as f:
+            f.write(head + b"".join(p + bytes(-len(p) % ab.BLOCK) for p in parts))
+
+
+def device():
+    out, trust, slot, data = option("--device"), option("--trust"), int(option("--slot-mib")), int(option("--data-mib"))
+    der = run("openssl", "pkey", "-pubin", "-in", trust, "-outform", "DER")
+    with open(sys.argv[1], "rb") as f:
+        blob = f.read()
+    epoch, = struct.unpack_from("<Q", blob, 8)
+    if len(blob) > slot * MIB:
+        sys.exit("mkimage: the package does not fit into %d MiB" % slot)
+    starts = [1, 1 + ab.META_MIB, 1 + ab.META_MIB + slot, 1 + ab.META_MIB + 2 * slot]
+    sizes = [ab.META_MIB, slot, slot, data]
+    with tempfile.TemporaryDirectory() as tmp:
+        run("mkfs.ext4", "-q", "-F", "-b", "4096", "-m", "0", "-E", "root_owner=0:0,lazy_itable_init=0", tmp + "/ext4", "%dM" % data)
+        mbr = b"\0" * 446 + b"".join(struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", 0x83, b"\xfe\xff\xff", a * 2048, n * 2048)
+                                     for a, n in zip(starts, sizes)) + b"\x55\xaa"
+        meta = ab.Meta(1, 0, ab.NONE, 0, 1, 0, epoch)
+        with open(tmp + "/disk", "wb") as f:
+            f.write(mbr)
+            f.seek(MIB)
+            f.write(meta.pack())
+            f.seek(MIB + ab.TRUST)
+            f.write(der[-32:] + struct.pack("<I", ab.crc32c(der[-32:])))
+            f.seek(starts[1] * MIB)
+            f.write(blob)
+            f.truncate((starts[3] + data) * MIB)
+        run("dd", "if=" + tmp + "/ext4", "of=" + tmp + "/disk", "bs=1M", "seek=%d" % starts[3], "conv=notrunc,sparse")
+        run("cp", "--sparse=always", tmp + "/disk", out)
+
+
 def helper(tmp):
     out = os.path.join(CACHE, "sabotage")
     src = os.path.join(HERE, "sabotage.c")
@@ -116,8 +351,17 @@ def helper(tmp):
 
 
 def main():
+    if sys.argv[1:2] == ["--data"] and len(sys.argv) == 4:
+        return data_disk(sys.argv[2], int(sys.argv[3]))
+    if sys.argv[1:2] == ["--package"]:
+        return package()
+    if sys.argv[1:2] == ["--device"]:
+        return device()
+    system = "--system" in sys.argv[1:2]
+    if system:
+        del sys.argv[1]
     if len(sys.argv) < 3:
-        sys.exit("usage: mkimage OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]")
+        sys.exit("usage: mkimage [--system] OUT.img SIZE_MIB DEST=SRC [DEST=SRC ...]")
     out, size = sys.argv[1], int(sys.argv[2])
     files = [a.split("=", 1) for a in sys.argv[3:]]
     sab = set(filter(None, os.environ.get("ONDOL_REF_SABOTAGE", "").split(",")))
@@ -137,8 +381,39 @@ def main():
             os.chmod(path, 0o755)
 
         rc = ""
+        if system:
+            os.makedirs(root + "/sbin")
+            shutil.copy(os.path.join(HERE, "ondol-store.py"), root + "/sbin/ondol-store")
+            os.chmod(root + "/sbin/ondol-store", 0o755)
+            with open(root + "/etc/store-sabotage", "w") as f:
+                f.write(" ".join(n[6:] for n in sab if n.startswith("store:")))
+            for name in ("ondol.ko", "overlay.ko"):
+                shutil.copy(os.path.join(modules(), name), root + "/etc")
+            rc += "$B insmod /etc/overlay.ko\n$B insmod /etc/ondol.ko sabotage=%s\n" % ",".join(sorted(sab & MODULE))
+            # Watermarks of 8, 14 and 20 % on a small machine, as Ondol has them.
+            rc += ("total=$($B sed -n 's/^MemTotal: *\\([0-9]*\\) kB/\\1/p' /proc/meminfo)\n"
+                   "if [ $total -lt 100000 ]; then echo $((total * 8 / 100)) > /proc/sys/vm/min_free_kbytes; "
+                   "echo 600 > /proc/sys/vm/watermark_scale_factor; fi\n")
+            # The limits that verify_os_v3.py asks for.  Linux counts a small fragment as 2304 bytes.
+            for name, value in (("ipfrag_time", 15), ("ipfrag_low_thresh", 100 * 2304 - 1), ("ipfrag_high_thresh", 100 * 2304),
+                                ("tcp_synack_retries", 1), ("tcp_max_syn_backlog", 1024)):
+                if "nodefence" not in sab:
+                    rc += "echo %d > /proc/sys/net/ipv4/%s\n" % (value, name)
+            rc += "echo 1 > /proc/sys/net/ipv4/conf/all/rp_filter\necho 1 > /proc/sys/net/ipv4/conf/default/rp_filter\n"
+        for name, settings in (("synlinger", "tcp_synack_retries=5"), ("nopmtu", "ip_no_pmtu_disc=1"),
+                               ("starving", "tcp_syncookies=0 tcp_max_syn_backlog=32 tcp_synack_retries=3")):
+            if name in sab:
+                for setting in settings.split():
+                    rc += "echo %s > /proc/sys/net/ipv4/%s\n" % tuple(setting.split("=")[::-1])
+        if "noip6" in sab:
+            rc += "echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6\necho 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6\n"
+        if "clock3" in sab:
+            rc += "$B date -s @$(( $($B date +%s) + 4 ))\n"
+        if "hoarder" in sab:
+            rc += ("(until $B grep -q ':18EB' /proc/net/tcp; do $B sleep 1; done; "
+                   "$B mount -t tmpfs tmpfs /root; $B dd if=/dev/zero of=/root/x bs=1M count=300 2> /dev/null) &\n")
         first = next((d for d, _ in files if d.startswith("/verify/")), None)
-        for name, dest in (("flipbyte", "/bin/sqlite3"), ("flipscript", first)):
+        for name, dest in (("flipbyte", "/bin/sqlite3"), ("flipscript", first), ("fliplibrary", "/usr/lib/libz.so.1")):
             if name in sab:
                 with open(root + dest, "r+b") as f:
                     f.seek(os.path.getsize(root + dest) // 2)
@@ -159,6 +434,19 @@ def main():
             rc += "/etc/sabotage nopreempt &\n"
         if "noflush" in sab:
             rc += "echo 'write through' > /sys/block/vda/queue/write_cache\n"
+        for name, setting in (("noaslr", "kernel/randomize_va_space"), ("nosack", "net/ipv4/tcp_sack"),
+                              ("nowscale", "net/ipv4/tcp_window_scaling"), ("noreassembly", "net/ipv4/ipfrag_high_thresh")):
+            if name in sab:
+                if name == "noreassembly":
+                    rc += "echo 0 > /proc/sys/net/ipv4/ipfrag_low_thresh\n"     # may not be above the other
+                rc += "echo 0 > /proc/sys/%s\n" % setting
+        if "leaksock" in sab:
+            rc += "/etc/sabotage leaksock &\n"
+        if "wrongclock" in sab:
+            rc += "$B date -s @$(( $($B date +%s) - 31536000 ))\n"
+        if "flipobject" in sab:
+            rc += ("(until [ -e /data/repo/.git/ORIG_HEAD ]; do $B sleep 1; done; f=$($B find /data/repo/.git/objects -type f | "
+                   "$B head -n 1); $B printf X | $B dd of=$f bs=1 seek=30 conv=notrunc 2> /dev/null) &\n")
         for name, symbols in PATCHED.items():
             if name in sab:
                 # Without shootdown Linux soon falls apart: not before G6 gets to tlbtest.
@@ -167,6 +455,8 @@ def main():
         for name, path in (("flipstage3", "/tmp/tcc_stage3"), ("flipoutput", "/data/project/out.1")):
             if name in sab:
                 rc += "/etc/sabotage flipfile %s &\n" % path
+        if "leakybase" in sab:
+            rc += "(until [ -e /data/c1/up/etc ]; do $B sleep 1; done; echo leak >> /data/base/etc/motd) &\n"
         if "tmpfs" in sab:
             rc += "$B mount -t tmpfs tmpfs /tmp\n"
         tab = INITTAB
@@ -205,6 +495,10 @@ def main():
             flags = "rootflags=dirsync,barrier=0 "
         if "onecpu" in sab:
             flags += "maxcpus=1 "
+        for name, option in (("nosmep", "clearcpuid=smep"), ("nosmap", "clearcpuid=smap"), ("nokaslr", "nokaslr"),
+                             ("nokmem", "cgroup.memory=nokmem")):
+            if name in sab:
+                flags += option + " "
         boot = tmp + "/boot.fat"
         with open(boot, "wb") as f:
             f.truncate(BOOT_MIB * MIB)

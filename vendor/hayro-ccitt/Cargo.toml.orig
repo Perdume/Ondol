@@ -1,0 +1,26 @@
+[package]
+name = "hayro-ccitt"
+version = "0.6.0"
+description = "A decoder for group 3 and group 4 CCITT images."
+authors = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+readme = "README.md"
+exclude = ["/tests/"]
+autotests = false
+
+[features]
+default = ["std"]
+std = []
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+image = { workspace = true, default-features = false, features = ["png"] }
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"

@@ -76,7 +76,7 @@ unlink를 메모리에만 두면 응답까지 한 커밋이 전원 차단 뒤 �
 | 72 | i64 만든 시각(ns) |
 | 124 | u32 CRC(0..124) |
 
-기본 크기: J = N/16을 [256, 2048]로 자름. inode 수 = N/4를 16의 배수로 올림(64 이상). 비트맵 = ceil(N/32768). N은 1,024(4MiB) 이상 4,194,304(16GiB) 이하. 128MiB면 J 2,048, inode 8,192개, 비트맵 1블록.
+기본 크기: J = N/16을 [256, 2048]로 자름. inode 수 = N/4를 16의 배수로 올림(64 이상). 비트맵 = ceil(N/32768). 새 파일은 늘 가장 낮은 빈 번호를 받으므로 inode 표에서 통째로 0인 첫 블록부터는 한 번도 안 쓴 자리다. 마운트는 거기까지만 읽는다(그 뒤 1, 2, 4, 8, …번째 블록도 0인지 보고, 아니면 디스크가 블록을 잃은 것이라 끝까지 읽는다). N은 1,024(4MiB) 이상 4,194,304(16GiB) 이하. 128MiB면 J 2,048, inode 8,192개, 비트맵 1블록.
 
 **비트맵**: 비트 i(바이트 i/8의 i%8번째)가 1이면 블록 i 사용 중. 데이터 시작 앞, 마지막 블록, N 이상인 비트는 늘 1.
 
@@ -84,7 +84,7 @@ unlink를 메모리에만 두면 응답까지 한 커밋이 전원 차단 뒤 �
 
 | 위치 | 뜻 |
 |---|---|
-| 0 | u32 mode(리눅스 값 그대로, 0이면 빈 자리) |
+| 0 | u32 mode(리눅스 값 그대로, 0이면 빈 자리). 폴더의 16번 비트는 "아래를 가림": OverlayFS의 위층에서 같은 이름의 아래층 폴더를 숨긴다(리눅스의 `trusted.overlay.opaque`). `Attr.mode`에는 안 보임 |
 | 4 | u32 nlink(디렉터리는 2 + 하위 디렉터리 수) |
 | 8, 12 | u32 uid, gid |
 | 16 | u64 size |
@@ -196,8 +196,8 @@ M은 한 트랜잭션의 블록 수 상한이다: `max_txn = min(500, J/2 − 2)
 |---|---|
 | `Errno(i32)` | 리눅스 errno 값. 커널의 `Errno`로는 숫자 그대로 옮김 |
 | `mount(disk, Limits { cache_pages }) -> (Fs, Recovery)` | 시각, 락, 잠들기는 형 인자 `Host`가 준다(아래). `cache_pages`는 캐시 상한 |
-| `Attr` | ino, mode, nlink, uid, gid, rdev, size, blocks(512바이트 단위), atime, mtime, ctime(ns), generation |
-| `SetAttr` | mode, uid, gid, atime, mtime 각각 Option. ctime은 스스로 바뀜 |
+| `Attr` | ino, mode, nlink, uid, gid, rdev, size, blocks(512바이트 단위), atime, mtime, ctime(ns), generation, opaque |
+| `SetAttr` | mode, uid, gid, atime, mtime, opaque(폴더만) 각각 Option. ctime은 스스로 바뀜 |
 | `lookup(dir, name) -> (Ino, kind)` | kind는 DT_* 값. 폴더 칸에서 읽으므로 inode를 보지 않음. `.`과 `..`도 됨. 없으면 ENOENT, dir이 폴더가 아니면 ENOTDIR |
 | `read(ino, off, &mut [u8])` | 파일 끝에서 0. 디렉터리면 EISDIR. 빠진 페이지는 이어진 32블록까지 미리 읽음. 내용 복사는 락 밖에서 |
 | `write(ino, off, &[u8])` | 쓴 만큼 돌려줌. 하나도 못 쓰면 ENOSPC·EFBIG. `O_APPEND`는 VFS가 `wlock`을 쥔 채 size를 읽어 off로 줌. 원본은 그사이 바뀌거나 캐시 페이지와 겹쳐도 되고, 한 번만 읽음 |

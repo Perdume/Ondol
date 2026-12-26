@@ -1,5 +1,5 @@
 ; Disk and low-memory layout shared by the MBR and stage2.
-; tools/src/layout.rs repeats the disk half; docs/BOOT.md is the specification.
+; image/src/layout.rs repeats the disk half; docs/BOOT.md is the specification.
 
 STAGE2_LBA      equ 1
 STAGE2_SECTORS  equ 63

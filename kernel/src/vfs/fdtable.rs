@@ -1,27 +1,40 @@
 //! Descriptor tables and the per-process view of the tree.
 
 use super::file::fresh_id;
-use super::{File, Inode, Node, inode, names};
+use super::{File, MountNs, Place, mount};
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::proc;
 use crate::sync::KCell;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-/// Root directory, working directory and umask.
+/// No process has more descriptors than this, whatever its limit says.
+pub const MOST: usize = 1 << 20;
+
+/// Which mounts a process sees, its root directory, working directory and umask.
 #[derive(Clone)]
 pub struct FsCtx {
-    pub root: Arc<Inode>,
-    pub cwd: Arc<Inode>,
+    pub ns: Arc<MountNs>,
+    pub root: Arc<Place>,
+    pub cwd: Arc<Place>,
     pub umask: u32,
 }
 
 impl FsCtx {
     /// What PID 1 starts with.
-    pub fn initial() -> Res<FsCtx> {
-        let root = inode::inode_of(&names(), Node::Disk(ondol_fs::ROOT))?;
-        Ok(FsCtx { cwd: root.clone(), root, umask: 0o022 })
+    pub fn initial() -> FsCtx {
+        let ns = mount::first();
+        let root = ns.root();
+        FsCtx { ns, cwd: root.clone(), root, umask: 0o022 }
+    }
+
+    /// The same places among mounts that nobody else sees.
+    pub fn with_own_mounts(mut self) -> Res<FsCtx> {
+        let ns = self.ns.copied(&mut [&mut self.root, &mut self.cwd])?;
+        Ok(FsCtx { ns, ..self })
     }
 }
 
@@ -58,7 +71,38 @@ pub struct FdTable {
     /// The processes that use it. Others may hold an `Arc` for a moment, to look at it for /proc, and that
     /// must not keep files open.
     users: AtomicUsize,
-    slots: KCell<Vec<Slot>>,
+    slots: KCell<Slots>,
+}
+
+/// The slots themselves, with what the group of the process pays for them.
+#[derive(Default)]
+struct Slots {
+    v: Vec<Slot>,
+    paid: Charge,
+}
+
+impl Deref for Slots {
+    type Target = Vec<Slot>;
+    fn deref(&self) -> &Vec<Slot> {
+        &self.v
+    }
+}
+
+impl DerefMut for Slots {
+    fn deref_mut(&mut self) -> &mut Vec<Slot> {
+        &mut self.v
+    }
+}
+
+/// What a table costs before it has a slot.
+const EMPTY: usize = 128;
+
+impl Slots {
+    /// Room for `n` slots in all.
+    fn reserve(&mut self, n: usize) -> Res<()> {
+        self.paid.cover(EMPTY + n * size_of::<Slot>())?;
+        self.v.try_reserve(n.saturating_sub(self.v.len())).map_err(|_| Errno::ENOMEM)
+    }
 }
 
 impl Drop for FdTable {
@@ -68,11 +112,11 @@ impl Drop for FdTable {
 }
 
 fn limit() -> usize {
-    proc::current().rlimit(7).0.min(1 << 20) as usize // RLIMIT_NOFILE
+    proc::current().rlimit(7).0.min(MOST as u64) as usize // RLIMIT_NOFILE
 }
 
 /// Keeps the lowest free slot from `min` on.
-fn keep(slots: &mut Vec<Slot>, min: usize, max: usize) -> Res<usize> {
+fn keep(slots: &mut Slots, min: usize, max: usize) -> Res<usize> {
     let fd = (min..slots.len()).find(|&i| matches!(slots[i], Slot::Free)).unwrap_or(slots.len().max(min));
     if fd >= max {
         return Err(Errno::EMFILE);
@@ -83,9 +127,9 @@ fn keep(slots: &mut Vec<Slot>, min: usize, max: usize) -> Res<usize> {
 }
 
 /// Makes `fd` a valid index.
-fn grow(slots: &mut Vec<Slot>, fd: usize) -> Res<()> {
+fn grow(slots: &mut Slots, fd: usize) -> Res<()> {
     if slots.len() <= fd {
-        slots.try_reserve(fd + 1 - slots.len()).map_err(|_| Errno::ENOMEM)?;
+        slots.reserve(fd + 1)?;
         slots.resize_with(fd + 1, Slot::default);
     }
     Ok(())
@@ -115,18 +159,18 @@ impl Drop for Seat<'_> {
 impl FdTable {
     /// An empty table with one user.
     pub fn new() -> Arc<Self> {
-        Self::with(Vec::new())
+        Self::with(Slots::default())
     }
 
-    fn with(slots: Vec<Slot>) -> Arc<Self> {
+    fn with(slots: Slots) -> Arc<Self> {
         Arc::new(FdTable { id: fresh_id(), users: AtomicUsize::new(1), slots: KCell::new(slots) })
     }
 
     /// Same files, new table with one user. Record locks stay with the old one.
     pub fn clone_for_fork(&self) -> Res<Arc<Self>> {
         let slots = self.slots.with(|s| -> Res<_> {
-            let mut copy = Vec::new();
-            copy.try_reserve_exact(s.len()).map_err(|_| Errno::ENOMEM)?;
+            let mut copy = Slots::default();
+            copy.reserve(s.len())?;
             copy.extend(s.iter().map(|x| x.open().map_or(Slot::Free, |o| Slot::Open(o.clone()))));
             Ok(copy)
         })?;

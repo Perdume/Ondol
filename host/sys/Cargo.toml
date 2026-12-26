@@ -1,0 +1,15 @@
+# What `ondol` needs from Linux and Windows, in the same words for both (docs/HOST.md): connections between processes of
+# one user, processes that end with each other, terminals.
+[package]
+name = "ondol-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ondol-win32 = { path = "../win32" }

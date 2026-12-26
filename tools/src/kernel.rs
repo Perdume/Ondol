@@ -48,8 +48,9 @@ impl Kernel {
         if elf.get(..7) != Some(b"\x7fELF\x02\x01\x01") || u16_at(elf, 18)? != 62 {
             return Err("not a little-endian x86-64 ELF file".into());
         }
-        if u16_at(elf, 16)? != 2 {
-            return Err("not ET_EXEC; build the kernel with relocation-model=static".into());
+        // ET_EXEC, or ET_DYN for a kernel that moves itself to another place (arch/boot.rs).
+        if !matches!(u16_at(elf, 16)?, 2 | 3) {
+            return Err("not an executable".into());
         }
         let entry = u64_at(elf, 24)?;
         let (phoff, phentsize, phnum) = (u64_at(elf, 32)?, u16_at(elf, 54)?, u16_at(elf, 56)?);
@@ -125,6 +126,25 @@ impl Kernel {
     }
 }
 
+/// The part of an ELF file that is loaded, for a package: without symbols and what debuggers want. Nothing else is
+/// asked of it, for whoever signs a package answers for the kernel.
+pub fn stripped(elf: &[u8]) -> Result<Vec<u8>, String> {
+    if elf.get(..6) != Some(b"\x7fELF\x02\x01") || u16_at(elf, 18)? != 62 || u16_at(elf, 54)? != 56 {
+        return Err("not a little-endian x86-64 ELF file".into());
+    }
+    let (phoff, phnum) = (u64_at(elf, 32)?, u64::from(u16_at(elf, 56)?));
+    let mut end = phoff.checked_add(phnum * 56).ok_or("bad program header offset")?.max(64);
+    for i in 0..phnum {
+        let ph = phoff + i * 56;
+        let (offset, filesz) = (u64_at(elf, ph + 8)?, u64_at(elf, ph + 32)?);
+        end = end.max(offset.checked_add(filesz).ok_or("a segment has impossible sizes")?);
+    }
+    let mut out = elf.get(..end as usize).ok_or("its end is missing")?.to_vec();
+    out[40..48].fill(0); // e_shoff
+    out[60..64].fill(0); // e_shnum, e_shstrndx
+    Ok(out)
+}
+
 /// CRC-32 (IEEE 802.3, reflected).
 fn crc32(data: &[u8]) -> u32 {
     let table: [u32; 256] = std::array::from_fn(|i| {
@@ -189,6 +209,7 @@ mod tests {
         let k = Kernel::from_elf(&elf(2, BASE + 4, &good())).unwrap();
         assert_eq!((k.image.len(), k.mem_bytes), (0x2005, 0x8000));
         assert_eq!((k.image[99], k.image[100], k.image[0x1000], k.image[0x100a], k.image[0x2004]), (1, 0, 2, 0, 3));
+        assert_eq!(Kernel::from_elf(&elf(3, BASE + 4, &good())).unwrap().image, k.image);
         let d = k.to_disk();
         assert_eq!(d.len(), 512 + 0x2200);
         assert_eq!(&d[..8], b"ONDOLKRN");
@@ -196,6 +217,20 @@ mod tests {
         assert_eq!((u64_at(&d, 16).unwrap(), u64_at(&d, 24).unwrap(), u64_at(&d, 32).unwrap()), (LOAD_PA, 0x2005, 0x8000));
         assert_eq!(u32_at(&d, 40).unwrap(), crc32(&d[512..512 + 0x2005]));
         assert_eq!(u32_at(&d, 44).unwrap(), crc32(&d[..44]));
+    }
+
+    #[test]
+    fn strips_what_is_not_loaded() {
+        let mut e = elf(2, BASE + 4, &good());
+        let whole = stripped(&e).unwrap();
+        e[40] = 1;
+        e[60] = 9;
+        e.extend([0xaa; 5000]);
+        assert_eq!(stripped(&e).unwrap(), whole);
+        assert!(whole.len() < e.len());
+        assert_eq!(Kernel::from_elf(&whole).unwrap().image, Kernel::from_elf(&e).unwrap().image);
+        assert!(stripped(&whole[..whole.len() - 1]).is_err());
+        assert!(stripped(b"MZ").is_err());
     }
 
     #[test]
@@ -207,7 +242,7 @@ mod tests {
             assert!(e.contains(why), "expected {why:?}, got {e:?}");
         };
         let entry = BASE + 4;
-        reject("ET_EXEC", 3, entry, &|_| {});
+        reject("not an executable", 1, entry, &|_| {});
         reject("dynamic linker", 2, entry, &|p| p.push((PT_DYNAMIC, R, BASE, vec![], 0)));
         reject("dynamic linker", 2, entry, &|p| p.push((PT_INTERP, R, BASE, vec![], 0)));
         reject("writable and executable", 2, entry, &|p| p[0].1 = 7);

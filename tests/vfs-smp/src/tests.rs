@@ -4,7 +4,7 @@ use crate::mm::frame;
 use crate::proc::Process;
 use crate::sched::{self, Task};
 use crate::vfs::{self, FdTable, File, FsCtx, Inode, abi::*};
-use crate::{arch, syscall};
+use crate::{arch, drivers, syscall};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*};
 use std::sync::{Arc, Barrier, Mutex};
@@ -15,6 +15,98 @@ const PAGE: u64 = 4096;
 const ARGS: u64 = 0x10_0000;
 const ARG_PAGES: u64 = 16;
 const MAPS: u64 = 0x1000_0000;
+
+/// Where the tests have their files.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    Disk,
+    Memory,
+    /// An overlay, whose layers are in a tmpfs or on the other disk.
+    LayersInMemory,
+    LayersOnDisk,
+}
+/// Not on the first disk, but in `MOUNTED`.
+static ELSEWHERE: AtomicBool = AtomicBool::new(false);
+const MOUNTED: &str = "/mounted";
+/// What is below an overlay.
+const LAYERS: &str = "/layers";
+
+impl Place {
+    fn enter(self) {
+        if self == Place::Disk {
+            return;
+        }
+        alone(|c| {
+            c.mkdir(MOUNTED);
+            if self == Place::Memory {
+                return c.must_mount("some", MOUNTED, "tmpfs", "");
+            }
+            c.mkdir(LAYERS);
+            if self == Place::LayersOnDisk {
+                let disk = drivers::disk(16).unwrap();
+                ondol_fs::format(&disk, &ondol_fs::Format::default()).unwrap_or_else(|e| panic!("format: {}", e.0));
+                let made = c.call(133, [c.path(0, "/vdb"), S_IFBLK as u64 | 0o600, 254 << 8 | 16, 0, 0, 0]);
+                made.unwrap_or_else(|e| panic!("mknod: {e:?}"));
+                c.must_mount("/vdb", LAYERS, "ondolfs", "");
+                c.unlink("/vdb").unwrap_or_else(|e| panic!("{e:?}"));
+            } else {
+                c.must_mount("some", LAYERS, "tmpfs", "");
+            }
+            c.mkdir(&format!("{LAYERS}/lower"));
+            for k in 0..FILES_BELOW {
+                let fd = c.open(&below(k), O_RDWR | O_CREAT | O_EXCL).unwrap_or_else(|e| panic!("{e:?}"));
+                (0..CELLS_BELOW).for_each(|i| c.pwrite(fd, i * CELL_STEP, cell_below(k, i)));
+                c.close(fd);
+            }
+            put_layer(c, 0);
+        });
+        ELSEWHERE.store(true, SeqCst);
+    }
+
+    /// Nobody uses it any more, and nothing has changed the lower layer.
+    fn leave(self) {
+        ELSEWHERE.store(false, SeqCst);
+        if self == Place::Disk {
+            return;
+        }
+        alone(|c| {
+            c.umount(MOUNTED, 0).unwrap_or_else(|e| panic!("somebody still uses it: {e:?}"));
+            c.rmdir(MOUNTED);
+            if self == Place::Memory {
+                return;
+            }
+            for k in 0..FILES_BELOW {
+                let fd = c.open(&below(k), O_RDONLY).unwrap_or_else(|e| panic!("{e:?}"));
+                for i in 0..CELLS_BELOW {
+                    assert!(c.pread(fd, i * CELL_STEP) == Some(cell_below(k, i)), "somebody has written to the lower layer");
+                }
+                assert!(c.pread(fd, CELLS_BELOW * CELL_STEP).is_none());
+                c.close(fd);
+            }
+            c.umount(LAYERS, 0).unwrap_or_else(|e| panic!("somebody still uses the layers: {e:?}"));
+            c.rmdir(LAYERS);
+        });
+    }
+}
+
+/// Mounts the overlay with an upper layer that has nothing yet.
+fn put_layer(c: &Cpu, number: u64) {
+    let of = |what| format!("{LAYERS}/{what}{number}");
+    ["upper", "work"].map(|d| c.mkdir(&of(d)));
+    c.must_mount("some", MOUNTED, "overlay", &format!("lowerdir={LAYERS}/lower,upperdir={},workdir={}", of("upper"), of("work")));
+}
+
+/// Files that the lower layer of an overlay has from the beginning, for `layers`.
+const FILES_BELOW: u64 = 6;
+const CELLS_BELOW: u64 = 40;
+/// So that they are on several pages.
+const CELL_STEP: u64 = 520;
+fn below(k: u64) -> String {
+    format!("{LAYERS}/lower/below{k}")
+}
+fn cell_below(k: u64, i: u64) -> u64 {
+    1 << 32 | k << 16 | i
+}
 
 struct Rng(u64);
 impl Rng {
@@ -50,6 +142,9 @@ impl Cpu {
     }
     fn path(&self, k: u64, name: &str) -> u64 {
         let at = self.args + k * 256;
+        let ours = name.starts_with('/') && !name.starts_with("/proc");
+        let dir = if ELSEWHERE.load(Relaxed) && ours { MOUNTED } else { "" };
+        let name = [dir, name].concat();
         self.p.space.copy_out(at, &[name.as_bytes(), b"\0"].concat()).unwrap_or_else(|e| panic!("{e:?}"));
         at
     }
@@ -67,6 +162,22 @@ impl Cpu {
     }
     fn link(&self, from: &str, to: &str) -> Res {
         self.call(86, [self.path(0, from), self.path(1, to), 0, 0, 0, 0])
+    }
+    fn mount(&self, what: &str, at: &str, kind: &str, flags: u64) -> Res {
+        self.call(165, [self.path(0, what), self.path(1, at), self.path(2, kind), flags, 0, 0])
+    }
+    fn must_mount(&self, what: &str, at: &str, kind: &str, options: &str) {
+        let a = [self.path(0, what), self.path(1, at), self.path(2, kind), 0, self.path(3, options), 0];
+        self.call(165, a).unwrap_or_else(|e| panic!("mount of {kind} at {at}: {e:?}"));
+    }
+    fn mkdir(&self, name: &str) {
+        self.call(83, [self.path(0, name), 0o755, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("mkdir {name}: {e:?}"));
+    }
+    fn rmdir(&self, name: &str) {
+        self.call(84, [self.path(0, name), 0, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("rmdir {name}: {e:?}"));
+    }
+    fn umount(&self, at: &str, flags: u64) -> Res {
+        self.call(166, [self.path(0, at), flags, 0, 0, 0, 0])
     }
     fn truncate(&self, fd: i32, len: u64) {
         self.call(77, [fd as u64, len, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("ftruncate: {e:?}"));
@@ -89,6 +200,11 @@ impl Cpu {
     fn file(&self, fd: i32) -> Res<Arc<dyn File>> {
         self.p.files.with(|f| f.clone()).get(fd)
     }
+    /// What `mmap` maps.
+    fn pages_of(&self, fd: i32) -> Arc<Inode> {
+        let f = self.file(fd).unwrap_or_else(|e| panic!("{e:?}"));
+        f.place().unwrap().for_mapping().pages().clone()
+    }
     fn lock(&self, fd: i32, cmd: u64, kind: u16, start: u64, len: u64) -> Res {
         let at = self.args + 2048;
         self.p.space.put(at, &[kind as u64, start, len, 0]).unwrap_or_else(|e| panic!("{e:?}"));
@@ -98,7 +214,7 @@ impl Cpu {
 
 fn new_process() -> Arc<Process> {
     static PID: AtomicU32 = AtomicU32::new(100);
-    let ctx = FsCtx::initial().unwrap_or_else(|e| panic!("{e:?}"));
+    let ctx = FsCtx::initial();
     Process::new(PID.fetch_add(1, Relaxed), FdTable::new(), ctx)
 }
 
@@ -125,6 +241,8 @@ fn on_cpus(n: usize, threads: bool, time: Duration, seed: u64, f: impl Fn(&mut C
                     p.exit();
                     vfs::tick();
                 }
+                drop((c, p));
+                sched::no_task();
             });
         }
     });
@@ -175,7 +293,7 @@ impl ondol_fs::Event for Count {
 }
 
 pub fn run(time: Duration, what: &str, seed: u64) {
-    let all: [(&str, fn(usize, Duration, u64)); 8] = [
+    let all: [(&str, fn(usize, Duration, u64)); 10] = [
         ("coherent", coherent),
         ("names", names),
         ("identity", identity),
@@ -184,12 +302,19 @@ pub fn run(time: Duration, what: &str, seed: u64) {
         ("descriptors", descriptors),
         ("append", append),
         ("programs", programs),
+        ("mounts", mounts),
+        ("layers", layers),
     ];
     let mut before = None;
     for (name, f) in all.iter().filter(|(n, _)| n.contains(what)) {
-        for n in [2, 3, 4] {
+        for (n, place) in [2, 3, 4].into_iter().flat_map(|n| [Place::Disk, Place::Memory, Place::LayersInMemory, Place::LayersOnDisk].map(|p| (n, p))) {
+            if *name == "layers" && !matches!(place, Place::LayersInMemory | Place::LayersOnDisk) {
+                continue;
+            }
             let began = Instant::now();
+            place.enter();
             f(n, time, seed + n as u64);
+            place.leave();
             if let Err(e) = vfs::sync_all() {
                 panic!("sync: {e:?}");
             }
@@ -198,18 +323,18 @@ pub fn run(time: Duration, what: &str, seed: u64) {
             let free = frame::free_pages();
             let least = *before.get_or_insert(free);
             assert!(free + 40 >= least, "{least} free frames before, {free} now");
-            println!("ok   {name} on {n} CPUs in {:.1} s", began.elapsed().as_secs_f64());
+            println!("ok   {name} on {n} CPUs, {place:?}, in {:.1} s", began.elapsed().as_secs_f64());
         }
     }
     vfs::shutdown();
-    let again = ondol_fs::Fs::<Plain, _>::mount(crate::drivers::Partition, ondol_fs::Limits { cache_pages: 1000 });
+    let again = ondol_fs::Fs::<Plain, _>::mount(crate::drivers::root_disk().0, ondol_fs::Limits { cache_pages: 1000 });
     let (fs, report) = again.unwrap_or_else(|e| panic!("the disk does not mount again: errno {}", e.0));
     let mut names = Vec::new();
     let _ = fs.readdir(ondol_fs::ROOT, 0, &mut |n, _, _, _| {
         names.push(String::from_utf8_lossy(n).into_owned());
         true
     });
-    assert!(names.iter().all(|n| [".", "..", "proc"].contains(&&**n)), "left on the disk: {names:?}");
+    assert!(names.iter().all(|n| [".", "..", "dev", "proc", "sys"].contains(&&**n)), "left on the disk: {names:?}");
     println!("ok   the disk mounts again, {report:?}");
 }
 
@@ -237,7 +362,7 @@ fn coherent(n: usize, time: Duration, seed: u64) {
     on_cpus(n, false, time, seed, |c| {
         let mut fd = c.open("/coherent", O_RDWR).unwrap_or_else(|e| panic!("{e:?}"));
         let map = |c: &Cpu, fd| {
-            let inode = c.file(fd).unwrap_or_else(|e| panic!("{e:?}")).inode().unwrap().clone();
+            let inode = c.pages_of(fd);
             c.p.space.map(MAPS, PAGES as u64, Some((inode, 0)));
         };
         map(c, fd);
@@ -434,7 +559,7 @@ fn identity(n: usize, time: Duration, seed: u64) {
                             continue;
                         }
                     };
-                    let get = |fd| c.file(fd).unwrap_or_else(|e| panic!("{e:?}")).inode().unwrap().clone();
+                    let get = |fd| c.pages_of(fd);
                     let (x, y) = (get(a), get(b));
                     // The name may have gone to a new file in between.
                     assert!(Arc::ptr_eq(&x, &y) || x.dev_ino() != y.dev_ino(), "two inodes for one file");
@@ -554,7 +679,7 @@ fn exits(n: usize, time: Duration, seed: u64) {
             // Sometimes there is a second one, as after clone with CLONE_FILES.
             let twin = (c.rng.below(3) == 0).then(|| {
                 table.enter();
-                let ctx = FsCtx::initial().unwrap_or_else(|e| panic!("{e:?}"));
+                let ctx = FsCtx::initial();
                 Process::new(child.pid + 1_000_000_000, table.clone(), ctx)
             });
             drop(table);
@@ -653,7 +778,7 @@ fn append(n: usize, time: Duration, seed: u64) {
     alone(|c| {
         let fd = c.open("/append", O_RDONLY).unwrap_or_else(|e| panic!("{e:?}"));
         let size = c.call(8, [fd as u64, 0, SEEK_END as u64, 0, 0, 0]).unwrap_or_else(|e| panic!("{e:?}")) as u64;
-        let inode = c.file(fd).unwrap_or_else(|e| panic!("{e:?}")).inode().unwrap().clone();
+        let inode = c.pages_of(fd);
         let mut raw = vec![0; size as usize];
         assert!(inode.read_at(0, &mut raw) == Ok(raw.len()));
         let words: Vec<u64> = raw.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
@@ -685,7 +810,8 @@ fn programs(n: usize, time: Duration, seed: u64) {
         let ctx = c.p.fs.with(|f| f.clone()).with(|f| f.clone());
         while c.go() {
             if c.rng.below(2) == 0 {
-                match vfs::open_program(&ctx, b"/program") {
+                let name: &[u8] = if ELSEWHERE.load(Relaxed) { b"/mounted/program" } else { b"/program" };
+                match vfs::open_program(&ctx, name) {
                     Ok(exe) => {
                         running.fetch_add(1, SeqCst);
                         assert!(writing.load(SeqCst) == 0, "runs what somebody writes to");
@@ -714,4 +840,227 @@ fn programs(n: usize, time: Duration, seed: u64) {
     alone(|c| {
         c.unlink("/program").unwrap_or_else(|e| panic!("{e:?}"));
     });
+}
+
+/// Mounts come and go under everybody's feet, in several namespaces, and in the end nothing is left of them.
+fn mounts(n: usize, time: Duration, seed: u64) {
+    const DIRS: u64 = 4;
+    const DETACH: u64 = 2;
+    let (mounted, wrote) = (AtomicU64::new(0), AtomicU64::new(0));
+    // Whoever has one of the directories for a root makes the others in there.
+    fn clear(c: &Cpu, n: usize, dir: &str) {
+        for who in 0..n {
+            let _ = c.unlink(&format!("{dir}/file{who}"));
+            let _ = c.unlink(&format!("{dir}/moved{who}"));
+        }
+        let gone = c.call(84, [c.path(0, dir), 0, 0, 0, 0, 0]);
+        if gone == Err(Errno::ENOTEMPTY) {
+            (0..DIRS).for_each(|k| clear(c, n, &format!("{dir}/m{k}")));
+            let gone = c.call(84, [c.path(0, dir), 0, 0, 0, 0, 0]);
+            assert!(gone.is_ok(), "{gone:?} for {dir}");
+        }
+    }
+    let lines = |c: &Cpu| {
+        let fd = c.open("/proc/self/mountinfo", O_RDONLY)?;
+        let at = c.args + 4 * PAGE;
+        let mut len = 0;
+        while let len_now @ 1.. = c.call(0, [fd as u64, at, 8 * PAGE, 0, 0, 0])? {
+            let mut raw = vec![0; len_now];
+            c.p.space.copy_in(at, &mut raw)?;
+            len += raw.iter().filter(|&&b| b == b'\n').count();
+        }
+        c.close(fd);
+        Ok::<_, Errno>(len)
+    };
+    let at_first = Mutex::new(0);
+    alone(|c| {
+        for k in 0..DIRS {
+            c.call(83, [c.path(0, &format!("/m{k}")), 0o755, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("{e:?}"));
+        }
+        *at_first.lock().unwrap() = lines(c).unwrap_or_else(|e| panic!("{e:?}"));
+    });
+    on_cpus(n, false, time, seed, |c| {
+        let fs = c.p.fs.with(|f| f.clone());
+        let own = |fs: &crate::sync::KCell<FsCtx>, ctx: FsCtx| {
+            let old = fs.replace(ctx);
+            drop(old);
+            vfs::tick();
+        };
+        if c.id > 1 {
+            own(&fs, fs.with(|f| f.clone()).with_own_mounts().unwrap());
+        }
+        let mut held = Vec::new();
+        while c.go() {
+            let (a, b) = (c.rng.below(DIRS), c.rng.below(DIRS));
+            let (da, db) = (format!("/m{a}"), format!("/m{b}"));
+            let file = format!("{da}/file{}", c.id);
+            let ro = c.rng.below(2);
+            let r = match c.rng.below(20) {
+                0 | 1 => c.mount("t", &da, "tmpfs", 0).inspect(|_| _ = mounted.fetch_add(1, Relaxed)),
+                2 => c.mount(&da, &db, "", 4096),
+                3 => c.mount(&da, &db, "", 4096 | 16384),
+                4 => c.mount("", &da, "", 4096 | 32 | ro),
+                5 => c.mount(&da, &db, "", 8192),
+                6 => c.umount(&da, 0),
+                7 | 8 => c.umount(&da, DETACH),
+                9 => c.call(80, [c.path(0, &da), 0, 0, 0, 0, 0]),
+                10 => c.call(80, [c.path(0, "/"), 0, 0, 0, 0, 0]),
+                11 => c.call(84, [c.path(0, &da), 0, 0, 0, 0, 0]),
+                12 => c.call(83, [c.path(0, &da), 0o755, 0, 0, 0, 0]),
+                13 => c.rename(&file, &format!("{db}/moved{}", c.id)),
+                14 => {
+                    let at = c.args + 4 * PAGE;
+                    c.call(89, [c.path(0, "/proc/self/cwd"), at, PAGE, 0, 0, 0]).and(c.call(79, [at, PAGE, 0, 0, 0, 0]))
+                }
+                15 => lines(c),
+                16 if c.id > 1 || c.rng.below(4) == 0 => {
+                    own(&fs, fs.with(|f| f.clone()).with_own_mounts().unwrap());
+                    let dot = c.path(0, ".");
+                    let r = match c.rng.below(3) {
+                        0 => c.call(80, [c.path(0, &da), 0, 0, 0, 0, 0]).and_then(|_| c.call(155, [dot, dot, 0, 0, 0, 0])).and_then(|_| c.umount(".", DETACH)),
+                        _ => Ok(0),
+                    };
+                    if c.rng.below(3) == 0 {
+                        own(&fs, FsCtx::initial());
+                    }
+                    r
+                }
+                17 if held.len() < 8 => c.open(&file, O_RDWR | O_CREAT).map(|fd| {
+                    held.push(fd);
+                    0
+                }),
+                18 if !held.is_empty() => {
+                    let k = c.rng.below(held.len() as u64) as usize;
+                    c.close(held.swap_remove(k));
+                    Ok(0)
+                }
+                _ => match c.open(&file, O_RDWR | O_CREAT | O_TRUNC) {
+                    Ok(fd) => {
+                        // Whatever happens to the names, the open file is there.
+                        for k in 0..3 {
+                            c.pwrite(fd, k * PAGE, k + 1);
+                        }
+                        for k in 0..3 {
+                            assert!(c.pread(fd, k * PAGE) == Some(k + 1));
+                        }
+                        c.close(fd);
+                        wrote.fetch_add(1, Relaxed);
+                        if c.rng.below(2) == 0 { c.unlink(&file) } else { Ok(0) }
+                    }
+                    Err(e) => Err(e),
+                },
+            };
+            use Errno as E;
+            let expected = [E::ENOENT, E::EROFS, E::EBUSY, E::EINVAL, E::ELOOP, E::EEXIST, E::EXDEV, E::ENOTEMPTY, E::ENOSPC, E::ENOTDIR];
+            assert!(r.is_ok() || expected.contains(&r.unwrap_err()), "{r:?}");
+        }
+        for fd in held {
+            c.close(fd);
+        }
+        own(&fs, FsCtx::initial());
+    });
+    assert!(mounted.load(Relaxed) > 10 && wrote.load(Relaxed) > 10);
+    alone(|c| {
+        for k in 0..DIRS {
+            let dir = format!("/m{k}");
+            while c.umount(&dir, DETACH).is_ok() {}
+        }
+        for k in 0..DIRS {
+            clear(c, n, &format!("/m{k}"));
+        }
+        let left = lines(c).unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(left == *at_first.lock().unwrap(), "{left} mounts are left");
+    });
+}
+
+/// Whoever is the first to write to a file of the lower layer has it copied, while others open it, write to it as
+/// well, rename and unlink it. What was in it is in the copy, and nobody's writing is lost.
+fn layers(n: usize, time: Duration, seed: u64) {
+    /// A file, whatever its name is, and by CPU the last thing that it has written.
+    struct Known {
+        names: Vec<String>,
+        written: Vec<AtomicU64>,
+    }
+    let until = Instant::now() + time;
+    let mut rounds = 0;
+    while Instant::now() < until || rounds == 0 {
+        rounds += 1;
+        // Every round has an upper layer of its own.
+        let known: Vec<Known> = (0..FILES_BELOW)
+            .map(|k| Known { names: vec![format!("/below{k}"), format!("/moved{k}")], written: (0..n).map(|_| AtomicU64::new(0)).collect() })
+            .collect();
+        let gone: Vec<AtomicBool> = (0..FILES_BELOW).map(|_| AtomicBool::new(false)).collect();
+        let copied = AtomicU64::new(0);
+        // CPU `id` writes cell `id`, and everybody looks at all of them.
+        let look = |c: &Cpu, k: u64, fd: i32, exact: bool| {
+            for i in 0..CELLS_BELOW {
+                let least = known[k as usize].written.get(i as usize).map_or(0, |w| w.load(SeqCst));
+                let v = c.pread(fd, i * CELL_STEP).unwrap_or_else(|| panic!("file {k} is too short"));
+                let old = cell_below(k, i);
+                if i < n as u64 {
+                    assert!(v == old && (least == 0 || !exact) || v != old && v >> 32 == 0 && v >= least, "cell {i} of file {k} has {v:#x} after {least}");
+                } else {
+                    assert!(v == old, "cell {i} of file {k} has {v:#x}");
+                }
+            }
+        };
+        on_cpus(n, false, Duration::from_secs(60), seed + rounds, |c| {
+            for step in 1..30 {
+                let k = c.rng.below(FILES_BELOW);
+                let f = &known[k as usize];
+                let name = &f.names[c.rng.below(2) as usize];
+                let r = match c.rng.below(12) {
+                    0 => c.rename(&f.names[0], &f.names[1]),
+                    1 => c.rename(&f.names[1], &f.names[0]),
+                    // It stays gone: nobody makes one with this name again.
+                    2 if c.rng.below(8) == 0 && c.id == 0 => c.unlink(name).inspect(|_| gone[k as usize].store(true, SeqCst)),
+                    3 => c.link(&f.names[0], &format!("/link{k}-{}", c.id)).and_then(|_| c.unlink(&format!("/link{k}-{}", c.id))),
+                    4..7 => c.open(name, O_RDONLY).map(|fd| {
+                        // It may still be the one below, which nobody writes to.
+                        look(c, k, fd, false);
+                        c.close(fd);
+                        0
+                    }),
+                    how => c.open(name, O_RDWR).map(|fd| {
+                        copied.fetch_add(1, Relaxed);
+                        look(c, k, fd, true);
+                        c.pwrite(fd, c.id as u64 * CELL_STEP, step);
+                        f.written[c.id].store(step, SeqCst);
+                        look(c, k, fd, true);
+                        if how == 7 {
+                            c.call(74, [fd as u64, 0, 0, 0, 0, 0]).unwrap_or_else(|e| panic!("fsync: {e:?}"));
+                        }
+                        c.close(fd);
+                        0
+                    }),
+                };
+                assert!(matches!(r, Ok(_) | Err(Errno::ENOENT)), "{r:?}");
+            }
+        });
+        assert!(copied.load(Relaxed) > 0);
+        alone(|c| {
+            for k in 0..FILES_BELOW {
+                let f = &known[k as usize];
+                let there: Vec<&String> = f.names.iter().filter(|name| c.open(name, O_RDONLY).map(|fd| {
+                    look(c, k, fd, true);
+                    c.close(fd);
+                }).is_ok()).collect();
+                assert!(there.len() == !gone[k as usize].load(SeqCst) as usize, "file {k} has the names {there:?}");
+                there.iter().for_each(|name| _ = c.unlink(name).unwrap_or_else(|e| panic!("unlink {name}: {e:?}")));
+                f.names.iter().for_each(|name| assert!(c.open(name, O_RDONLY) == Err(Errno::ENOENT)));
+            }
+        });
+        ELSEWHERE.store(false, SeqCst);
+        alone(|c| {
+            c.umount(MOUNTED, 0).unwrap_or_else(|e| panic!("{e:?}"));
+            // Of the upper layer there is only what hides the lower one, and nothing half done.
+            let of = |what| format!("{LAYERS}/{what}{}", rounds - 1);
+            for k in 0..FILES_BELOW {
+                c.unlink(&format!("{}/below{k}", of("upper"))).unwrap_or_else(|e| panic!("no whiteout for file {k}: {e:?}"));
+            }
+            [of("upper"), of("work") + "/work", of("work")].iter().for_each(|d| c.rmdir(d));
+            put_layer(c, rounds);
+        });
+        ELSEWHERE.store(true, SeqCst);
+    }
 }

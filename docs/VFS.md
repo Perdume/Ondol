@@ -113,7 +113,7 @@ impl Inode { pub fn read_at(&self, off: u64, &mut [u8]) -> Res; pub fn size(&sel
 - fsync·fdatasync: 디스크 파일과 폴더만. 나머지 EINVAL. `sync`, `syncfs`는 전체 커밋.
 - ioctl 공통(File에 묻기 전): FIOCLEX, FIONCLEX(fd), FIONBIO(상태), 보통 파일의 FIONREAD = 크기 - 위치.
 - getdents64: ondol-fs `readdir`를 커널 버퍼에 담고 락을 놓은 뒤 복사. 하나도 못 담으면 EINVAL, 지워진 폴더 ENOENT, 파일 ENOTDIR. 옛 `getdents`(78)도 같은 길.
-- statx(332), faccessat2(439), fchmodat2(452), close_range(436), openat2(437, resolve 0만), preadv2/pwritev2(327, 328, 플래그 0·DSYNC·SYNC·APPEND)도 준다. xattr 계열은 EOPNOTSUPP. epoll, inotify, eventfd, splice는 ENOSYS.
+- statx(332), faccessat2(439), fchmodat2(452), close_range(436), openat2(437, resolve 0만), preadv2/pwritev2(327, 328, 플래그 0·DSYNC·SYNC·APPEND)도 준다. xattr 계열은 EOPNOTSUPP. 다만 기계의 주인은 `lgetxattr`과 `lsetxattr`로 `trusted.overlay.opaque`를 읽고 붙일 수 있다(층을 베낄 때). epoll, inotify, eventfd, splice는 ENOSYS.
 - st_dev는 루트 254:1, procfs 0:4, 파이프 0:5. blksize 4096. utime 계열은 UTIME_NOW, UTIME_OMIT과 권한(주인이거나 root, 지금 시각이면 쓰기 권한도 됨).
 
 ## 6. fd 표

@@ -1,0 +1,24 @@
+# What opens files that nobody trusts, in the guest only (docs/GUEST.md). None of the crates that read them may ever
+# become a part of a program on the host.
+[package]
+name = "ondol-cdr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast = "1"
+hayro = "0.10"
+image-webp = "0.2"
+miniz_oxide = "0.8"
+moxcms = "0.8"
+ondol-calls = { path = "../calls" }
+ondol-proto = { path = "../proto" }
+png = "0.18"
+zune-core = "0.5"
+zune-jpeg = "0.5"

@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""The host launcher of the reference system: docs/CONTRACT_V4.md, 4.5.
+
+    ./ondol-boot run [--smp N] [--memory MIB] [--watchdog SECONDS] [--attach FILE]... [--qmp SOCKET]
+                     [--debug-log FILE] DISK
+
+The guest says "U" on the debug console when it is up, and "H" from time to time.  With
+ONDOL_REF_SABOTAGE=ab:WORD this one can be broken as well: see ./mkimage."""
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.dirname(os.path.dirname(HERE))]
+sys.dont_write_bytecode = True
+import ab  # noqa: E402
+import nbd_adversary  # noqa: E402
+
+broken = {n[3:] for n in os.environ.get("ONDOL_REF_SABOTAGE", "").split(",") if n.startswith("ab:")}
+CACHE = os.environ.get("ONDOL_REF_CACHE", os.path.expanduser("~/.cache/ondol-ref"))
+
+
+def event(kind, **fields):
+    sys.stderr.write(json.dumps({"event": kind, **fields}) + "\n")
+    sys.stderr.flush()
+
+
+class File:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR)
+
+    def read(self, offset, length):
+        return os.pread(self.fd, length, offset)
+
+    def write(self, offset, data):
+        os.pwrite(self.fd, data, offset)
+
+    def flush(self):
+        os.fsync(self.fd)
+
+    def close(self):
+        os.close(self.fd)
+
+
+class Remote:
+    """The disk behind NBD, one mebibyte at a time."""
+
+    def __init__(self, path):
+        self.c = nbd_adversary.Client(path)
+        self.write, self.flush, self.close = self.c.write, self.c.flush, self.c.close
+
+    def read(self, offset, length):
+        return b"".join(self.c.read(offset + i, min(ab.MIB, length - i)) for i in range(0, length, ab.MIB))
+
+
+def connect(disk):
+    if disk.startswith("nbd+unix:///?socket="):
+        return Remote(disk.partition("=")[2])
+    return File(disk)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("command", choices=["run"])
+    p.add_argument("--smp", type=int, default=4)
+    p.add_argument("--memory", type=int, default=256)
+    p.add_argument("--watchdog", type=float)
+    p.add_argument("--attach", action="append", default=[])
+    p.add_argument("--qmp")
+    p.add_argument("--debug-log")
+    p.add_argument("disk")
+    args = p.parse_args()
+    kvm = os.access("/dev/kvm", os.R_OK | os.W_OK)
+    accel = "kvm" if kvm else "tcg,thread=multi"
+    patience = args.watchdog or (15 if kvm else 60)
+    if "slowwatchdog" in broken:
+        patience *= 3
+    failures = 0
+    with tempfile.TemporaryDirectory(prefix="ondol-boot-") as tmp:
+        while True:
+            back = connect(args.disk)
+            try:
+                disk = ab.Disk(back)
+                m = disk.meta
+                trial = m.pending != ab.NONE
+                if trial and m.tries == 0:
+                    if "norollback" not in broken:
+                        disk.commit(pending=ab.NONE, pending_epoch=0, tries=0)
+                    event("rollback", slot=m.active, data_epoch=m.epoch)
+                    trial = False
+                elif trial and "forgettries" not in broken:
+                    disk.commit(tries=m.tries - 1)
+                m = disk.meta
+                slot = m.pending if trial else m.active
+                epoch = m.pending_epoch if trial and "sameepoch" not in broken else m.epoch
+                try:
+                    package = disk.package(slot)
+                    if "trustingboot" not in broken:
+                        package.check()
+                except ab.Refused as e:
+                    event("refused", slot=slot, why=str(e))
+                    if not trial:
+                        return 4
+                    disk.commit(pending=ab.NONE, pending_epoch=0, tries=0)
+                    event("rollback", slot=m.active, data_epoch=m.epoch)
+                    continue
+                with open(tmp + "/kernel", "wb") as f:
+                    f.write(package.read(package.kernel_at, package.kernel_len))
+                offset = package.system_at
+            except ab.Refused as e:
+                event("refused", slot=-1, why=str(e))
+                return 4
+            finally:
+                back.close()
+            for name in ("qmp", "debug"):
+                if os.path.exists(tmp + "/" + name):
+                    os.unlink(tmp + "/" + name)
+            if args.qmp and os.path.exists(args.qmp):
+                os.unlink(args.qmp)
+            words = "console=ttyS0 quiet loglevel=1 mitigations=off random.trust_cpu=on panic=-1 ondol.slot=%d ondol.offset=%d " \
+                    "ondol.trial=%d ondol.epoch=%d ondol.from=%d" % (slot, offset, trial, epoch, m.epoch)
+            argv = ["qemu-system-x86_64", "-machine", "pc", "-accel", accel, "-cpu", "max", "-smp", str(args.smp), "-m", "%dM" % args.memory,
+                    "-nographic", "-serial", "stdio", "-monitor", "none", "-no-reboot", "-nic", "none",
+                    "-kernel", tmp + "/kernel", "-initrd", CACHE + "/initramfs", "-append", words,
+                    "-debugcon", "file:" + tmp + "/debug", "-global", "isa-debugcon.iobase=0xe9", "-d", "cpu_reset", "-D", tmp + "/log",
+                    "-qmp", "unix:%s,server=on,wait=off" % (tmp + "/qmp")]
+            if args.qmp:
+                argv += ["-qmp", "unix:%s,server=on,wait=off" % args.qmp]
+            for i, d in enumerate([args.disk] + args.attach):
+                argv += ["-drive", "file=%s,if=none,id=hd%d,format=raw,cache=writeback%s" % (d, i, ",readonly=on" if i else ""),
+                         "-device", "virtio-blk-pci,drive=hd%d" % i]
+            reason, was_up = run(argv, tmp, patience, dict(slot=slot, trial=trial, data_epoch=epoch, seq=m.seq,
+                                                           tries_remaining=m.tries, accel=accel, watchdog=patience), args.debug_log)
+            event("end", reason=reason)
+            if reason == "poweroff":
+                return 0
+            failures = 0 if was_up or trial else failures + 1
+            if failures == 3:
+                return 4
+
+
+def run(argv, tmp, patience, about, debug_log):
+    open(tmp + "/debug", "w").close()
+    started = time.monotonic()
+    qemu = subprocess.Popen(argv)
+    event("start", pid=qemu.pid, **about)
+    talk = socket.socket(socket.AF_UNIX)
+    while True:
+        try:
+            talk.connect(tmp + "/qmp")
+            break
+        except OSError:
+            if qemu.poll() is not None:
+                return "crash", False
+            time.sleep(0.02)
+    talk.sendall(b'{"execute": "qmp_capabilities"}\n')
+    talk.settimeout(0.1)
+    text, seen, heard, up, killed = b"", 0, started, False, False
+    while True:
+        try:
+            b = talk.recv(65536)
+            text += b
+        except TimeoutError:
+            b = b"x"
+        except OSError:
+            b = b""
+        with open(tmp + "/debug", "rb") as f:
+            f.seek(seen)
+            new = f.read()
+        seen += len(new)
+        if debug_log and new:
+            with open(debug_log, "ab") as f:
+                f.write(new)
+        now = time.monotonic()
+        if b"U" in new and not up:
+            up = True
+            event("up", ms=int(1000 * (now - started)))
+        if new:
+            heard = now
+        if not b or qemu.poll() is not None:
+            break
+        if now - (heard if up else started) > patience and "nowatchdog" not in broken:
+            killed = True
+            qemu.kill()
+            break
+    qemu.wait()
+    if killed:
+        return "watchdog", up
+    with open(tmp + "/log", "rb") as f:
+        tripled = b"triple fault" in f.read().lower()
+    reasons = [json.loads(line)["data"].get("reason") for line in text.splitlines() if b'"SHUTDOWN"' in line]
+    return "crash" if tripled else {"guest-shutdown": "poweroff", "guest-reset": "reboot"}.get(reasons[-1] if reasons else None, "crash"), up
+
+
+if __name__ == "__main__":
+    sys.exit(main())

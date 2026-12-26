@@ -1,0 +1,19 @@
+# ondol-boot: starts a disk with two slots, and goes back to the system before if a new one does not come up
+# (docs/UPDATE.md).
+[package]
+name = "ondol-launcher"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ondol-boot"
+path = "src/main.rs"
+
+[dependencies]
+ondol-ab = { path = "../ab" }

@@ -18,6 +18,7 @@ mod crc;
 mod dir;
 mod file;
 mod fs;
+mod hints;
 mod layout;
 mod log;
 mod space;

@@ -7,6 +7,7 @@ use super::file::fresh_id;
 use super::ranges::{Owner, Range, Ranges, Span, span};
 use super::File;
 use crate::errno::{Errno, Res};
+use crate::mm::memcg::Charge;
 use crate::sync::{KCell, WaitQueue};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -16,6 +17,8 @@ struct Held {
     ranges: Ranges,
     /// flock holders: open file and whether the lock is exclusive.
     whole: Vec<(u64, bool)>,
+    /// For the records in `ranges`, however many there have been at once. The last one to need more pays.
+    paid: Charge,
 }
 
 /// All locks on one inode.
@@ -77,7 +80,7 @@ struct Wish {
 impl Locks {
     pub fn new() -> Self {
         Locks {
-            held: KCell::new(Held { ranges: Ranges::new(), whole: Vec::new() }),
+            held: KCell::new(Held { ranges: Ranges::new(), whole: Vec::new(), paid: Charge::NONE }),
             id: fresh_id(),
             blocked: AtomicUsize::new(0),
             waiters: WaitQueue::new(),
@@ -118,7 +121,9 @@ impl Locks {
             if let Some(other) = w.kind.and_then(|write| h.ranges.conflict(w.first, w.last, write, w.owner)) {
                 return Try::By(other.owner);
             }
-            if !h.ranges.reserve() {
+            // `set` leaves at most two more.
+            let most = (h.ranges.len() + 2) * size_of::<Range>();
+            if h.paid.cover(most).is_err() || !h.ranges.reserve() {
                 return Try::NoRoom;
             }
             Try::Taken(h.ranges.set(w.first, w.last, w.kind, w.owner, w.pid))

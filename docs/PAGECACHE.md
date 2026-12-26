@@ -137,7 +137,7 @@ fn change(f: impl FnOnce(&Names) -> Res<R>) -> Res<R>;   // 이름 바꾸기: f 
 |---|---|
 | `tests/pagecache/model.py` | 3절의 모든 끼어들기를 훑는 모형 |
 | `tests/vfs-host` | `runs.rs`를 단순한 모형과 견줌 |
-| `tests/vfs-smp` | 커널의 `vfs/`, 파일 시스콜, `sync.rs`, `frame.rs`를 고치지 않고 호스트의 스레드 넷에서 돌림. QEMU보다 훨씬 잦게 부딪힌다. `sabotage.py`는 결함 열둘을 심어 모두 찾는지 본다 |
+| `tests/vfs-smp` | 커널의 `vfs/`, 파일 시스콜, `sync.rs`, `frame.rs`를 고치지 않고 호스트의 스레드 넷에서, 디스크와 tmpfs와 오버레이 위로 돌림. QEMU보다 훨씬 잦게 부딪힌다. `sabotage.py`는 결함 열다섯을 심어 모두 찾는지 본다 |
 | `tests/smp/filestress.c` | 게스트 안의 프로세스와 스레드. 아래 표 |
 | `tests/wal/run.py` | SQLite WAL: 쓰는 프로세스 넷, 읽는 프로세스 둘, 체크포인트 |
 | `tests/abi/run.py 'vfs/*' 'fuzz/fs*'` | 리눅스와 한 글자씩 견줌 |

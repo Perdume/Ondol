@@ -1,0 +1,11 @@
+# Makes ../src/bindings.rs. Not a part of Ondol: it is the only thing here that needs a download.
+[package]
+name = "generate"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+windows-bindgen = "=0.104.0"
+
+[workspace]

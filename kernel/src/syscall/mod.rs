@@ -1,25 +1,29 @@
 //! System calls: from register values to kernel functions and back.
 
+mod events;
 pub mod file;
 pub mod mem;
-mod misc;
+pub mod misc;
+mod net;
 mod proc;
 mod signal;
 mod time;
 
+pub use file::{find_socket, make_socket};
 pub use misc::uname;
 
 use crate::arch::TrapFrame;
 use crate::errno::{Errno, Res};
 use crate::proc::space;
 use crate::mm::reserve;
-use crate::vfs;
+use crate::{sched, vfs};
 
 /// Runs the system call that `tf` asks for and leaves its result in rax.
 pub fn dispatch(tf: &mut TrapFrame) {
     if !reserve::admit_syscall() {
         return; // killed
     }
+    sched::current().begin(vfs::questions());
     let a = [tf.rdi, tf.rsi, tf.rdx, tf.r10, tf.r8, tf.r9];
     let result = call(tf, &a);
     // `rt_sigreturn` has just replaced all registers, rax included.
@@ -62,8 +66,7 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
         37 => time::alarm(a[0]),
         38 => time::setitimer(a[0], a[1], a[2]),
         39 => proc::getpid(),
-        41 | 53 => Err(Errno::EAFNOSUPPORT), // socket, socketpair: there is no network
-        42..=52 | 54 | 55 | 288 | 299 | 307 => misc::not_a_socket(a[0]),
+        41..=55 | 288 | 299 | 307 => net::call(nr, a),
         56 => proc::clone(tf, a),
         57 => proc::fork(tf),
         58 => proc::vfork(tf),
@@ -77,6 +80,7 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
         98 => proc::getrusage(a[0], a[1]),
         99 => misc::sysinfo(a[0]),
         100 => proc::times(a[0]),
+        101 => proc::ptrace(a[0], a[1]),
         103 => crate::klog::syslog(a[0] as u32, a[1], a[2] as i32),
         102 | 104 | 107 | 108 => proc::getid(nr),
         105 | 106 | 113 | 114 | 117 | 119 | 122 | 123 => proc::setid(nr, a),
@@ -117,20 +121,37 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
         202 => proc::futex(a),
         203 => proc::sched_setaffinity(a),
         204 => proc::sched_getaffinity(a),
+        213 => events::epoll_create_old(a[0]),
         218 => proc::set_tid_address(a[0]),
         227 => time::clock_settime(a[0], a[1]),
         228 => time::clock_gettime(a[0], a[1]),
         229 => time::clock_getres(a[0], a[1]),
         230 => time::clock_nanosleep(a),
         231 => proc::exit_group(a[0]),
+        232 => events::epoll_wait(a),
+        233 => events::epoll_ctl(a[0], a[1], a[2], a[3]),
         234 => signal::tgkill(a[0], a[1], a[2]),
         247 => proc::waitid(a),
+        272 => proc::unshare(a[0]),
+        281 => events::epoll_pwait(a),
+        282 => events::signalfd(a[0], a[1], a[2], 0),
+        283 => events::timerfd_create(a[0], a[1] as u32),
+        284 => events::eventfd(a[0], 0),
+        286 => events::timerfd_settime(a[0], a[1] as u32, a[2], a[3]),
+        287 => events::timerfd_gettime(a[0], a[1]),
+        289 => events::signalfd(a[0], a[1], a[2], a[3] as u32),
+        290 => events::eventfd(a[0], a[1] as u32),
+        291 => events::epoll_create(a[0] as u32),
         293 => misc::pipe2(a[0], a[1] as u32),
         302 => proc::prlimit(a),
+        308 => events::setns(a[0], a[1]),
         309 => misc::getcpu(a[0], a[1]),
         318 => misc::getrandom(a[0], a[1], a[2]),
         322 => proc::execveat(tf, a),
         325 => mem::mlock2(*a),
+        424 => events::pidfd_send_signal(a[0], a[1], a[2], a[3]),
+        434 => events::pidfd_open(a[0], a[1] as u32),
+        441 => events::epoll_pwait2(a),
         _ => match file::call(nr, a) {
             Some(r) => r.map(|v| v as u64),
             None => {
@@ -146,8 +167,8 @@ fn call(tf: &mut TrapFrame, a: &[u64; 6]) -> Option<Res<u64>> {
 fn makes_things(nr: u64) -> bool {
     matches!(
         nr,
-        2 | 9 | 10 | 12 | 22 | 25 | 32 | 33 | 56..=59 | 72 | 73 | 82 | 83 | 85 | 86 | 88 | 129 | 133 | 257..=259
-            | 264..=266 | 292 | 293 | 297 | 316 | 322 | 437
+        2 | 9 | 10 | 12 | 22 | 25 | 32 | 33 | 41 | 43 | 53 | 56..=59 | 72 | 73 | 82 | 83 | 85 | 86 | 88 | 129 | 133 | 213
+            | 233 | 257..=259 | 264..=266 | 282..=284 | 288..=293 | 297 | 316 | 322 | 434 | 437
     )
 }
 

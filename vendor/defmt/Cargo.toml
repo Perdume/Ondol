@@ -1,0 +1,12 @@
+# Not the real defmt: an empty crate of that name.  Cargo wants to see every optional dependency that a
+# lock file could mention, and smoltcp and heapless can log with defmt.  Nothing here turns that on.
+[package]
+name = "defmt"
+version = "1.0.1"
+edition = "2021"
+description = "Placeholder, never compiled"
+license = "0BSD"
+
+[features]
+ip_in_core = []
+alloc = []

@@ -1,6 +1,6 @@
 //! fcntl and flock.
 
-use super::{files, is_fifo, open_file, space, words_out};
+use super::{files, open_file, space, words_out};
 use crate::errno::{Errno, Res};
 use crate::proc;
 use crate::vfs::abi::*;
@@ -20,6 +20,7 @@ const F_OFD_GETLK: u32 = 36;
 const F_OFD_SETLK: u32 = 37;
 const F_OFD_SETLKW: u32 = 38;
 const F_DUPFD_CLOEXEC: u32 = 1030;
+const F_SETPIPE_SZ: u32 = 1031;
 const F_GETPIPE_SZ: u32 = 1032;
 
 const F_RDLCK: i16 = 0;
@@ -54,13 +55,8 @@ pub fn fcntl(fd: i32, cmd: u32, arg: u64) -> Res {
         F_OFD_SETLK => lock(&t, fd, &f, LockCmd::Set, true, arg),
         F_OFD_SETLKW => lock(&t, fd, &f, LockCmd::SetWait, true, arg),
         F_GETOWN => Ok(0),
-        F_GETPIPE_SZ => {
-            if is_fifo(&f)? {
-                Ok(65536)
-            } else {
-                Err(Errno::EBADF)
-            }
-        }
+        F_GETPIPE_SZ => f.pipe_size(None),
+        F_SETPIPE_SZ => f.pipe_size(Some(arg as u32 as usize)),
         _ => Err(Errno::EINVAL),
     }
 }
@@ -103,7 +99,7 @@ fn lock(t: &FdTable, fd: i32, f: &Arc<dyn File>, cmd: LockCmd, ofd: bool, va: u6
             let kind = if r.write { F_WRLCK } else { F_RDLCK };
             let len = if r.end == i64::MAX as u64 { 0 } else { r.end - r.start + 1 };
             let pid = match r.owner {
-                Owner::Posix(_) => r.pid,
+                Owner::Posix(_) => proc::number_of(r.pid),
                 Owner::Ofd(_) => u32::MAX,
             };
             words_out(va, &[head & !0xffff_ffff | kind as u64, r.start, len, pid as u64])?;

@@ -127,6 +127,7 @@ impl Process {
 /// Runs on every timer interrupt, on every CPU.
 pub fn tick(now: u64) {
     crate::klog::tick();
+    crate::alarm::tick(now);
     while now >= FIRST.load(Ordering::Acquire)
         && let Some((_, pid)) = due_alarm(now)
     {

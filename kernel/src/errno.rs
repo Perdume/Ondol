@@ -52,6 +52,7 @@ impl Errno {
     pub const EPROTO: Errno = Errno(71);
     pub const EBADMSG: Errno = Errno(74);
     pub const EOVERFLOW: Errno = Errno(75);
+    pub const ELIBBAD: Errno = Errno(80);
     pub const EILSEQ: Errno = Errno(84);
     pub const EUSERS: Errno = Errno(87);
     pub const ENOTSOCK: Errno = Errno(88);
@@ -75,6 +76,7 @@ impl Errno {
     pub const ENOTCONN: Errno = Errno(107);
     pub const ETIMEDOUT: Errno = Errno(110);
     pub const ECONNREFUSED: Errno = Errno(111);
+    pub const EHOSTUNREACH: Errno = Errno(113);
     pub const EALREADY: Errno = Errno(114);
     pub const EINPROGRESS: Errno = Errno(115);
     pub const ESTALE: Errno = Errno(116);
@@ -88,6 +90,8 @@ impl Errno {
     pub const ERESTARTNOHAND: Errno = Errno(514);
     /// Like ERESTARTNOHAND, but the call keeps the end time it computed first.
     pub const ERESTART_BLOCK: Errno = Errno(516);
+    /// A file in an overlay has to be copied first: `vfs::provide`. Then the call begins again.
+    pub const ECOPYUP: Errno = Errno(520);
 
     pub fn name(self) -> &'static str {
         match self {
@@ -136,6 +140,7 @@ impl Errno {
             Errno::EPROTO => "EPROTO",
             Errno::EBADMSG => "EBADMSG",
             Errno::EOVERFLOW => "EOVERFLOW",
+            Errno::ELIBBAD => "ELIBBAD",
             Errno::EILSEQ => "EILSEQ",
             Errno::EUSERS => "EUSERS",
             Errno::ENOTSOCK => "ENOTSOCK",
@@ -159,6 +164,7 @@ impl Errno {
             Errno::ENOTCONN => "ENOTCONN",
             Errno::ETIMEDOUT => "ETIMEDOUT",
             Errno::ECONNREFUSED => "ECONNREFUSED",
+            Errno::EHOSTUNREACH => "EHOSTUNREACH",
             Errno::EALREADY => "EALREADY",
             Errno::EINPROGRESS => "EINPROGRESS",
             Errno::ESTALE => "ESTALE",

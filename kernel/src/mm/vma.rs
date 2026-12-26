@@ -3,8 +3,9 @@
 
 use crate::errno::{Errno, Res};
 use crate::mm::frame::Frame;
+use crate::mm::memcg::Charge;
 use crate::sync::KCell;
-use crate::vfs::Inode;
+use crate::vfs::Place;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -93,6 +94,8 @@ impl MapFlags {
     pub const NORESERVE: MapFlags = MapFlags(64);
     /// The file was opened read-only, so a shared mapping may never become writable.
     pub const RDONLY_FD: MapFlags = MapFlags(128);
+    /// Stays in memory.
+    pub const LOCKED: MapFlags = MapFlags(256);
 
     pub const fn has(self, f: MapFlags) -> bool {
         self.0 & f.0 != 0
@@ -111,7 +114,7 @@ pub enum Backing {
     Anon,
     /// Page `off` of the file is at the start; only the first `valid` bytes come from the file and
     /// the rest reads as zero (ELF bss). `u64::MAX` means the whole mapping is file.
-    File { inode: Arc<Inode>, off: u64, valid: u64 },
+    File { file: Arc<Place>, off: u64, valid: u64 },
 }
 
 /// Shared anonymous memory: outlives any one mapping of it, never changes size.
@@ -150,7 +153,7 @@ impl Shm {
 pub enum Back {
     Anon,
     Shm { obj: Arc<Shm>, off: u64 },
-    File { inode: Arc<Inode>, off: u64, valid: u64, shared: bool },
+    File { file: Arc<Place>, off: u64, valid: u64, shared: bool },
 }
 
 impl Back {
@@ -160,8 +163,8 @@ impl Back {
             Back::Anon => Back::Anon,
             Back::Shm { obj, off } => Back::Shm { obj: obj.clone(), off: off + by },
             Back::File { valid, .. } if *valid <= by => Back::Anon,
-            Back::File { inode, off, valid, shared } => Back::File {
-                inode: inode.clone(),
+            Back::File { file, off, valid, shared } => Back::File {
+                file: file.clone(),
                 off: off + by,
                 valid: if *valid == u64::MAX { u64::MAX } else { valid - by },
                 shared: *shared,
@@ -174,8 +177,8 @@ impl Back {
             (Back::Anon, Back::Anon) => true,
             (Back::Shm { obj: a, off: x }, Back::Shm { obj: b, off: y }) => Arc::ptr_eq(a, b) && x + len == *y,
             (
-                Back::File { inode: a, off: x, valid: v, shared: s },
-                Back::File { inode: b, off: y, valid: w, shared: t },
+                Back::File { file: a, off: x, valid: v, shared: s },
+                Back::File { file: b, off: y, valid: w, shared: t },
             ) => Arc::ptr_eq(a, b) && x + len == *y && s == t && *v == u64::MAX && *w == u64::MAX,
             _ => false,
         }
@@ -192,6 +195,8 @@ pub struct VmaFlags {
     pub wipe_on_fork: bool,
     /// Shared mapping of a file that was opened read-only.
     pub never_write: bool,
+    /// Its pages stay in memory once they are there (mlock).
+    pub locked: bool,
 }
 
 #[derive(Clone)]
@@ -227,11 +232,12 @@ impl Vma {
 /// A `Vec` rather than a `BTreeMap` because its growth can fail without a panic.
 pub struct Map {
     v: Vec<Vma>,
+    paid: Charge,
 }
 
 impl Map {
     pub const fn new() -> Map {
-        Map { v: Vec::new() }
+        Map { v: Vec::new(), paid: Charge::NONE }
     }
     pub fn len(&self) -> usize {
         self.v.len()
@@ -244,7 +250,12 @@ impl Map {
         if self.v.len() + extra > MAX_MAPPINGS {
             return Err(Errno::ENOMEM);
         }
+        self.paid.cover((self.v.len() + extra) * size_of::<Vma>())?;
         self.v.try_reserve(extra).map_err(|_| Errno::ENOMEM)
+    }
+    /// What must be paid for before a system call can add its mappings.
+    pub fn lacks(&self) -> usize {
+        self.paid.lacks((self.v.len() + 4) * size_of::<Vma>())
     }
     /// Index of the first mapping that ends above `va`.
     fn above(&self, va: u64) -> usize {

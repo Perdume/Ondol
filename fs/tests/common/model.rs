@@ -495,7 +495,7 @@ impl Model {
             }
             (82..86, _) => Op::SetAttr {
                 ino: any,
-                set: SetAttr { mode: r.chance(50).then_some(0o600), uid: r.chance(50).then_some(9), gid: None, atime: r.chance(50).then_some(5), mtime: r.chance(50).then_some(-7) },
+                set: SetAttr { mode: r.chance(50).then_some(0o600), uid: r.chance(50).then_some(9), gid: None, atime: r.chance(50).then_some(5), mtime: r.chance(50).then_some(-7), opaque: None },
             },
             (86..90, _) => Op::Open { ino: any },
             (90..95, _) => match pick(r, &|n| n.opens > 0) {

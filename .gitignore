@@ -1,5 +1,5 @@
 verify-out/
 __pycache__/
-Cargo.lock
 target/
+dist/
 *.pyc

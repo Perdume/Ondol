@@ -3,9 +3,11 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::percpu::MAX_CPUS;
+use super::pvh;
 use crate::sync::Once;
 
 use super::io::{inb, inw, outb, outw};
+use crate::launcher::{self, Word};
 use crate::mm::phys_bytes;
 
 /// PM1a control port (low half) and the sleep type of S5 (high half).
@@ -27,8 +29,12 @@ fn table(pa: u64) -> Option<&'static [u8]> {
 /// A table of the root table's, by its signature.
 fn named(name: &[u8; 4]) -> Option<&'static [u8]> {
     let ebda = (u16::from_le_bytes(phys_bytes(0x40e, 2).try_into().unwrap()) as u64) << 4;
-    let rsdp = (0xe_0000..0x10_0000)
-        .step_by(16)
+    // A host that has started us directly says where it is. Otherwise the firmware has left it where
+    // it always does.
+    let told = pvh::direct().map(|d| d.rsdp).filter(|&pa| pa > 0 && pa <= (1 << 32) - 20);
+    let rsdp = told
+        .into_iter()
+        .chain((0xe_0000..0x10_0000).step_by(16))
         .chain((ebda..ebda + 1024).step_by(16))
         .filter(|&pa| pa >= 0x8_0000)
         .find(|&pa| {
@@ -176,6 +182,7 @@ pub fn init() {
 /// Switches the machine off. Whoever calls this has made sure the disk has everything.
 pub fn power_off() -> ! {
     super::smp::stop_others();
+    launcher::say(Word::PowerOff);
     let p = POWER.load(Ordering::Relaxed);
     // SAFETY: SLP_TYP and SLP_EN in the PM1a control register: the end.
     unsafe { outw(p as u16, (p >> 16 << 10 | 1 << 13) as u16) };
@@ -190,6 +197,12 @@ pub fn power_off() -> ! {
 
 pub fn reboot() -> ! {
     super::smp::stop_others();
+    launcher::say(Word::Reboot);
+    reset()
+}
+
+/// Lets the machine begin again without a word about it.
+pub fn reset() -> ! {
     // SAFETY: the keyboard controller pulses the CPU's reset line; if there is none, the chipset's
     // reset register does it.
     unsafe {

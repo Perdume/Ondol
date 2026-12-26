@@ -299,7 +299,6 @@ impl Uio {
     }
 
     /// Copy from the user to a kernel buffer, like `put`.
-    #[cfg(test)]
     pub fn fill(&mut self, to: &mut [u8]) -> Res<usize> {
         self.transfer(to.len(), |at, p| p.load(0, &mut to[at..at + p.len]))
     }

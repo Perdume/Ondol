@@ -16,6 +16,8 @@ const CLOCK_MONOTONIC_RAW: i32 = 4;
 const CLOCK_REALTIME_COARSE: i32 = 5;
 const CLOCK_MONOTONIC_COARSE: i32 = 6;
 const CLOCK_BOOTTIME: i32 = 7;
+const CLOCK_REALTIME_ALARM: i32 = 8;
+const CLOCK_BOOTTIME_ALARM: i32 = 9;
 const CLOCK_TAI: i32 = 11;
 
 /// A pair of seconds and a fraction that counts `per_sec` to the second, in nanoseconds. Times
@@ -53,8 +55,8 @@ pub fn timeval_bytes(ns: u64) -> [u8; 16] {
 
 fn read_clock(id: i32) -> Res<u64> {
     Ok(match id {
-        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_TAI => realtime_ns(),
-        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME => now_ns(),
+        CLOCK_REALTIME | CLOCK_REALTIME_COARSE | CLOCK_REALTIME_ALARM | CLOCK_TAI => realtime_ns(),
+        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME | CLOCK_BOOTTIME_ALARM => now_ns(),
         CLOCK_PROCESS_CPUTIME => {
             let t = current().times();
             t.user + t.system
@@ -71,11 +73,11 @@ fn read_clock(id: i32) -> Res<u64> {
                 (2, 0) => return read_clock(CLOCK_PROCESS_CPUTIME),
                 (6, 0) => return read_clock(CLOCK_THREAD_CPUTIME),
                 (2, _) => {
-                    let t = proc::find(who).ok_or(Errno::EINVAL)?.times();
+                    let t = proc::by_number(who).ok_or(Errno::EINVAL)?.times();
                     t.user + t.system
                 }
                 (6, _) => {
-                    let (user, system) = proc::find_thread(who).ok_or(Errno::EINVAL)?.times();
+                    let (user, system) = proc::thread_by_number(who).ok_or(Errno::EINVAL)?.times();
                     user + system
                 }
                 _ => return Err(Errno::EINVAL),
@@ -110,10 +112,11 @@ fn set_clock(ns: u64) -> Res<()> {
     if ns / SEC >= (i64::MAX as u64) / SEC - 30 * 365 * 86_400 || ns < now_ns() {
         return Err(Errno::EINVAL);
     }
-    if current().cred().euid != 0 {
+    if !proc::rules_machine() {
         return Err(Errno::EPERM);
     }
     set_realtime(ns);
+    crate::alarm::clock_was_set();
     Ok(())
 }
 

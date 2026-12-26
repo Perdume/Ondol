@@ -5,7 +5,7 @@ use crate::errno::{Errno, Res};
 use crate::mm::Frame;
 use crate::mm::frame;
 use crate::sync::KCell;
-use crate::vfs::Inode;
+use crate::vfs::{Inode, Place};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::{Arc, Weak};
@@ -211,6 +211,8 @@ pub struct SpaceStats {
     pub text: u64,
     pub data: u64,
     pub stack: u64,
+    pub locked: u64,
+    pub swapped: u64,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MapKind {
@@ -231,13 +233,13 @@ pub struct MapInfo {
     pub prot: Prot,
     pub shared: bool,
     pub off: u64,
-    pub inode: Option<Arc<Inode>>,
+    pub file: Option<Arc<Place>>,
     pub kind: MapKind,
 }
 impl MapInfo {
     fn new(start: u64, end: u64, file: Option<(Arc<Inode>, u64)>) -> Self {
         let off = file.as_ref().map_or(0, |f| f.1 * PAGE);
-        MapInfo { start, end, prot: Prot, shared: true, off, inode: file.map(|f| f.0), kind: MapKind::File }
+        MapInfo { start, end, prot: Prot, shared: true, off, file: None, kind: MapKind::File }
     }
 }
 

@@ -7,6 +7,9 @@ mod sync;
 #[path = "../../kernel/src/errno.rs"]
 mod errno;
 
+#[path = "../../kernel/src/alarm.rs"]
+mod alarm;
+
 mod arch {
     use std::time::Instant;
     /// What went out on the serial line. Two CPUs at once would garble it.
@@ -68,6 +71,10 @@ mod arch {
 /// The timer wakes who reads the kernel's log.
 #[path = "../../kernel/src/klog.rs"]
 mod klog;
+
+mod drivers {
+    pub const MAJOR: u32 = 254;
+}
 
 mod panic {
     pub fn is_dying() -> bool {
@@ -290,6 +297,35 @@ mod mm {
             if has_room(n) { Ok(()) } else { Err(crate::errno::Errno::ENOMEM) }
         }
     }
+    /// One group without a limit. It knows how many pages it pays for.
+    pub mod memcg {
+        use super::{Frame, PAGE};
+        use crate::errno::Res;
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+        pub static PINNED: AtomicUsize = AtomicUsize::new(0);
+        pub enum Kind {
+            Pipe,
+        }
+        pub struct Charge(usize);
+        impl Charge {
+            pub fn now(bytes: usize, _: Kind) -> Res<Charge> {
+                Ok(Charge(bytes))
+            }
+            pub fn small(bytes: usize) -> Res<Charge> {
+                Ok(Charge(bytes))
+            }
+            pub fn pin_to(self, f: &Frame) {
+                assert!(self.0 == PAGE && f.bill().swap(1, Relaxed) == 0, "somebody pays for this page already");
+                PINNED.fetch_add(1, Relaxed);
+            }
+        }
+        pub fn refund(bill: u32) {
+            assert!(bill == 1 && PINNED.fetch_sub(1, Relaxed) > 0, "nobody has paid for this page");
+        }
+    }
+    pub mod reclaim {
+        pub fn on_alloc() {}
+    }
     pub static SHOTS: AtomicUsize = AtomicUsize::new(0);
     pub mod tlb {
         pub fn service() {}
@@ -352,6 +388,14 @@ mod proc {
         pub uid: u32,
         pub gid: u32,
         pub euid: u32,
+        pub egid: u32,
+    }
+    /// Nobody here has a table of open files.
+    pub struct Files;
+    impl Files {
+        pub fn install(&self, _: Arc<dyn crate::vfs::File>, _: bool) -> Res<i32> {
+            Err(Errno::EMFILE)
+        }
     }
     pub struct Thread {
         pub deadline: AtomicU64,
@@ -360,6 +404,7 @@ mod proc {
     pub struct Process {
         pub pid: u32,
         pub no_tty: AtomicBool,
+        pub files: KCell<Arc<Files>>,
         itimers: KCell<[timer::Itimer; 3]>,
         cpu_warned: AtomicU64,
         /// Signals that have come, one bit each, and how many.
@@ -377,7 +422,7 @@ mod proc {
             true
         }
         pub fn cred(&self) -> Cred {
-            Cred { uid: 0, gid: 0, euid: 0 }
+            Cred { uid: 0, gid: 0, euid: 0, egid: 0 }
         }
         pub fn times(&self) -> Times {
             Times::default()
@@ -396,6 +441,7 @@ mod proc {
             Arc::new(Process {
                 pid,
                 no_tty: AtomicBool::new(false),
+                files: KCell::new(Arc::new(Files)),
                 itimers: KCell::new(Default::default()),
                 cpu_warned: AtomicU64::new(0),
                 signals: Mutex::default(),
@@ -417,6 +463,16 @@ mod proc {
     }
     pub fn group(pgid: u32) -> Vec<Arc<Process>> {
         find(pgid).into_iter().collect()
+    }
+    /// All are in one namespace.
+    pub fn id_of(number: u32) -> u32 {
+        number
+    }
+    pub fn number_of(id: u32) -> u32 {
+        id
+    }
+    pub fn rules_machine() -> bool {
+        true
     }
     pub fn is_orphaned(_: u32) -> bool {
         false
@@ -496,8 +552,8 @@ mod vfs {
         pub id: u64,
     }
     impl Status {
-        pub fn new(flags: u32) -> Status {
-            Status { flags: AtomicU32::new(flags), id: 0 }
+        pub fn new(flags: u32) -> Res<Status> {
+            Ok(Status { flags: AtomicU32::new(flags), id: 0 })
         }
         pub fn flags(&self) -> u32 {
             self.flags.load(Relaxed)
@@ -524,8 +580,16 @@ mod vfs {
         fn read(&self, u: &mut Uio) -> Res;
         fn write(&self, u: &mut Uio) -> Res;
         fn poll(&self) -> u32;
+        fn news(&self) -> u64 {
+            0
+        }
+        fn pipe_size(&self, _: Option<usize>) -> Res {
+            Err(Errno::EBADF)
+        }
         fn ioctl(&self, cmd: u32, arg: u64) -> Res;
-        fn reopen(&self, flags: u32) -> Res<Arc<dyn File>>;
+        fn reopen(&self, _: u32) -> Res<Arc<dyn File>> {
+            Err(Errno::ENXIO)
+        }
         fn label(&self) -> String;
     }
 }

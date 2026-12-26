@@ -122,7 +122,7 @@ mcontext: r8 r9 r10 r11 r12 r13 r14 r15 rdi rsi rbp rbx rdx rax rcx rsp rip efla
 | 105 106 113 114 117 118 119 120 115 116 | set*id, getres*id, getgroups, setgroups | 자격은 프로세스마다 저장 | bb |
 | 109 111 112 121 124 | setpgid getpgrp setsid getpgid getsid | 5절 | bb |
 | 127 128 130 131 | rt_sigpending rt_sigtimedwait rt_sigsuspend sigaltstack | 4절 | bb init, sh |
-| 157 | prctl | SET_NAME 15, GET_NAME 16, 나머지 EINVAL | bb |
+| 157 | prctl | PDEATHSIG 1 2, SET_NAME 15, GET_NAME 16, NO_NEW_PRIVS 38 39, 나머지 EINVAL | bb, `ondol-cdr` |
 | 158 | arch_prctl | 2.3 | 모두 |
 | 162 | sync | 디스크 비우고 돌아옴(file의 vfs 함수를 부름) | bb |
 | 169 | reboot | 매직 0xfee1dead, 672274793. CAD_OFF 0은 0을 돌려줌(init이 처음 부름), CAD_ON 0x89ABCDEF, RESTART 0x01234567, HALT 0xCDEF0123, **POWER_OFF 0x4321FEDC**. 디스크를 비운 뒤 끔 | bb |

@@ -9,7 +9,8 @@ name = "ondol-mkimage"
 path = "src/main.rs"
 
 [dependencies]
-ondol-fs = { path = "../fs" }
+ondol-ab = { path = "../ab" }
+ondol-image = { path = "../image" }
 
 [lints]
 workspace = true

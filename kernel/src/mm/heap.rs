@@ -10,7 +10,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::frame::Frame;
 use super::paging::{self, Pte};
-use super::{HEAP, PAGE, reserve, tlb};
+use super::{HEAP, PAGE, reclaim, reserve, tlb};
 use crate::arch::percpu::{MAX_CPUS, cpu_id};
 use crate::sync::{KCell, Padded};
 
@@ -144,6 +144,18 @@ fn class_of(layout: Layout) -> Option<usize> {
         return None;
     }
     CLASSES.iter().position(|&c| layout.size() <= c)
+}
+
+/// What an object of this size really takes: its class, and its part of the header and of what is left over.
+pub const fn footprint(bytes: usize) -> usize {
+    let mut i = 0;
+    while i < CLASSES.len() {
+        if bytes <= CLASSES[i] {
+            return PAGE / ((PAGE - HEADER) / CLASSES[i]);
+        }
+        i += 1;
+    }
+    bytes.next_multiple_of(PAGE)
 }
 
 impl Heap {
@@ -323,7 +335,9 @@ static BYTES: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: blocks are disjoint, sized and aligned as asked, and stay until freed.
 unsafe impl GlobalAlloc for Global {
+    /// The defaults of `alloc_zeroed` and `realloc` come here, too.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        reclaim::on_alloc();
         let p = match class_of(layout) {
             Some(c) if c < KEPT_CLASSES => HANDS[cpu_id()].with(|h| h.take(c)),
             Some(c) => HEAP_LOCK.with(|h| h.small(c)),

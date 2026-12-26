@@ -26,6 +26,8 @@ pub struct Cpu {
     apic_id: AtomicU32,
     /// How many `KCell`s this processor holds. Nobody else looks.
     pub lent: Cell<u32>,
+    /// An interrupt is being handled.
+    pub in_interrupt: AtomicBool,
     /// The running task should let others go first when it gets to it.
     pub resched: AtomicBool,
     pub(super) tables: AtomicPtr<Tables>,
@@ -51,6 +53,7 @@ static CPUS: [Cpu; MAX_CPUS] = [const {
         id: AtomicU32::new(0),
         apic_id: AtomicU32::new(0),
         lent: Cell::new(0),
+        in_interrupt: AtomicBool::new(false),
         resched: AtomicBool::new(false),
         tables: AtomicPtr::new(core::ptr::null_mut()),
         sched: sched::PerCpu::new(),

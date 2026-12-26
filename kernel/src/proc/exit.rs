@@ -66,6 +66,7 @@ fn leave_process() {
     if last {
         end_process(&p);
     } else {
+        p.member.drop_task();
         p.thread_gone.wake_all();
         if let Some(sig) = stopped {
             announce_stop(&p, sig);
@@ -103,11 +104,10 @@ fn end_process(p: &Arc<Process>) {
 
     p.stop_timers();
     // Closing files may wake others and take long; the process still counts as alive.
-    let init = init_process().expect("PID 1 is gone");
     let files = p.files.replace(FdTable::new());
     files.leave();
     drop(files);
-    let init_fs = init.fs.with(|f| f.clone());
+    let init_fs = init_process().expect("PID 1 is gone").fs.with(|f| f.clone());
     let fs = p.fs.replace(init_fs);
     drop(fs);
     let exe = p.exe.take();
@@ -116,10 +116,15 @@ fn end_process(p: &Arc<Process>) {
         tty::session_ended(p.sid());
     }
 
+    if p.is_init() {
+        end_namespace(p);
+    }
+
     // The step from living to dead, as one for everybody else.
     let mut continued = Vec::new();
     let mut gone = Vec::new();
-    let up = TREE.with(|t| {
+    let (up, init) = TREE.with(|t| {
+        let init = reaper(t, p);
         // Groups that this process kept from being orphans: its own and those of its children.
         let mut groups = Vec::new();
         if p.parent_in(t).is_some_and(|up| up.pgid() != p.pgid() && up.sid() == p.sid()) {
@@ -132,9 +137,14 @@ fn end_process(p: &Arc<Process>) {
             }
         }
         p.flags.fetch_or(ZOMBIE, SeqCst);
+        p.member.retire();
         for c in children {
             c.family.get_mut(t).parent = Arc::downgrade(&init);
             c.exit_signal.store(SIGCHLD, Relaxed);
+            let last = c.death_signal.load(Relaxed);
+            if last != 0 && !c.is_zombie() {
+                let _ = signal::generate(&c, None, SigInfo::kernel(last));
+            }
             init.family.get_mut(t).children.push(c.clone());
             if c.is_zombie() {
                 announce_end(t, &c, &mut gone);
@@ -153,13 +163,40 @@ fn end_process(p: &Arc<Process>) {
                 }
             }
         }
-        announce_end(t, p, &mut gone)
+        (announce_end(t, p, &mut gone), init)
     });
     continued.iter().for_each(announce_continue);
     init.child_news.wake_all();
     if let Some(up) = up {
         up.child_news.wake_all();
     }
+    sched::POLL.wake_all(); // for pidfds
+}
+
+/// Who takes care of the children that this process leaves behind: the first one of its PID namespace.
+fn reaper(t: &Tree, p: &Process) -> Arc<Process> {
+    let init = p.id.ns.init_ids().filter_map(|id| t.pids.get(&id)).find(|i| i.pid != p.pid && !i.is_zombie());
+    init.expect("PID 1 is gone").clone()
+}
+
+/// Nobody in a PID namespace outlives its first process, and that sees them all off before it goes itself.
+fn end_namespace(p: &Arc<Process>) {
+    let ns = &p.id.ns;
+    ns.close();
+    p.child_news.wait(|| {
+        let mut gone = Vec::new();
+        let others = TREE.with(|t| {
+            let mut others = 0;
+            for m in t.pids.values().filter(|m| !Arc::ptr_eq(m, p) && !m.is_zombie() && ns.sees(m)) {
+                m.die(signal::SIGKILL as i32);
+                others += 1;
+            }
+            let dead: Vec<_> = p.family.get(t).children.iter().filter(|c| c.is_zombie()).cloned().collect();
+            gone.extend(dead.iter().filter_map(|c| bury(t, p, c)));
+            others
+        });
+        (others == 0).then_some(())
+    });
 }
 
 /// Tells the parent, or makes the zombie vanish if the parent does not want to know. Whom to wake
@@ -255,6 +292,7 @@ pub const WCLONE: u32 = 0x8000_0000;
 
 /// News about one child.
 pub struct Waited {
+    /// What the parent calls it. Once the child is buried nobody can tell any more.
     pub pid: u32,
     pub uid: u32,
     pub event: Event,
@@ -309,7 +347,7 @@ fn scan(t: &mut Tree, me: &Arc<Process>, who: Selector, flags: u32) -> Res<Optio
             continue;
         }
         candidates = true;
-        if let Some(w) = news_of(c, flags) {
+        if let Some(w) = news_of(me, c, flags) {
             found = Some((w, c.clone()));
             break;
         }
@@ -332,7 +370,7 @@ fn scan(t: &mut Tree, me: &Arc<Process>, who: Selector, flags: u32) -> Res<Optio
     Ok(Some((Some(news), Some(c))))
 }
 
-fn news_of(c: &Process, flags: u32) -> Option<Waited> {
+fn news_of(me: &Process, c: &Process, flags: u32) -> Option<Waited> {
     let keep = flags & WNOWAIT != 0;
     let (event, status) = if c.is_zombie() {
         if flags & WEXITED == 0 {
@@ -355,5 +393,5 @@ fn news_of(c: &Process, flags: u32) -> Option<Waited> {
         })?
     };
     let max_rss_kib = c.peak_rss.iter().map(|p| p.load(Relaxed) * 4).max().unwrap_or(0);
-    Some(Waited { pid: c.pid, uid: c.uid(), event, status, times: c.times(), max_rss_kib })
+    Some(Waited { pid: me.id.ns.number_of(c.pid), uid: c.uid(), event, status, times: c.times(), max_rss_kib })
 }

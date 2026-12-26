@@ -1,12 +1,12 @@
 //! Attributes: stat, access, chmod, chown, times, statfs.
 
 use super::names::{at, on_fd, path_arg};
-use super::{words_in, words_out};
+use super::{space, words_in, words_out};
 use crate::arch;
 use crate::errno::{Errno, Res};
-use crate::proc::Cred;
+use crate::proc::{Cred, rules_machine};
 use crate::vfs::abi::*;
-use crate::vfs::{Base, File, Names, Node, Stat, Target, Want, edit, may, names, stat_node, walk, without_set_id};
+use crate::vfs::{Base, File, NOEXEC, Names, RDONLY, Spot, Stat, Target, Want, check_ours, edit, may, names, stat_node, walk, without_set_id};
 use ondol_fs::SetAttr;
 
 const STAT_FLAGS: u32 = AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_EMPTY_PATH | AT_STATX_SYNC_TYPE;
@@ -17,7 +17,7 @@ fn split(ns: i64) -> (u64, u64) {
 
 fn attributes(dirfd: i32, path: u64, flags: u32) -> Res<Stat> {
     let path = path_arg(path, flags)?;
-    at(names, dirfd, &path, flags, |g, _, n| stat_node(g, n), |f| f.stat())
+    at(names, dirfd, &path, flags, |_, _, s| stat_node(s.node), |f| f.stat())
 }
 
 /// `struct stat` of x86-64.
@@ -70,21 +70,29 @@ pub fn access(dirfd: i32, path: u64, mode: u32, flags: u32) -> Res {
     }
     let path = path_arg(path, flags)?;
     if path.is_empty() {
-        return at(names, dirfd, &path, flags, |g, c, n| may(&asking(c, flags), &stat_node(g, n)?, mode).map(|_| 0), |_| Ok(0));
+        return at(names, dirfd, &path, flags, |_, c, s| reach(&asking(c, flags), s, mode), |_| Ok(0));
     }
     let mut base = Base::new(dirfd, &path)?;
     base.cred = asking(&base.cred, flags);
     let g = names();
     let want = if flags & AT_SYMLINK_NOFOLLOW != 0 { Want::NoFollow } else { Want::Follow };
-    let stat = match walk(&g, &base, &path, want)?.target()? {
-        Target::Node(n) => stat_node(&g, n)?,
-        Target::Inode(i) => i.stat()?,
-        Target::Open(f) => match f.inode() {
-            Some(i) => i.stat()?,
-            None => return Ok(0),
-        },
-    };
-    may(&base.cred, &stat, mode)?;
+    match walk(&g, &base, &path, want)?.target.ok_or(Errno::ENOENT)? {
+        Target::Spot(s) => reach(&base.cred, s, mode),
+        Target::Place(p) => reach(&base.cred, p.spot(), mode),
+        Target::Open(f) => f.place().map_or(Ok(0), |p| reach(&base.cred, p.spot(), mode)),
+    }
+}
+
+/// Could this user do that? Devices can be written to wherever they are.
+fn reach(c: &Cred, at: Spot, mode: u32) -> Res {
+    let s = stat_node(at.node)?;
+    may(c, &s, mode)?;
+    if mode & 1 != 0 && at.mount.has(NOEXEC) && s.mode & S_IFMT == S_IFREG {
+        return Err(Errno::EACCES);
+    }
+    if mode & 2 != 0 && at.mount.has(RDONLY) && matches!(s.mode & S_IFMT, S_IFREG | S_IFDIR | S_IFLNK) {
+        return Err(Errno::EROFS);
+    }
     Ok(0)
 }
 
@@ -97,15 +105,16 @@ fn asking(c: &Cred, flags: u32) -> Cred {
     c
 }
 
-/// Changes attributes of a file on the disk; the user must own it.
-fn change(g: &Names, c: &Cred, n: Node, set: impl FnOnce(&Stat) -> Res<SetAttr>) -> Res {
-    let Node::Disk(ino) = n else { return Err(Errno::EPERM) };
-    let s = stat_node(g, n)?;
+/// Changes attributes of a file, which the user must own.
+fn change(g: &Names, c: &Cred, at: Spot, set: impl FnOnce(&Stat) -> Res<SetAttr>) -> Res {
+    check_ours(g, at)?;
+    at.mount.may_change()?;
+    let s = stat_node(at.node)?;
     if c.euid != 0 && c.euid != s.uid {
         return Err(Errno::EPERM);
     }
     let set = set(&s)?;
-    g.set_attr(ino, &set)?;
+    g.set_attr(at.node, &set)?;
     Ok(0)
 }
 
@@ -131,8 +140,39 @@ pub fn fchmod(fd: i32, mode: u32) -> Res {
 }
 
 /// Pipes and the like keep no attributes that could be changed.
-fn nameless(_: &dyn File) -> Res {
+fn nameless<T>(_: &dyn File) -> Res<T> {
     Err(Errno::EPERM)
+}
+
+/// The one extended attribute that there is: the mark of a folder in an upper layer of an overlay that hides what is
+/// below it (docs/CONTAINERS.md, section 3). It is there to copy layers, so it is for whoever rules the machine.
+fn is_opaque_mark(name: u64) -> Res<()> {
+    let name = space().cstr(name, 256)?;
+    if name == b"trusted.overlay.opaque" && rules_machine() { Ok(()) } else { Err(Errno::EOPNOTSUPP) }
+}
+
+/// lgetxattr
+pub fn get_opaque(path: u64, name: u64, out: u64, size: u64) -> Res {
+    is_opaque_mark(name)?;
+    let path = path_arg(path, 0)?;
+    let is = at(names, AT_FDCWD, &path, AT_SYMLINK_NOFOLLOW, |g, _, s| g.is_opaque(s.node), nameless)?;
+    match size {
+        _ if !is => return Err(Errno::ENODATA),
+        0 => {}
+        _ => space().put(out, b"y")?,
+    }
+    Ok(1)
+}
+
+/// lsetxattr
+pub fn set_opaque(path: u64, name: u64, value: u64, size: u64, flags: u64) -> Res {
+    is_opaque_mark(name)?;
+    if size != 1 || flags != 0 || space().get::<u8>(value)? != b'y' {
+        return Err(Errno::EINVAL);
+    }
+    let path = path_arg(path, 0)?;
+    let set = SetAttr { opaque: Some(true), ..Default::default() };
+    at(edit, AT_FDCWD, &path, AT_SYMLINK_NOFOLLOW, |g, c, s| change(g, c, s, |_| Ok(set)), nameless)
 }
 
 /// An id of -1 stays as it is. The set-ID bits of a file do not survive a change of owner.
@@ -179,16 +219,17 @@ impl Times {
         Times { atime: ns(a), mtime: ns(m), now: false }
     }
 
-    fn set(&self, g: &Names, c: &Cred, n: Node) -> Res {
-        let Node::Disk(ino) = n else { return Err(Errno::EPERM) };
-        let s = stat_node(g, n)?;
+    fn set(&self, g: &Names, c: &Cred, at: Spot) -> Res {
+        check_ours(g, at)?;
+        at.mount.may_change()?;
+        let s = stat_node(at.node)?;
         if c.euid != 0 && c.euid != s.uid {
             if !self.now {
                 return Err(Errno::EPERM);
             }
             may(c, &s, 2)?;
         }
-        g.set_attr(ino, &SetAttr { atime: self.atime, mtime: self.mtime, ..Default::default() })?;
+        g.set_attr(at.node, &SetAttr { atime: self.atime, mtime: self.mtime, ..Default::default() })?;
         Ok(0)
     }
 }
@@ -263,42 +304,36 @@ pub fn utime(path: u64, times: u64) -> Res {
 
 /// `struct statfs`: type, block size, blocks, free, available, inodes, free inodes, id, name length,
 /// fragment size, mount flags and four spare words.
-fn put_statfs(va: u64, w: [u64; 7]) -> Res {
+fn put_statfs(va: u64, w: [u64; 7], flags: u32) -> Res {
     const VALID: u64 = 0x20;
     let mut out = [0; 15];
     out[..7].copy_from_slice(&w);
-    out[8..11].copy_from_slice(&[255, 4096, VALID]);
+    out[8..11].copy_from_slice(&[255, 4096, VALID | flags as u64]);
     words_out(va, &out)?;
     Ok(0)
 }
 
-fn numbers(g: &Names, _: &Cred, n: Node) -> Res<[u64; 7]> {
-    const ONDOL: u64 = 0x4f4e_444c; // "ONDL"
-    const PROC: u64 = 0x9fa0;
-    Ok(match n {
-        Node::Disk(_) => {
-            let s = g.statfs();
-            [ONDOL, 4096, s.blocks, s.free_blocks, s.free_blocks, s.inodes, s.free_inodes]
-        }
-        Node::Proc(_) => [PROC, 4096, 0, 0, 0, 0, 0],
-    })
+fn numbers(g: &Names, _: &Cred, at: Spot) -> Res<([u64; 7], u32)> {
+    let (magic, s) = g.statfs(at.node)?;
+    Ok(([magic, 4096, s.blocks, s.free_blocks, s.free_blocks, s.inodes, s.free_inodes], at.mount.flags()))
 }
 
 /// Pipes.
-fn nowhere(_: &dyn File) -> Res<[u64; 7]> {
+fn nowhere(_: &dyn File) -> Res<([u64; 7], u32)> {
     const PIPEFS: u64 = 0x5049_5045;
-    Ok([PIPEFS, 4096, 0, 0, 0, 0, 0])
+    Ok(([PIPEFS, 4096, 0, 0, 0, 0, 0], 0))
 }
 
 pub fn statfs(path: u64, out: u64) -> Res {
-    put_statfs(out, at(names, AT_FDCWD, &path_arg(path, 0)?, 0, numbers, nowhere)?)
+    let (w, flags) = at(names, AT_FDCWD, &path_arg(path, 0)?, 0, numbers, nowhere)?;
+    put_statfs(out, w, flags)
 }
 
 pub fn fstatfs(fd: i32, out: u64) -> Res {
     let f = super::files().get(fd)?;
-    let w = match f.inode() {
-        Some(i) => numbers(&names(), &crate::proc::current().cred(), i.node)?,
+    let (w, flags) = match f.place() {
+        Some(p) => numbers(&names(), &crate::proc::current().cred(), p.spot())?,
         None => nowhere(&*f)?,
     };
-    put_statfs(out, w)
+    put_statfs(out, w, flags)
 }

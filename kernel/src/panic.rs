@@ -5,7 +5,8 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::percpu::{self, cpu_id};
-use crate::arch::{TrapFrame, acpi, cpu, smp, uart};
+use crate::arch::{TrapFrame, acpi, boot, cpu, smp, uart};
+use crate::launcher::{self, Word};
 use crate::mm::{KERNEL, STACKS, HEAP};
 
 /// Number of the CPU that is dying, plus 1.
@@ -53,7 +54,13 @@ pub fn die(what: Arguments, tf: Option<&TrapFrame>) -> ! {
         // SAFETY: reads a register.
         unsafe { core::arch::asm!("mov {}, rbp", out(reg) rbp, options(nomem, nostack)) };
     }
-    say!("cr3 {:#x}, stack:", cpu::read_cr3());
+    // From here on addresses are where the kernel was linked, so that its symbols fit. It is no secret
+    // any more where it was: nothing will run here again.
+    let moved = boot::moved_by();
+    say!("cr3 {:#x}, moved by {moved:#x}, stack:", cpu::read_cr3());
+    if let Some(t) = tf.filter(|t| !t.from_user() && t.rip >= KERNEL) {
+        say!("  {:#x}", t.rip.wrapping_sub(moved));
+    }
     // The kernel is built with frame pointers. Follow them as long as they look like a stack.
     for _ in 0..32 {
         let stack = (STACKS..HEAP).contains(&rbp) || rbp >= KERNEL;
@@ -65,11 +72,16 @@ pub fn die(what: Arguments, tf: Option<&TrapFrame>) -> ! {
         if ret < KERNEL {
             break;
         }
-        say!("  {ret:#x}");
+        say!("  {:#x}", ret.wrapping_sub(moved));
         if next <= rbp {
             break;
         }
         rbp = next;
+    }
+    if launcher::listens() {
+        // Whoever has started this machine starts it again, or the system that worked before.
+        launcher::say(Word::Panic);
+        acpi::reset()
     }
     acpi::halt()
 }

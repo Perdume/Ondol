@@ -94,6 +94,7 @@ fn large_writes_cross_from_one_part_of_the_tree_to_the_next() {
     Rng(5).fill(&mut data);
     for (i, edge) in [12, 1036, 1036 + 1024, far, far + 1024, far + (1 << 20), far + (5 << 20)].into_iter().enumerate() {
         let name = [b'a' + i as u8];
+        let empty = fs.statfs().free_blocks;
         let f = fs.create(ROOT, &name, 0, 0, 0, 0).unwrap();
         let before = fs.statfs().free_blocks;
         let off = edge * 4096 - 12 * 4096;
@@ -107,7 +108,7 @@ fn large_writes_cross_from_one_part_of_the_tree_to_the_next() {
         assert_eq!(a.blocks / 8, before - fs.statfs().free_blocks, "around block {edge}");
         checked(&fs, &disk);
         fs.unlink(ROOT, &name).unwrap();
-        assert_eq!(fs.statfs().free_blocks, before);
+        assert_eq!(fs.statfs().free_blocks, empty);
     }
 }
 
@@ -179,6 +180,52 @@ fn space_and_inodes_come_back() {
 }
 
 #[test]
+fn a_directory_gets_shorter() {
+    let (disk, fs) = fresh(4096);
+    let blocks = |d| fs.attr(d).unwrap().size / 4096;
+    let name = |i: u32| format!("name{i}").into_bytes();
+    let d = fs.mkdir(ROOT, b"d", 0o755, 0, 0).unwrap();
+    let e = fs.mkdir(ROOT, b"e", 0o755, 0, 0).unwrap();
+    // More than fit without pointer blocks.
+    const MANY: u32 = 400;
+    let before = fs.statfs();
+    for i in 0..MANY {
+        fs.create(d, &name(i), 0o644, 0, 0, 0).unwrap();
+    }
+    let most = blocks(d);
+    let per = (MANY as u64).div_ceil(most) as u32;
+    assert!(most > 14);
+    // Holes in the middle stay, those at the end go, and then the ones before them.
+    for i in per..2 * per {
+        fs.unlink(d, &name(i)).unwrap();
+    }
+    assert_eq!(blocks(d), most);
+    for i in 3 * per..MANY {
+        match i % 3 {
+            0 => fs.unlink(d, &name(i)).unwrap(),
+            1 => fs.rename(d, &name(i), e, &name(i), 0).unwrap(),
+            _ => fs.rename(d, &name(i), d, b"one", 0).unwrap(),
+        }
+    }
+    assert_eq!(blocks(d), 3);
+    checked(&fs, &disk);
+    fs.unlink(d, b"one").unwrap();
+    for i in (0..per).chain(2 * per..3 * per) {
+        fs.unlink(d, &name(i)).unwrap();
+        let last = if i + 1 < 3 * per { 3 } else { 0 };
+        assert_eq!(blocks(d), last);
+    }
+    for i in (3 * per..MANY).filter(|i| i % 3 == 1).rev() {
+        fs.unlink(e, &name(i)).unwrap();
+    }
+    fs.sync().unwrap();
+    assert_eq!((blocks(e), fs.statfs()), (0, before));
+    fs.create(d, b"again", 0o644, 0, 0, 0).unwrap();
+    assert_eq!(blocks(d), 1);
+    checked(&fs, &disk);
+}
+
+#[test]
 fn a_full_disk_says_so_and_stays_sound() {
     let (disk, fs) = fresh(1024);
     let f = fs.create(ROOT, b"f", 0, 0, 0, 0).unwrap();
@@ -236,7 +283,7 @@ fn a_deleted_file_lives_until_the_last_close() {
     checked(&fs2, &disk2);
     fs.close(f).unwrap();
     checked(&fs, &disk);
-    assert_eq!(fs.statfs().free_blocks, free - 1, "only the directory block is left");
+    assert_eq!(fs.statfs().free_blocks, free);
 }
 
 #[test]
@@ -626,6 +673,31 @@ fn after_unmount_only_reading_works() {
 }
 
 #[test]
+fn a_mount_for_reading_writes_nothing() {
+    let (disk, fs) = fresh(1024);
+    let f = fs.create(ROOT, b"f", 0, 0, 0, 0).unwrap();
+    fs.write(f, 0, b"abc").unwrap();
+    fs.sync().unwrap();
+    // What is only in the log so far would have to be brought home.
+    let unclean = SimDisk::from_image(disk.image());
+    assert_eq!(TestFs::mount_read_only(unclean, PLENTY).err(), Some(Errno::EROFS));
+    fs.unmount().unwrap();
+    let disk = SimDisk::from_image(disk.image());
+    disk.start_recording();
+    let (fs, _) = TestFs::mount_read_only(disk.clone(), PLENTY).unwrap();
+    assert_eq!(read_all(&fs, f), b"abc");
+    fs.open(f).unwrap();
+    assert_eq!(fs.write(f, 0, b"x"), Err(Errno::EROFS));
+    assert_eq!(fs.unlink(ROOT, b"f"), Err(Errno::EROFS));
+    assert_eq!(fs.create(ROOT, b"g", 0, 0, 0, 0), Err(Errno::EROFS));
+    fs.close(f).unwrap();
+    fs.maintain().unwrap();
+    fs.sync().unwrap();
+    fs.unmount().unwrap();
+    assert_eq!((disk.events(), disk.flushes()), (0, 0));
+}
+
+#[test]
 fn a_temporary_file_never_reaches_the_disk() {
     let (disk, fs) = fresh(2048);
     let f = fs.create(ROOT, b"tmp", 0, 0, 0, 0).unwrap();
@@ -690,4 +762,70 @@ fn reading_a_long_file_takes_few_requests() {
     }
     let n = disk.state().reads;
     assert!(n < 40, "{n} requests for 512 blocks");
+}
+
+#[test]
+fn opaque_directories() {
+    let (disk, fs) = fresh(1024);
+    let d = fs.mkdir(ROOT, b"d", 0o755, 0, 0).unwrap();
+    let f = fs.create(ROOT, b"f", 0o644, 0, 0, 0).unwrap();
+    let opaque = |on| SetAttr { opaque: Some(on), ..Default::default() };
+    assert!(!fs.attr(d).unwrap().opaque);
+    fs.set_attr(d, &opaque(true)).unwrap();
+    fs.set_attr(f, &opaque(true)).unwrap();
+    // It does not show in the mode, and a new mode does not end it.
+    fs.set_attr(d, &SetAttr { mode: Some(0o1700), ..Default::default() }).unwrap();
+    let a = fs.attr(d).unwrap();
+    assert_eq!((a.mode, a.opaque), (0o041700, true));
+    assert!(!fs.attr(f).unwrap().opaque, "only directories can be");
+    fs.unmount().unwrap();
+    let (_, fs, _) = remount(disk.image());
+    assert!(fs.attr(d).unwrap().opaque);
+    fs.set_attr(d, &opaque(false)).unwrap();
+    assert_eq!(fs.attr(d).unwrap().mode, 0o041700);
+    assert!(!fs.attr(d).unwrap().opaque);
+}
+
+/// The inode table's first block, as the superblock says.
+fn table_start(image: &Image) -> usize {
+    u32::from_le_bytes(image[0][36..40].try_into().unwrap()) as usize
+}
+
+#[test]
+fn a_mount_knows_which_inodes_were_never_used() {
+    let (disk, fs) = fresh(4096);
+    let made: Vec<_> = (0..100).map(|i| fs.create(ROOT, format!("{i}").as_bytes(), 0, 0, 0, 0).unwrap()).collect();
+    // A block of the table in which nothing is in use any more, but was.
+    (15..31).for_each(|i| fs.unlink(ROOT, format!("{i}").as_bytes()).unwrap());
+    let free = fs.statfs().free_inodes;
+    fs.unmount().unwrap();
+    let (disk2, fs2, _) = remount(disk.image());
+    assert_eq!(fs2.statfs().free_inodes, free);
+    checked(&fs2, &disk2);
+    assert_eq!(fs2.create(ROOT, b"new", 0, 0, 0, 0).unwrap(), made[15]);
+}
+
+#[test]
+fn a_lost_block_of_inodes_does_not_take_the_others_with_it() {
+    let (disk, fs) = fresh(4096);
+    let made: Vec<_> = (0..200).map(|i| fs.create(ROOT, format!("{i}").as_bytes(), 0, 0, 0, 0).unwrap()).collect();
+    fs.unmount().unwrap();
+    let mut image = disk.image();
+    let lost = table_start(&image) + 3;
+    image[lost] = std::sync::Arc::new([0; BLOCK]);
+    let (_, fs, _) = remount(image);
+    for ino in made {
+        assert_eq!(fs.attr(ino).is_ok(), !(49..65).contains(&ino), "inode {ino}");
+    }
+    assert_eq!(fs.create(ROOT, b"new", 0, 0, 0, 0).unwrap(), 49);
+    assert!(fs.create(ROOT, b"another", 0, 0, 0, 0).unwrap() < 65);
+}
+
+#[test]
+fn a_blank_disk_needs_no_zeros() {
+    let disk = SimDisk::new(4096);
+    format::<Mem, _>(&disk, &Format { blank: true, ..Default::default() }).unwrap();
+    let (fs, _) = TestFs::mount(disk.clone(), PLENTY).unwrap();
+    fs.create(ROOT, b"f", 0, 0, 0, 0).unwrap();
+    checked(&fs, &disk);
 }

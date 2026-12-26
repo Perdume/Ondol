@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""The bundle of the model: ./mkdist --out DIR [--linux] [--windows], as docs/CONTRACT_V5.md has it.
+
+The system is an ext4 with the kernel of refs/linux, busybox, sqlite3, tcc, and python3, git, mupdf and Pillow from Alpine
+($ONDOL_MODEL_APK, by default /tmp/v5/apk: python3 tests/cdr_packages.py /tmp/v5/apk mupdf-tools py3-pillow python3).
+ONDOL_MODEL_BROKEN is a comma-separated list of what is to be wrong; tests/v5/sabotage.py knows them all.
+"""
+import argparse
+import os
+import posixpath
+import shutil
+import subprocess
+import sys
+import tarfile
+import io
+import json
+import tempfile
+import zipfile
+
+MODEL = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(MODEL)))
+sys.path.insert(0, os.path.join(REPO, "targets_v3"))
+sys.dont_write_bytecode = True
+import assets  # noqa: E402
+
+REF = os.environ.get("ONDOL_REF_CACHE", "/root/.cache/ondol-ref")
+APK = os.environ.get("ONDOL_MODEL_APK", "/tmp/v5/apk")
+CACHE = os.environ.get("ONDOL_MODEL_CACHE", "/tmp/v5/model")
+BROKEN = os.environ.get("ONDOL_MODEL_BROKEN", "")
+ENGINE = os.path.join(CACHE, "engine/ondol")
+WRAPPER = r"""
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <unistd.h>
+extern const char script[], script_end[];
+__asm__(".section .rodata\nscript: .incbin \"host.py\"\nscript_end: .byte 0\n.previous");
+int main(int c, char **v) {
+    char self[4096], name[64], **a = calloc(c + 4, sizeof *a);
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n < 0) return 1;
+    self[n] = 0;
+    setenv("ONDOL_EXE", self, 1);
+    int fd = memfd_create("ondol", 0);
+    for (const char *p = script; p < script_end; ) { ssize_t w = write(fd, p, script_end - p); if (w <= 0) return 1; p += w; }
+    snprintf(name, sizeof name, "/proc/self/fd/%d", fd);
+    a[0] = "python3", a[1] = "-I", a[2] = "-B", a[3] = name;
+    for (int i = 1; i <= c; i++) a[i + 3] = v[i];
+    execv(PYTHON, a);
+    return 1;
+}
+"""
+STUB = r"""
+#include <windows.h>
+#include <shellapi.h>
+#include <winternl.h>
+int main(void) {
+    BY_HANDLE_FILE_INFORMATION i; HANDLE h; OBJECT_ATTRIBUTES o; IO_STATUS_BLOCK s; UNICODE_STRING u; wchar_t w[9];
+    InitializeObjectAttributes(&o, &u, 0, 0, 0);
+    NtCreateFile(&h, 0, &o, &s, 0, 0, 0, 0, 0, 0, 0);
+    GetFileInformationByHandle(CreateNamedPipeW(L"x", 0, 0, 1, 0, 0, 0, 0), &i);
+    SetFileInformationByHandle(h, 21, w, CompareStringOrdinal(w, GetFinalPathNameByHandleW(h, w, 9, 0), w, 9, 1));
+    DragAcceptFiles(GetForegroundWindow(), 1);
+    return StretchDIBits(GetDC(0), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+"""
+
+
+def script(name):
+    with open(os.path.join(MODEL, name)) as f:
+        return f.read().replace("@BROKEN@", BROKEN).replace("@ENGINE@", ENGINE).replace("@PATH@", os.environ["PATH"])
+
+
+def engine():
+    """The machine that needs no QEMU (machine.c)."""
+    os.makedirs(os.path.dirname(ENGINE), exist_ok=True)
+    library = os.path.join(os.path.dirname(ENGINE), "machine.so")
+    new = "%s.%d" % (library, os.getpid())
+    subprocess.run(["gcc", "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", "-o", new, MODEL + "/machine.c"], check=True)
+    os.rename(new, library)
+    if not os.path.exists(ENGINE):
+        new = "%s.%d" % (ENGINE, os.getpid())
+        shutil.copy(shutil.which("qemu-system-x86_64"), new)
+        os.rename(new, ENGINE)
+
+
+def system(top):
+    """Everything in base.img but the programs of the model themselves."""
+    links = {}
+    for folder in (os.path.join(REPO, "targets_v3/apk"), APK):
+        for name in sorted(os.listdir(folder)):
+            if name.startswith(("redis", "python3-tests")):
+                continue
+            with tarfile.open(fileobj=io.BytesIO(assets.members(os.path.join(folder, name))[2][1])) as tar:
+                for m in tar:
+                    if not assets.wanted(m.name):
+                        continue
+                    p = os.path.join(top, m.name)
+                    if m.issym():
+                        links["/" + m.name] = m.linkname
+                    elif m.isreg() and not os.path.lexists(p):
+                        os.makedirs(os.path.dirname(p), exist_ok=True)
+                        with open(p, "wb") as f:
+                            f.write(tar.extractfile(m).read())
+                        os.chmod(p, m.mode)
+    for name, target in links.items():
+        p = top + name
+        if not os.path.lexists(p) and os.path.exists(top + posixpath.normpath(posixpath.join(posixpath.dirname(name), target))):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            os.symlink(target, p)
+    for d in "bin sbin dev proc sys run tmp data etc root mnt/host var opt quarantine lib/modules home usr/local/bin".split():
+        os.makedirs(os.path.join(top, d), exist_ok=True)
+    for source, target in (("targets/busybox", "bin/busybox"), ("targets/sqlite3", "bin/sqlite3"), ("targets_v2/tcc/stage1_tcc", "bin/tcc")):
+        shutil.copy(os.path.join(REPO, source), os.path.join(top, target))
+        os.chmod(os.path.join(top, target), 0o755)
+    tcc = os.path.join(REPO, "targets_v2/tcc")
+    with open(tcc + "/build.json") as f:
+        for guest, source in json.load(f)["guest_files"].items():
+            if not guest.startswith("/usr/src/"):
+                os.makedirs(os.path.dirname(top + guest), exist_ok=True)
+                shutil.copyfile(os.path.join(tcc, source), top + guest)
+    for a in subprocess.run([top + "/bin/busybox", "--list"], stdout=subprocess.PIPE, check=True).stdout.decode().split():
+        if not any(os.path.lexists(os.path.join(top, d, a)) for d in ("bin", "sbin", "usr/bin")):
+            os.symlink("busybox", os.path.join(top, "bin", a))
+    if not os.path.lexists(top + "/bin/python3"):
+        os.symlink("/usr/bin/python3", top + "/bin/python3")
+    # Without them every start of Python takes seconds.
+    subprocess.run(["chroot", top, "/usr/bin/python3", "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash", "/usr/lib/python3.14"], check=True)
+    kernel = next(n for n in os.listdir(REF) if n.startswith("modules-"))
+    shutil.copy(os.path.join(REF, kernel, "overlay.ko"), top + "/lib/modules/overlay.ko")
+    for name, text in (("passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534::/:/bin/false\n"), ("group", "root:x:0:\nnobody:x:65534:\n")):
+        with open(top + "/etc/" + name, "w") as f:
+            f.write(text)
+
+
+def base(out):
+    """The system takes a while and is always the same; only the model's own programs are put into it anew."""
+    os.makedirs(CACHE, exist_ok=True)
+    plain = os.path.join(CACHE, "base.img")
+    if not os.path.exists(plain):
+        with tempfile.TemporaryDirectory(dir=CACHE) as top:
+            os.chmod(top, 0o755)
+            system(top)
+            subprocess.run(["mke2fs", "-q", "-F", "-t", "ext4", "-O", "^has_journal", "-E", "root_owner=0:0", "-d", top, plain + ".new", "280m"], check=True)
+        os.rename(plain + ".new", plain)
+    shutil.copyfile(plain, out)
+    with tempfile.TemporaryDirectory(dir=CACHE) as d:
+        commands = "cd /sbin\n"
+        for source, target in (("agent.py", "agent"), ("cdr.py", "ondol-cdr")):
+            with open(os.path.join(d, target), "w") as f:
+                f.write(script(source))
+            commands += "write %s/%s %s\nset_inode_field %s mode 0100755\n" % (d, target, target, target)
+        r = subprocess.run(["debugfs", "-w", "-f", "/dev/stdin", out], input=commands.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if r.returncode or b"rror" in r.stdout:
+            raise SystemExit(r.stdout.decode())
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="dist")
+    ap.add_argument("--linux", action="store_true")
+    ap.add_argument("--windows", action="store_true")
+    args = ap.parse_args()
+    linux, windows = os.path.join(args.out, "ondol-linux"), os.path.join(args.out, "ondol-win64")
+    both = args.windows or not args.linux       # the one for Windows needs the other
+    for top in (linux, windows) if both else (linux,):
+        if os.path.isdir(top):
+            shutil.rmtree(top)
+        for d in ("kernel", "data"):
+            os.makedirs(os.path.join(top, d))
+    os.makedirs(CACHE, exist_ok=True)
+    engine()
+    with tempfile.TemporaryDirectory(dir=CACHE) as d:
+        for name, text in (("w.c", WRAPPER), ("host.py", script("host.py")), ("s.c", STUB)):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(text)
+        subprocess.run(["gcc", "-static", "-O1", "-s", "-DPYTHON=\"%s\"" % sys.executable, "-o", os.path.abspath(linux) + "/ondol", "w.c"], check=True, cwd=d)
+        extra = ["-Wl,--disable-dynamicbase"] if "noaslr" in BROKEN else []
+        if both:
+            subprocess.run(["x86_64-w64-mingw32-gcc", "-O1", "-s", *extra, "-o", os.path.abspath(windows) + "/ondol.exe", "s.c", "-lntdll", "-lgdi32", "-lshell32"], check=True, cwd=d)
+    kernel = next(n for n in os.listdir(REF) if n.startswith("vmlinuz-"))
+    shutil.copyfile(os.path.join(REF, kernel), linux + "/kernel/ondol.elf")
+    base(linux + "/data/base.img")
+    if not both:
+        return
+    for n in ("kernel/ondol.elf", "data/base.img"):
+        shutil.copyfile(os.path.join(linux, n), os.path.join(windows, n))
+    source = os.path.join(REPO, "targets_v5/windows")
+    shutil.copyfile(source + "/verify_windows_g17w.ps1", windows + "/verify_windows_g17w.ps1")
+    subprocess.run(["sh", source + "/build.sh", os.path.abspath(windows) + "/g17w_attack.exe"], check=True)
+    for name, text in (("README_WINDOWS.txt", "가상화 없이, 내장 엔진. QEMU runtime\\qemu setup-qemu-portable.ps1 drop --ui verify_windows_g17w.ps1"), ("setup-qemu-portable.ps1", "Get-FileHash " + "0" * 64)):
+        with open(os.path.join(windows, name), "w", encoding="utf-8-sig") as f:
+            f.write(text)
+    if "extradll" in BROKEN:
+        open(windows + "/zlib1.dll", "w").close()
+    for word, name in (("othertool", "g17w_attack.exe"), ("otherscript", "verify_windows_g17w.ps1"), ("otherkernel", "kernel/ondol.elf")):
+        if word in BROKEN:
+            with open(os.path.join(windows, name), "ab") as f:
+                f.write(b"\n")
+    archive = os.path.join(args.out, "ondol-win64-portable.zip")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        for folder, _, files in os.walk(windows):
+            for n in sorted(files):
+                p = os.path.join(folder, n)
+                z.write(p, os.path.relpath(p, windows))
+
+
+main()

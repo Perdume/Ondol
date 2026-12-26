@@ -78,7 +78,7 @@ impl Pieces<'_> {
 /// What has to go when a file keeps only its first blocks.
 #[derive(Default)]
 pub(crate) struct Cut {
-    keep: u64,
+    pub keep: u64,
     free: Vec<u32>,
     /// Pointer blocks that stay, and the slot from which they are cleared.
     clear: Vec<(u32, usize)>,

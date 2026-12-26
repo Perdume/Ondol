@@ -9,7 +9,7 @@ v2: 검증기·디스크 스레드의 제안을 보고 `-debugcon`, faulttest `p
 | 항목 | 결정 |
 |---|---|
 | 아키텍처 | x86_64, `qemu-system-x86_64` (Ubuntu 24.04의 8.2.2, KVM 없음 → TCG) |
-| 커널 언어 | Rust stable 1.97, 타깃 `x86_64-unknown-none`, `core`/`alloc`만. 외부 크레이트 0개. 부트로더는 NASM |
+| 커널 언어 | Rust stable 1.97, 타깃 `x86_64-unknown-none`, `core`/`alloc`만. 외부 크레이트는 TCP에 쓰는 무수정 smoltcp와 그 의존성뿐이고 `vendor/`에 넣어 둠(v3부터, Revision 3.0의 요구). 부트로더는 NASM |
 | 부팅 | 디스크 이미지 하나. BIOS가 MBR을 읽음 → 자체 부트로더 → 커널. `-kernel` 안 씀 |
 | 디스크 | 그 이미지 하나가 virtio-blk 디스크이자 영속 루트 파일시스템 |
 | 저장소 | `Perdume/temp-works`의 `apps/ondol/`. 총괄 가지 `claude/project-thread-ugkn0x`. 각자 자기 가지에 올리고 총괄이 합침. PR은 총괄이 하나만 냄 |

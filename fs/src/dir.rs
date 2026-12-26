@@ -2,7 +2,9 @@
 //! what [`Fs::ticket`] and [`Fs::settle`] are for.
 
 use crate::cache::{Core, Kind, Step, Stop};
+use crate::file::Cut;
 use crate::fs::Fs;
+use crate::hints::Hints;
 use crate::layout::*;
 use crate::types::*;
 use alloc::vec::Vec;
@@ -14,6 +16,8 @@ const PAGE: u64 = BLOCK as u64;
 struct Found {
     ino: Ino,
     kind: u8,
+    /// Which block of the directory it is in, and where that is.
+    idx: u64,
     block: u32,
     slot: usize,
 }
@@ -21,14 +25,15 @@ struct Found {
 /// Where a new name goes: a free slot, or a new block at the end.
 #[derive(Clone, Copy)]
 enum Room {
-    Slot(u32, usize),
+    /// Which block of the directory it is in, where that is, and the slot.
+    Slot(u64, u32, usize),
     Grow,
 }
 
 /// The last user of a file, and what must be freed with it.
 struct Doomed {
     ino: Ino,
-    cut: crate::file::Cut,
+    cut: Cut,
 }
 
 fn is_dot(name: &[u8]) -> bool {
@@ -60,16 +65,40 @@ impl<P: Page> Core<P> {
 
     /// Looks for a name, noting on the way where a new one could go.
     fn search(&mut self, ino: Ino, n: &Inode, name: &[u8]) -> Step<(Option<Found>, Room)> {
+        let mut maybe = Vec::new();
+        if let Some(free) = self.hints.look(ino, n.span(), name, &mut maybe) {
+            for at in maybe {
+                let (idx, i) = ((at / SLOTS) as u64, at % SLOTS);
+                let (block, p) = self.dir_page(ino, n, idx)?;
+                if let Some((t, kind, have)) = slot(p.bytes(), i)
+                    && have == name
+                {
+                    return Ok((Some(Found { ino: t, kind, idx, block, slot: i }), Room::Grow));
+                }
+            }
+            let Some(at) = free else { return Ok((None, Room::Grow)) };
+            let (idx, i) = ((at / SLOTS) as u64, at % SLOTS);
+            let (block, _) = self.dir_page(ino, n, idx)?;
+            return Ok((None, Room::Slot(idx, block, i)));
+        }
         let mut room = Room::Grow;
+        let mut sheet = if Hints::wants(n.span()) { Hints::sheet(n.span()) } else { None };
         for idx in 0..n.span() {
             let (block, p) = self.dir_page(ino, n, idx)?;
             for i in 0..SLOTS {
-                match slot(p.bytes(), i) {
-                    Some((t, kind, have)) if have == name => return Ok((Some(Found { ino: t, kind, block, slot: i }), room)),
-                    None if matches!(room, Room::Grow) => room = Room::Slot(block, i),
+                let s = slot(p.bytes(), i);
+                if let Some(sheet) = &mut sheet {
+                    Hints::note(sheet, s.map(|s| s.2));
+                }
+                match s {
+                    Some((t, kind, have)) if have == name => return Ok((Some(Found { ino: t, kind, idx, block, slot: i }), room)),
+                    None if matches!(room, Room::Grow) => room = Room::Slot(idx, block, i),
                     _ => {}
                 }
             }
+        }
+        if let Some(sheet) = sheet {
+            self.hints.learn(ino, sheet);
         }
         Ok((None, room))
     }
@@ -111,24 +140,55 @@ impl<P: Page> Core<P> {
     /// Adds a name and brings the directory's times up to date.
     fn add_name(&mut self, dir: Ino, room: Room, name: &[u8], ino: Ino, kind: u8, now: i64) -> Step {
         let mut n = self.inode(dir)?;
-        let (b, i) = match room {
-            Room::Slot(b, i) => (b, i),
+        let (idx, b, i) = match room {
+            Room::Slot(idx, b, i) => (idx, b, i),
             Room::Grow => {
                 let idx = n.span();
                 let (b, _) = self.fill_hole(&mut n, idx)?;
                 n.size += PAGE;
-                (b, 0)
+                (idx, b, 0)
             }
         };
+        self.hints.set(dir, idx as usize * SLOTS + i, Some(name));
         self.modify(b, |d| set_slot(dir, d, i, Some((ino, kind, name))))?;
         n.mtime = now;
         n.ctime = now;
         self.put_inode(dir, &n)
     }
 
-    fn remove_name(&mut self, dir: Ino, f: Found, now: i64) -> Step {
-        self.modify(f.block, |d| set_slot(dir, d, f.slot, None))?;
-        self.touch(dir, now)
+    /// Finds the blocks at the end of a directory that have no names once `f` is gone. `filled` is a block
+    /// that gets another name.
+    fn plan_trim(&mut self, dir: Ino, f: Found, filled: Option<u32>) -> Step<Option<Cut>> {
+        let n = self.dir(dir)?;
+        if f.idx + 1 != n.span() {
+            return Ok(None);
+        }
+        let mut keep = n.span();
+        while keep > 0 {
+            let (b, p) = self.dir_page(dir, &n, keep - 1)?;
+            let stays = |i| !(b == f.block && i == f.slot) && slot(p.bytes(), i).is_some();
+            if filled == Some(b) || (0..SLOTS).any(stays) {
+                break;
+            }
+            keep -= 1;
+        }
+        if keep == n.span() { Ok(None) } else { self.plan_cut(&n, keep).map(Some) }
+    }
+
+    /// Removes a name, along with the blocks that `plan_trim` has found.
+    fn remove_name(&mut self, dir: Ino, f: Found, trim: Option<Cut>, now: i64) -> Step {
+        let Some(c) = trim else {
+            self.hints.set(dir, f.idx as usize * SLOTS + f.slot, None);
+            self.modify(f.block, |d| set_slot(dir, d, f.slot, None))?;
+            return self.touch(dir, now);
+        };
+        let mut n = self.inode(dir)?;
+        self.apply_cut(&mut n, &c)?;
+        n.size = c.keep * PAGE;
+        self.hints.cut(dir, c.keep);
+        n.mtime = now;
+        n.ctime = now;
+        self.put_inode(dir, &n)
     }
 
     fn touch(&mut self, dir: Ino, now: i64) -> Step {
@@ -320,6 +380,7 @@ impl<P: Page> Core<P> {
         if n.blocks != 0 {
             return Err(Errno::EIO.into());
         }
+        self.hints.forget(d.ino);
         self.put_inode(d.ino, &Inode { generation: n.generation, ..Inode::FREE })?;
         self.give_inode(d.ino);
         Ok(())
@@ -345,9 +406,10 @@ impl<P: Page> Core<P> {
             return Err(Errno::EISDIR.into());
         }
         let doomed = self.plan_drop(f.ino, &n, 1)?;
+        let trim = self.plan_trim(dir, f, None)?;
         let now = (self.now)();
         self.apply(|core| {
-            core.remove_name(dir, f, now)?;
+            core.remove_name(dir, f, trim, now)?;
             match &doomed {
                 Some(d) => core.bury(d),
                 None => core.change(f.ino, |n| {
@@ -386,9 +448,10 @@ impl<P: Page> Core<P> {
             return Err(Errno::ENOTEMPTY.into());
         }
         let doomed = self.plan_drop(f.ino, &n, 2)?;
+        let trim = self.plan_trim(dir, f, None)?;
         let now = (self.now)();
         self.apply(|core| {
-            core.remove_name(dir, f, now)?;
+            core.remove_name(dir, f, trim, now)?;
             core.change(dir, |d| d.nlink -= 1)?;
             match &doomed {
                 Some(d) => core.bury(d),
@@ -465,6 +528,12 @@ impl<P: Page> Core<P> {
         {
             return Err(Errno::ENOSPC.into());
         }
+        let trim = match room {
+            _ if swap => None,
+            Some((_, Room::Grow)) if old_dir == new_dir => None,
+            Some((_, Room::Slot(_, b, _))) => self.plan_trim(old_dir, src, Some(b))?,
+            _ => self.plan_trim(old_dir, src, None)?,
+        };
         let now = (self.now)();
         self.apply(|core| {
             match (dst, &room) {
@@ -472,9 +541,13 @@ impl<P: Page> Core<P> {
                 (None, Some((_, room))) => core.add_name(new_dir, *room, new, src.ino, src.kind, now)?,
                 (None, None) => return Err(Errno::EIO.into()),
             }
-            let back = dst.filter(|_| swap).map(|d| (d.ino, d.kind, old));
-            core.modify(src.block, |b| set_slot(old_dir, b, src.slot, back))?;
-            core.touch(old_dir, now)?;
+            match dst.filter(|_| swap) {
+                Some(d) => {
+                    core.modify(src.block, |b| set_slot(old_dir, b, src.slot, Some((d.ino, d.kind, old))))?;
+                    core.touch(old_dir, now)?;
+                }
+                None => core.remove_name(old_dir, src, trim, now)?,
+            }
             core.touch(new_dir, now)?;
             core.change(src.ino, |n| {
                 n.ctime = now;

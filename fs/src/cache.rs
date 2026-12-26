@@ -9,6 +9,7 @@
 
 use crate::crc::Sum;
 use crate::fs::{Fs, State};
+use crate::hints::Hints;
 use crate::layout::*;
 use crate::log::{Log, Logged, Mapped, Txn};
 use crate::types::*;
@@ -135,6 +136,7 @@ pub(crate) struct Core<P> {
     pub removing: u32,
     /// Files read lately and the page expected next.
     pub readers: [(Ino, u64); 8],
+    pub hints: Hints,
 }
 
 /// Clears part of a page that programs may have mapped.
@@ -186,6 +188,7 @@ impl<P: Page> Core<P> {
             free_inodes: alloc::vec![0; geo.inodes.div_ceil(64) as usize],
             users: BTreeMap::new(),
             leaving: Vec::new(),
+            hints: Hints::new(),
             removing: 0,
             readers: [(0, 0); 8],
         }
@@ -523,14 +526,20 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
         core.cache.iter().filter(|(b, e)| !core.is_spare_copy(**b, e)).count()
     }
 
-    /// Gives back up to `pages` clean frames, writing dirty ones home if that is not enough.
-    /// Says how many were freed.
+    /// Gives back up to `pages` clean frames, and says how many. Never waits for the disk. The second answer:
+    /// would there be more after a `checkpoint`?
+    pub fn give_back(&self, pages: usize) -> (usize, bool) {
+        let mut core = self.core.lock();
+        (core.evict(pages, usize::MAX), core.has_unwritten())
+    }
+
+    /// `give_back`, writing dirty pages home if that is not enough.
     pub fn shrink(&self, pages: usize) -> usize {
-        let freed = self.core.lock().evict(pages, usize::MAX);
-        if freed >= pages || !self.core.lock().has_unwritten() || self.checkpoint().is_err() {
+        let (freed, more) = self.give_back(pages);
+        if freed >= pages || !more || self.checkpoint().is_err() {
             return freed;
         }
-        freed + self.core.lock().evict(pages - freed, usize::MAX)
+        freed + self.give_back(pages - freed).0
     }
 }
 

@@ -17,6 +17,8 @@ pub struct Format {
     pub journal: Option<u32>,
     /// Number of inodes. Chosen from the disk size when `None`.
     pub inodes: Option<u32>,
+    /// The disk reads as zeros all over, so that nobody has to write them.
+    pub blank: bool,
 }
 
 /// What mounting had to repair.
@@ -33,7 +35,7 @@ pub struct Recovery {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum State {
     Good,
-    /// Unmounted. Reading still works.
+    /// Unmounted, or mounted for reading only. Reading still works.
     Closed,
     /// Something could not be written. What is on the disk is the last good state, so nothing
     /// more may be written and nothing more may be called permanent.
@@ -59,7 +61,8 @@ pub fn format<P: Page, D: Disk<P>>(disk: &D, options: &Format) -> Res {
     disk.write(&[(0, zero.clone()), (g.blocks as u64 - 1, zero.clone())])?;
     disk.flush()?;
 
-    for start in (g.table_start..g.data_start).step_by(256) {
+    let table = if options.blank { g.data_start } else { g.table_start };
+    for start in (table..g.data_start).step_by(256) {
         let run: Vec<_> = (start..g.data_start.min(start + 256)).map(|b| (b as u64, zero.clone())).collect();
         disk.write(&run)?;
     }
@@ -100,6 +103,16 @@ pub fn format<P: Page, D: Disk<P>>(disk: &D, options: &Format) -> Res {
 impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
     /// Mounts, replaying the log first. `EINVAL` means that there is no filesystem.
     pub fn mount(disk: D, limits: Limits) -> Res<(Self, Recovery)> {
+        Self::open_disk(disk, limits, false)
+    }
+
+    /// The same without ever writing to the disk. Every change fails with EROFS, and so does this if the
+    /// log has something that is not at home yet.
+    pub fn mount_read_only(disk: D, limits: Limits) -> Res<(Self, Recovery)> {
+        Self::open_disk(disk, limits, true)
+    }
+
+    fn open_disk(disk: D, limits: Limits, read_only: bool) -> Res<(Self, Recovery)> {
         let size = disk.blocks();
         if size < MIN_BLOCKS {
             return Err(Errno::EINVAL);
@@ -111,11 +124,11 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
             geo = geo.or(Geometry::decode(sb.bytes(), size));
         }
         let geo = geo.ok_or(Errno::EINVAL)?;
-        let (log, mut report) = recover(&disk, &geo)?;
+        let (log, mut report) = recover(&disk, &geo, read_only)?;
         let mut core = Core::new(geo, log, limits, H::now);
         let orphans = scan_inodes(&disk, &mut core)?;
         let buffers = Buffers::new(core.most)?;
-        let fs = Fs { disk, core: H::Lock::new(core), progress: H::Event::new(), buffers };
+        let fs: Self = Fs { disk, core: H::Lock::new(core), progress: H::Event::new(), buffers };
         for i in 0..geo.map_len {
             fs.run(|core| {
                 let p: H::Page = core.load_run(geo.map_start + i, geo.map_len - i, Kind::Plain)?;
@@ -124,15 +137,24 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
                 Ok(())
             })?;
         }
-        for ino in orphans {
-            fs.run(|core| core.remove_orphan(ino))?;
-            report.orphans += 1;
+        if read_only {
+            fs.core.lock().state = State::Closed;
+        } else {
+            for ino in orphans {
+                fs.run(|core| core.remove_orphan(ino))?;
+                report.orphans += 1;
+            }
+            fs.sync()?;
         }
-        fs.sync()?;
         if !fs.attr(ROOT).is_ok_and(|a| a.mode & S_IFMT == S_IFDIR) {
             return Err(Errno::EIO);
         }
         Ok((fs, report))
+    }
+
+    /// What it is on.
+    pub fn disk(&self) -> &D {
+        &self.disk
     }
 
     /// The attributes of an inode.
@@ -140,7 +162,7 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
         let n = self.run(|core| core.inode(ino))?;
         Ok(Attr {
             ino,
-            mode: n.mode,
+            mode: n.mode & !OPAQUE,
             nlink: n.nlink,
             uid: n.uid,
             gid: n.gid,
@@ -151,6 +173,7 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
             mtime: n.mtime,
             ctime: n.ctime,
             generation: n.generation,
+            opaque: n.mode & OPAQUE != 0,
         })
     }
 
@@ -160,7 +183,10 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
             core.begin(1, 0)?;
             let mut n = core.inode(ino)?;
             if let Some(mode) = set.mode {
-                n.mode = n.kind() | mode & 0o7777;
+                n.mode = n.mode & (S_IFMT | OPAQUE) | mode & 0o7777;
+            }
+            if let Some(opaque) = set.opaque.filter(|_| n.is_dir()) {
+                n.mode = n.mode & !OPAQUE | if opaque { OPAQUE } else { 0 };
             }
             n.uid = set.uid.unwrap_or(n.uid);
             n.gid = set.gid.unwrap_or(n.gid);
@@ -233,7 +259,7 @@ impl<H: Host, D: Disk<H::Page>> Fs<H, D> {
     }
 }
 
-/// Reads the whole inode table once. Notes the free ones and gives those without a name.
+/// Reads the inode table once, as far as it has ever been used. Notes the free ones and gives those without a name.
 fn scan_inodes<P: Page, D: Disk<P>>(disk: &D, core: &mut Core<P>) -> Res<Vec<Ino>> {
     let g = core.geo;
     let mut orphans = Vec::new();
@@ -241,11 +267,19 @@ fn scan_inodes<P: Page, D: Disk<P>>(disk: &D, core: &mut Core<P>) -> Res<Vec<Ino
     for _ in 0..g.table_len.min(32) {
         pages.push(P::zeroed().ok_or(Errno::ENOMEM)?);
     }
+    let mut looked = false;
     for start in (0..g.table_len).step_by(pages.len()) {
         let run = pages.len().min((g.table_len - start) as usize);
         disk.read((g.table_start + start) as u64, &pages[..run])?;
         for (p, block) in pages.iter().zip(start..).take(run) {
             let first = block * INODES_PER_BLOCK + 1;
+            if !looked && is_blank(p) {
+                looked = true;
+                if is_unused_from(disk, &g, block)? {
+                    (first..=g.inodes).for_each(|ino| core.give_inode(ino));
+                    return Ok(orphans);
+                }
+            }
             if !table_block_ok(first, p.bytes()) {
                 return Err(Errno::EIO);
             }
@@ -259,4 +293,24 @@ fn scan_inodes<P: Page, D: Disk<P>>(disk: &D, core: &mut Core<P>) -> Res<Vec<Ino
         }
     }
     Ok(orphans)
+}
+
+fn is_blank<P: Page>(p: &P) -> bool {
+    p.bytes().iter().all(|b| *b == 0)
+}
+
+/// Whether no block of the table has ever been used from this one on, which is blank itself. That follows from it: a
+/// new file gets the lowest free number, and what is left of a removed one is never blank. But a disk that has lost a
+/// block must not lose all files behind it as well, so some of the others are looked at.
+fn is_unused_from<P: Page, D: Disk<P>>(disk: &D, g: &Geometry, block: u32) -> Res<bool> {
+    let p = P::zeroed().ok_or(Errno::ENOMEM)?;
+    let mut step = 1;
+    while step < g.table_len - block {
+        disk.read((g.table_start + block + step) as u64, core::slice::from_ref(&p))?;
+        if !is_blank(&p) {
+            return Ok(false);
+        }
+        step *= 2;
+    }
+    Ok(true)
 }

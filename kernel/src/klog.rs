@@ -95,7 +95,7 @@ pub fn tick() {
 
 /// `syslog(2)`. Everybody may read; the rest is for root.
 pub fn syslog(action: u32, buf: u64, len: i32) -> Res<u64> {
-    if !matches!(action, 3 | 10) && crate::proc::current().cred().euid != 0 {
+    if !matches!(action, 3 | 10) && !crate::proc::rules_machine() {
         return Err(Errno::EPERM);
     }
     // What goes to the program is copied twice: it must be one piece of the log, and user memory

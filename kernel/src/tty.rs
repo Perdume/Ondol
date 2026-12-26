@@ -1,13 +1,19 @@
-//! The terminal on the serial line: line editing, echo, control characters, job control.
+//! Terminals, on the serial line and in pairs (`pty`): line editing, echo, control characters, job
+//! control.
 //!
-//! There is one terminal, so the session it controls and its foreground group are simply part of
-//! its state, behind one lock.  Input is processed and echoed right in the UART interrupt, which
+//! The session that a terminal controls and its foreground group are part of its state, behind one
+//! lock.  Input from the serial line is processed and echoed right in the UART interrupt, which
 //! never comes while its CPU holds a lock.  Signals and wake-ups go out after the lock is
 //! released: finding out who is meant needs the process tables, whose lock comes first.
 
+#[path = "tty/pty.rs"] // tests/sync includes this file from elsewhere
+pub mod pty;
+
 use alloc::boxed::Box;
+use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
+use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::arch::{now_ns, uart_write};
@@ -17,14 +23,12 @@ use crate::mm::user::{Pinned, Uio};
 use crate::proc::signal::{self, SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH, SigInfo};
 use crate::proc::{self, Process, current};
 use crate::sched::{self, POLL, Wake};
-use crate::sync::{KCell, WaitQueue};
+use crate::sync::{KCell, Once, WaitQueue};
 use crate::vfs::abi::*;
 use crate::vfs::{File, Stat, Status};
 
 const MAJOR: u32 = 4;
 const MINOR: u32 = 64;
-/// Device number of the terminal, for /proc/PID/stat.
-pub const DEV_NR: i32 = makedev(MAJOR, MINOR) as i32;
 
 // --- termios --------------------------------------------------------------------------------
 
@@ -253,7 +257,18 @@ impl Input {
     }
 }
 
+/// Where the output of a terminal goes.
+enum Sink {
+    Serial,
+    /// To whoever reads the other end of a pair.
+    Master(VecDeque<u8>),
+}
+
+/// How much output waits for the reader of the other end.
+const OUTPUT_SIZE: usize = 64 << 10;
+
 struct Tty {
+    sink: Sink,
     termios: Termios,
     winsize: [u16; 4],
     input: Input,
@@ -278,24 +293,97 @@ struct Tty {
     generation: u32,
 }
 
-static TTY: KCell<Tty> = KCell::new(Tty {
-    termios: Termios::DEFAULT,
-    winsize: [0; 4],
-    input: Input::new(),
-    column: 0,
-    line_start: 0,
-    literal: false,
-    stopped: false,
-    writing: false,
-    out: [0; 256],
-    held: 0,
-    held_from: 0,
-    session: None,
-    foreground: 0,
-    generation: 0,
-});
-static READERS: WaitQueue = WaitQueue::new();
-static WRITERS: WaitQueue = WaitQueue::new();
+/// A terminal as programs see it.
+pub struct Terminal {
+    t: KCell<Tty>,
+    readers: WaitQueue,
+    writers: WaitQueue,
+    /// Grows whenever there is something new, for edge-triggered epoll.
+    news: AtomicU64,
+    /// Device number of the side for programs.
+    dev: u32,
+    pair: Option<pty::Pair>,
+}
+
+/// The one on the serial line.
+static SERIAL: Once<Arc<Terminal>> = Once::new();
+
+pub fn init() {
+    SERIAL.set(Arc::new(Terminal::new(Sink::Serial, makedev(MAJOR, MINOR), None)));
+}
+
+impl Terminal {
+    fn new(sink: Sink, dev: u32, pair: Option<pty::Pair>) -> Terminal {
+        Terminal {
+            t: KCell::new(Tty {
+                sink,
+                termios: Termios::DEFAULT,
+                winsize: [0; 4],
+                input: Input::new(),
+                column: 0,
+                line_start: 0,
+                literal: false,
+                stopped: false,
+                writing: false,
+                out: [0; 256],
+                held: 0,
+                held_from: 0,
+                session: None,
+                foreground: 0,
+                generation: 0,
+            }),
+            readers: WaitQueue::new(),
+            writers: WaitQueue::new(),
+            news: AtomicU64::new(0),
+            dev,
+            pair,
+        }
+    }
+
+    pub fn dev(&self) -> u32 {
+        self.dev
+    }
+
+    pub fn foreground(&self) -> u32 {
+        self.t.with(|t| t.foreground)
+    }
+
+    fn tell_poll(&self) {
+        self.news.fetch_add(NEWS_IN | NEWS_OUT, Relaxed);
+        POLL.wake_all();
+    }
+
+    /// Everything may be different now.
+    fn stir(&self) {
+        self.readers.wake_all();
+        self.writers.wake_all();
+        self.tell_poll();
+    }
+
+    /// Passes on what has been typed.
+    fn input(&self, burst: &[u8]) {
+        let mut out = Consequences::default();
+        let foreground = self.t.with(|t| {
+            burst.iter().for_each(|&c| t.receive(c, &mut out));
+            t.flush();
+            t.foreground
+        });
+        if foreground != 0 {
+            for sig in out.signals.into_iter().filter(|s| *s != 0) {
+                signal::send_group(foreground, SigInfo::kernel(sig));
+            }
+        }
+        if out.readable {
+            self.readers.wake_all();
+        }
+        if out.writable {
+            self.writers.wake_all();
+        }
+        if out.readable || out.writable || self.pair.is_some() {
+            self.tell_poll();
+        }
+    }
+}
 
 fn is_control(c: u8) -> bool {
     c < 32 || c == 127
@@ -332,7 +420,28 @@ impl Tty {
     }
 
     fn flush(&mut self) {
-        uart_write(&self.out[..core::mem::take(&mut self.held)]);
+        let bytes = &self.out[..core::mem::take(&mut self.held)];
+        match &mut self.sink {
+            Sink::Serial => uart_write(bytes),
+            // Writers have made sure that there is room. Only echoes can be too many.
+            Sink::Master(q) => {
+                if q.len() + bytes.len() <= OUTPUT_SIZE + 4096 && q.try_reserve(bytes.len()).is_ok() {
+                    q.extend(bytes);
+                }
+            }
+        }
+    }
+
+    /// How many bytes programs may write now, whatever becomes of them on the way.
+    fn room(&self) -> usize {
+        match &self.sink {
+            Sink::Serial => usize::MAX,
+            Sink::Master(q) => OUTPUT_SIZE.saturating_sub(q.len()) / 8, // a tab may become eight blanks
+        }
+    }
+
+    fn can_write(&self) -> bool {
+        !self.stopped && self.room() > 0
     }
 
     /// Drops what has not been sent off yet.
@@ -584,53 +693,36 @@ impl Tty {
 
 /// Takes bytes from the serial line that have come in one go. Runs in the interrupt.
 pub fn uart_input(burst: &[u8]) {
-    let mut out = Consequences::default();
-    let foreground = TTY.with(|t| {
-        burst.iter().for_each(|&c| t.receive(c, &mut out));
-        t.flush();
-        t.foreground
-    });
-    if foreground != 0 {
-        for sig in out.signals.into_iter().filter(|s| *s != 0) {
-            signal::send_group(foreground, SigInfo::kernel(sig));
-        }
-    }
-    if out.readable {
-        READERS.wake_all();
-    }
-    if out.writable {
-        WRITERS.wake_all();
-    }
-    if out.readable || out.writable {
-        POLL.wake_all();
-    }
+    SERIAL.input(burst);
 }
 
 // --- session and job control ----------------------------------------------------------------
 
-/// Is this the controlling terminal of the process?
-pub fn controls(p: &Process) -> bool {
-    !p.no_tty.load(Relaxed) && TTY.with(|t| t.session) == Some(p.sid())
+/// The terminal that controls this session.
+fn of_session(sid: u32) -> Option<Arc<Terminal>> {
+    let has = |t: &Arc<Terminal>| t.t.with(|t| t.session) == Some(sid);
+    if has(&SERIAL) { Some(SERIAL.clone()) } else { pty::find(has) }
 }
 
-pub fn foreground() -> u32 {
-    TTY.with(|t| t.foreground)
+/// The controlling terminal of a process.
+pub fn of(p: &Process) -> Option<Arc<Terminal>> {
+    if p.no_tty.load(Relaxed) { None } else { of_session(p.sid()) }
 }
 
-/// The leader of a session has ended. If this was its terminal, it hangs up: the foreground job
-/// hears about it, and what is still open belongs to the past.
+/// The leader of a session has ended. If it had a terminal, that hangs up: the foreground job hears
+/// about it, and on the serial line, where the next session begins, what is still open belongs to
+/// the past. The other end of a pair decides for itself.
 pub fn session_ended(sid: u32) {
-    let foreground = TTY.with(|t| {
+    let Some(term) = of_session(sid) else { return };
+    let foreground = term.t.with(|t| {
         let foreground = t.release(sid)?;
-        t.generation += 1;
-        t.input.clear();
-        t.stopped = false;
+        if matches!(t.sink, Sink::Serial) {
+            t.hang_up();
+        }
         Some(foreground)
     });
     if let Some(group) = foreground {
-        READERS.wake_all();
-        WRITERS.wake_all();
-        POLL.wake_all();
+        term.stir();
         hang_up(group);
     }
 }
@@ -646,6 +738,13 @@ impl Tty {
         Some(core::mem::take(&mut self.foreground))
     }
 
+    /// Files that are open now are dead from here on.
+    fn hang_up(&mut self) {
+        self.generation += 1;
+        self.input.clear();
+        self.stopped = false;
+    }
+
     /// Gives the terminal to session `sid`, whose leader is in `group`.
     fn adopt(&mut self, sid: u32, group: u32) {
         (self.session, self.foreground) = (Some(sid), group);
@@ -659,11 +758,18 @@ fn hang_up(group: u32) {
     }
 }
 
+impl Terminal {
+    /// Is this the controlling terminal of the process?
+    fn controls(&self, p: &Process) -> bool {
+        !p.no_tty.load(Relaxed) && self.t.with(|t| t.session) == Some(p.sid())
+    }
+}
+
 /// Background processes have to wait for their turn: they get `sig`, which normally stops them,
 /// and repeat the call when they continue.
-fn check_foreground(sig: u32) -> Res<()> {
+fn check_foreground(term: &Terminal, sig: u32) -> Res<()> {
     let p = current();
-    if !controls(&p) || p.pgid() == foreground() {
+    if !term.controls(&p) || p.pgid() == term.foreground() {
         return Ok(());
     }
     if signal::is_shrugged_off(sig) {
@@ -679,6 +785,7 @@ fn check_foreground(sig: u32) -> Res<()> {
 // --- files ----------------------------------------------------------------------------------
 
 struct TtyFile {
+    term: Arc<Terminal>,
     status: Status,
     /// Opened as /dev/console, which survives hang-ups.
     console: bool,
@@ -686,40 +793,64 @@ struct TtyFile {
 }
 
 /// The right to write, until dropped.
-struct Turn;
+struct Turn<'a>(&'a Terminal);
 
-impl Drop for Turn {
+impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        TTY.with(|t| t.writing = false);
-        WRITERS.wake_all();
+        self.0.t.with(|t| t.writing = false);
+        self.0.writers.wake_all();
     }
 }
 
-/// Opens character device 5:1 (console), 4:64 (ttyS0) or 5:0 (the caller's own terminal).
+impl Drop for TtyFile {
+    fn drop(&mut self) {
+        if let Some(pair) = &self.term.pair {
+            pair.left(&self.term);
+        }
+    }
+}
+
+/// Opens character device 5:1 (console), 4:64 (ttyS0), 5:0 (the caller's own terminal), 5:2 (the
+/// other end of a new pair) or 136:N (the end for programs of pair N).
 pub fn open(major: u32, minor: u32, flags: u32) -> Res<Arc<dyn File>> {
-    let p = current();
     let console = (major, minor) == (5, 1);
-    match (major, minor) {
-        (5, 1) => {}
-        (MAJOR, MINOR) => {
-            if flags & O_NOCTTY == 0 && p.is_session_leader() {
-                let (sid, group) = (p.sid(), p.pgid());
-                let free = TTY.with(|t| {
-                    let free = t.session.is_none();
-                    if free {
-                        t.adopt(sid, group);
-                    }
-                    free
-                });
+    let term = match (major, minor) {
+        (5, 1) | (MAJOR, MINOR) => SERIAL.clone(),
+        (5, 0) => of(&current()).ok_or(Errno::ENXIO)?,
+        (5, 2) => return pty::open_master(flags),
+        (pty::MAJOR, n) => pty::number(n).ok_or(Errno::EIO)?,
+        _ => return Err(Errno::ENXIO),
+    };
+    term.open(flags, console)
+}
+
+impl Terminal {
+    /// Opens the side for programs. The first terminal that the leader of a session opens becomes
+    /// that of the session.
+    fn open(self: Arc<Self>, flags: u32, console: bool) -> Res<Arc<dyn File>> {
+        // In this order: if the master goes away meanwhile, the file is dead from the start, instead of waiting
+        // for somebody who is not there any more.
+        let (status, generation) = (Status::new(flags)?, self.t.with(|t| t.generation));
+        if let Some(pair) = &self.pair {
+            pair.entered()?;
+        }
+        let file = Arc::new(TtyFile { term: self, status, console, generation });
+        let p = current();
+        if !console && flags & O_NOCTTY == 0 && p.is_session_leader() && of_session(p.sid()).is_none() {
+            let (sid, group) = (p.sid(), p.pgid());
+            let free = file.term.t.with(|t| {
+                let free = t.session.is_none();
                 if free {
-                    p.no_tty.store(false, Relaxed);
+                    t.adopt(sid, group);
                 }
+                free
+            });
+            if free {
+                p.no_tty.store(false, Relaxed);
             }
         }
-        (5, 0) if controls(&p) => {}
-        _ => return Err(Errno::ENXIO),
+        Ok(file)
     }
-    Ok(Arc::new(TtyFile { status: Status::new(flags), console, generation: TTY.with(|t| t.generation) }))
 }
 
 const TCGETS: u32 = 0x5401;
@@ -740,7 +871,7 @@ const TIOCGSID: u32 = 0x5429;
 
 impl TtyFile {
     fn is_dead(&self) -> bool {
-        TTY.with(|t| self.is_past(t))
+        self.term.t.with(|t| self.is_past(t))
     }
 
     /// Has the terminal hung up since this file was opened?
@@ -754,7 +885,7 @@ impl TtyFile {
         if self.status.nonblock() {
             return Err(Errno::EAGAIN);
         }
-        match queue.wait_int(end, || TTY.with(|t| (self.is_past(t) || cond(t)).then_some(()))) {
+        match queue.wait_int(end, || self.term.t.with(|t| (self.is_past(t) || cond(t)).then_some(()))) {
             Ok(()) => Ok(true),
             Err(Wake::Timeout) => Ok(false),
             Err(_) => Err(Errno::ERESTARTSYS),
@@ -767,9 +898,9 @@ impl TtyFile {
         let left = u.remaining();
         loop {
             // The memory for it is found without the lock.
-            let Some(n) = TTY.with(|t| t.input.next_read(canonical, left)) else { return Ok(None) };
+            let Some(n) = self.term.t.with(|t| t.input.next_read(canonical, left)) else { return Ok(None) };
             let mut to = Pieces::pin(u, n)?;
-            let taken = TTY.with(|t| {
+            let taken = self.term.t.with(|t| {
                 if t.termios.l(ICANON) != canonical {
                     return Some((0, false));
                 }
@@ -782,6 +913,9 @@ impl TtyFile {
             });
             let (got, over) = taken.unwrap_or_default();
             u.back(to.len() - got);
+            if let Some(pair) = self.term.pair.as_ref().filter(|_| got > 0) {
+                pair.consumed(&self.term);
+            }
             if taken.is_some() {
                 return Ok((got > 0 || over).then_some(got));
             }
@@ -796,8 +930,8 @@ impl TtyFile {
             if self.is_dead() {
                 return Ok(done);
             }
-            check_foreground(SIGTTIN).map_err(|e| if done > 0 { Errno::EINTR } else { e })?;
-            let (canonical, min, time) = TTY.with(|t| {
+            check_foreground(&self.term, SIGTTIN).map_err(|e| if done > 0 { Errno::EINTR } else { e })?;
+            let (canonical, min, time) = self.term.t.with(|t| {
                 let cc = t.termios.cc;
                 (t.termios.l(ICANON), cc[VMIN] as usize, cc[VTIME] as u64 * 100_000_000)
             });
@@ -820,7 +954,7 @@ impl TtyFile {
             if time > 0 && (if min > 0 { done > before } else { end.is_none() }) {
                 end = Some(now_ns() + time);
             }
-            match self.wait(&READERS, end, |t| t.termios.l(ICANON) || t.input.len > 0) {
+            match self.wait(&self.term.readers, end, |t| t.termios.l(ICANON) || t.input.len > 0) {
                 Ok(true) => {}
                 Ok(false) => return Ok(done),
                 Err(_) if done > 0 => return Ok(done),
@@ -831,29 +965,29 @@ impl TtyFile {
 
     fn read_line(&self, u: &mut Uio) -> Res {
         while u.remaining() > 0 && !self.is_dead() {
-            check_foreground(SIGTTIN)?;
-            if !TTY.with(|t| t.termios.l(ICANON)) {
+            check_foreground(&self.term, SIGTTIN)?;
+            if !self.term.t.with(|t| t.termios.l(ICANON)) {
                 return self.read_raw(u);
             }
             if let Some(n) = self.take(u, true)? {
                 return Ok(n);
             }
-            self.wait(&READERS, None, |t| !t.termios.l(ICANON) || t.input.available(true) > 0)?;
+            self.wait(&self.term.readers, None, |t| !t.termios.l(ICANON) || t.input.available(true) > 0)?;
         }
         Ok(0)
     }
 
     /// Waits until nobody else is writing.
-    fn turn(&self) -> Res<Turn> {
+    fn turn(&self) -> Res<Turn<'_>> {
         let mut mine = false;
         let mut take = |t: &mut Tty| {
             mine = !core::mem::replace(&mut t.writing, true);
             mine
         };
-        if !TTY.with(&mut take) {
-            self.wait(&WRITERS, None, take)?;
+        if !self.term.t.with(&mut take) {
+            self.wait(&self.term.writers, None, take)?;
         }
-        if mine { Ok(Turn) } else { Err(Errno::EIO) }
+        if mine { Ok(Turn(&self.term)) } else { Err(Errno::EIO) }
     }
 
     /// Writes what `p` holds, until the output is stopped or the terminal hangs up. Returns how
@@ -864,44 +998,23 @@ impl TtyFile {
         while done < p.len() {
             let chunk = &mut chunk[..(p.len() - done).min(256)];
             p.load(done, chunk);
-            let go = TTY.with(|t| {
-                let go = !t.stopped && !self.is_past(t);
-                if go {
-                    t.output_all(chunk);
-                    t.flush();
-                }
-                go
+            let n = self.term.t.with(|t| {
+                let n = if t.stopped || self.is_past(t) { 0 } else { chunk.len().min(t.room()) };
+                t.output_all(&chunk[..n]);
+                t.flush();
+                n
             });
-            if !go {
+            if n == 0 {
                 break;
             }
-            done += chunk.len();
+            done += n;
+        }
+        if done > 0
+            && let Some(pair) = &self.term.pair
+        {
+            pair.output(&self.term);
         }
         done
-    }
-
-    fn set_termios(&self, cmd: u32, arg: u64) -> Res<()> {
-        let mut b = [0; TERMIOS_SIZE];
-        proc::space().copy_in(arg, &mut b)?;
-        let new = Termios::from_bytes(&b);
-        TTY.with(|t| {
-            if cmd == TCSETSF {
-                t.input.clear();
-            }
-            if new.l(ICANON) != t.termios.l(ICANON) {
-                t.input.change_mode(new.l(ICANON));
-                t.literal = false;
-            }
-            t.termios = new;
-            if !new.i(IXON) {
-                t.stopped = false;
-            }
-        });
-        // Bytes that were part of an unfinished line may be readable now.
-        READERS.wake_all();
-        WRITERS.wake_all();
-        POLL.wake_all();
-        Ok(())
     }
 
     fn take_control(&self, steal: bool) -> Res<()> {
@@ -911,7 +1024,7 @@ impl TtyFile {
         }
         let (sid, group, has_none) = (p.sid(), p.pgid(), p.no_tty.load(Relaxed));
         let may_steal = steal && p.cred().euid == 0;
-        TTY.with(|t| {
+        self.term.t.with(|t| {
             match t.session {
                 Some(s) if s == sid && !has_none => return Ok(()),
                 Some(s) if s != sid && !may_steal => return Err(Errno::EPERM),
@@ -926,11 +1039,11 @@ impl TtyFile {
 
     fn give_up_control(&self) -> Res<()> {
         let p = current();
-        if !controls(&p) {
+        if !self.term.controls(&p) {
             return Err(Errno::ENOTTY);
         }
         if p.is_session_leader() {
-            if let Some(group) = TTY.with(|t| t.release(p.sid())) {
+            if let Some(group) = self.term.t.with(|t| t.release(p.sid())) {
                 hang_up(group);
             }
         }
@@ -940,22 +1053,65 @@ impl TtyFile {
 
     fn set_foreground(&self, pgid: i32) -> Res<()> {
         let p = current();
-        if !controls(&p) {
+        if !self.term.controls(&p) {
             return Err(Errno::ENOTTY);
         }
         if pgid < 0 {
             return Err(Errno::EINVAL);
         }
-        if !proc::group_exists(pgid as u32, p.sid()) {
-            return Err(if proc::group(pgid as u32).is_empty() { Errno::ESRCH } else { Errno::EPERM });
+        let group = proc::id_of(pgid as u32);
+        if !proc::group_exists(group, p.sid()) {
+            return Err(if proc::group(group).is_empty() { Errno::ESRCH } else { Errno::EPERM });
         }
-        TTY.with(|t| {
+        self.term.t.with(|t| {
             if t.session != Some(p.sid()) {
                 return Err(Errno::ENOTTY); // lost it meanwhile
             }
-            t.foreground = pgid as u32;
+            t.foreground = group;
             Ok(())
         })
+    }
+}
+
+impl Terminal {
+    fn set_termios(&self, cmd: u32, arg: u64) -> Res<()> {
+        let mut b = [0; TERMIOS_SIZE];
+        proc::space().copy_in(arg, &mut b)?;
+        let new = Termios::from_bytes(&b);
+        self.t.with(|t| {
+            if cmd == TCSETSF {
+                t.input.clear();
+            }
+            if new.l(ICANON) != t.termios.l(ICANON) {
+                t.input.change_mode(new.l(ICANON));
+                t.literal = false;
+            }
+            t.termios = new;
+            if !new.i(IXON) {
+                t.stopped = false;
+            }
+        });
+        // Bytes that were part of an unfinished line may be readable now.
+        self.stir();
+        Ok(())
+    }
+
+    /// What works the same at both ends of a pair.
+    fn common_ioctl(&self, cmd: u32, arg: u64) -> Option<Res> {
+        let space = proc::space();
+        let r = match cmd {
+            TCGETS => space.copy_out(arg, &self.t.with(|t| t.termios).to_bytes()),
+            TCSETS..=TCSETSF => self.set_termios(cmd, arg),
+            TIOCGWINSZ => space.put(arg, &self.t.with(|t| t.winsize)),
+            TIOCSWINSZ => space.get::<[u16; 4]>(arg).map(|new| {
+                let (old, foreground) = self.t.with(|t| (core::mem::replace(&mut t.winsize, new), t.foreground));
+                if new != old && foreground != 0 {
+                    signal::send_group(foreground, SigInfo::kernel(SIGWINCH));
+                }
+            }),
+            _ => return None,
+        };
+        Some(r.map(|()| 0))
     }
 }
 
@@ -966,17 +1122,17 @@ impl File for TtyFile {
 
     fn stat(&self) -> Res<Stat> {
         // The device node on disk answers instead whenever there is one.
-        let rdev = if self.console { makedev(5, 1) } else { makedev(MAJOR, MINOR) };
+        let rdev = if self.console { makedev(5, 1) } else { self.term.dev };
         Ok(Stat { mode: S_IFCHR | 0o600, nlink: 1, rdev, ..Stat::default() })
     }
 
     fn read(&self, u: &mut Uio) -> Res {
-        if TTY.with(|t| t.termios.l(ICANON)) { self.read_line(u) } else { self.read_raw(u) }
+        if self.term.t.with(|t| t.termios.l(ICANON)) { self.read_line(u) } else { self.read_raw(u) }
     }
 
     fn write(&self, u: &mut Uio) -> Res {
-        if TTY.with(|t| t.termios.l(TOSTOP)) {
-            check_foreground(SIGTTOU)?;
+        if self.term.t.with(|t| t.termios.l(TOSTOP)) {
+            check_foreground(&self.term, SIGTTOU)?;
         }
         if self.is_dead() {
             return Err(Errno::EIO);
@@ -987,8 +1143,8 @@ impl File for TtyFile {
             if self.is_dead() {
                 break Errno::EIO;
             }
-            if TTY.with(|t| t.stopped) {
-                match self.wait(&WRITERS, None, |t| !t.stopped) {
+            if self.term.t.with(|t| !t.can_write()) {
+                match self.wait(&self.term.writers, None, |t| t.can_write()) {
                     Ok(_) => continue,
                     Err(e) => break e,
                 }
@@ -1013,18 +1169,22 @@ impl File for TtyFile {
     }
 
     fn poll(&self) -> u32 {
-        TTY.with(|t| {
+        self.term.t.with(|t| {
             if self.is_past(t) {
                 return POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM | POLLHUP | POLLERR;
             }
             let cc = &t.termios.cc;
             let least = if cc[VTIME] == 0 { cc[VMIN].max(1) } else { 1 };
             let mut e = if t.has_input(least as usize) { POLLIN | POLLRDNORM } else { 0 };
-            if !t.stopped {
+            if t.can_write() {
                 e |= POLLOUT | POLLWRNORM;
             }
             e
         })
+    }
+
+    fn news(&self) -> u64 {
+        self.term.news.load(Relaxed)
     }
 
     fn ioctl(&self, cmd: u32, arg: u64) -> Res {
@@ -1034,23 +1194,23 @@ impl File for TtyFile {
         let space = proc::space();
         // Changes from the background have to wait like writing does with TOSTOP.
         if matches!(cmd, TCSETS..=TCSETSF | TCSBRK | TCSBRKP | TCXONC | TCFLSH | TIOCSPGRP) {
-            check_foreground(SIGTTOU)?;
+            check_foreground(&self.term, SIGTTOU)?;
         }
         let word = |v: u32| space.copy_out(arg, &v.to_le_bytes());
+        if let Some(r) = self.term.common_ioctl(cmd, arg) {
+            return r;
+        }
         match cmd {
-            TCGETS => space.copy_out(arg, &TTY.with(|t| t.termios).to_bytes())?,
-            TCSETS..=TCSETSF => self.set_termios(cmd, arg)?,
             // Output is on the wire before `write` returns, so there is nothing to wait for, and
             // the line has no way to send a break.
             TCSBRK | TCSBRKP => {}
             TCXONC => match arg {
-                0 => TTY.with(|t| t.stopped = true),
+                0 => self.term.t.with(|t| t.stopped = true),
                 1 => {
-                    TTY.with(|t| t.stopped = false);
-                    WRITERS.wake_all();
-                    POLL.wake_all();
+                    self.term.t.with(|t| t.stopped = false);
+                    self.term.stir();
                 }
-                2 | 3 => TTY.with(|t| {
+                2 | 3 => self.term.t.with(|t| {
                     let c = t.termios.cc[if arg == 2 { VSTOP } else { VSTART }];
                     if c != 0 {
                         uart_write(&[c]);
@@ -1059,39 +1219,35 @@ impl File for TtyFile {
                 _ => return Err(Errno::EINVAL),
             },
             TCFLSH => match arg {
-                0 | 2 => TTY.with(|t| t.input.clear()),
+                0 | 2 => self.term.t.with(|t| t.input.clear()),
                 1 => {}
                 _ => return Err(Errno::EINVAL),
             },
             TIOCSCTTY => self.take_control(arg == 1)?,
             TIOCNOTTY => self.give_up_control()?,
             TIOCGPGRP | TIOCGSID => {
-                if !controls(&current()) {
+                if !self.term.controls(&current()) {
                     return Err(Errno::ENOTTY);
                 }
-                word(if cmd == TIOCGPGRP { foreground() } else { current().sid() })?
+                word(proc::number_of(if cmd == TIOCGPGRP { self.term.foreground() } else { current().sid() }))?
             }
             TIOCSPGRP => self.set_foreground(space.get(arg)?)?,
             TIOCOUTQ => word(0)?,
-            FIONREAD => word(TTY.with(|t| t.input.count(t.termios.l(ICANON))) as u32)?,
-            TIOCGWINSZ => space.put(arg, &TTY.with(|t| t.winsize))?,
-            TIOCSWINSZ => {
-                let new: [u16; 4] = space.get(arg)?;
-                let (old, foreground) = TTY.with(|t| (core::mem::replace(&mut t.winsize, new), t.foreground));
-                if new != old && foreground != 0 {
-                    signal::send_group(foreground, SigInfo::kernel(SIGWINCH));
-                }
-            }
+            FIONREAD => word(self.term.t.with(|t| t.input.count(t.termios.l(ICANON))) as u32)?,
             _ => return Err(Errno::ENOTTY),
         }
         Ok(0)
     }
 
     fn reopen(&self, flags: u32) -> Res<Arc<dyn File>> {
-        if self.console { open(5, 1, flags) } else { open(MAJOR, MINOR, flags) }
+        self.term.clone().open(flags, self.console)
     }
 
     fn label(&self) -> String {
-        if self.console { "/dev/console" } else { "/dev/ttyS0" }.to_string()
+        match (&self.term.pair, self.console) {
+            (Some(p), _) => alloc::format!("/dev/pts/{}", p.number),
+            (None, true) => "/dev/console".to_string(),
+            (None, false) => "/dev/ttyS0".to_string(),
+        }
     }
 }

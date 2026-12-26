@@ -16,9 +16,11 @@ use crate::arch::TrapFrame;
 use crate::arch::cpu::Fpu;
 use crate::arch::desc::USER_CS;
 use crate::errno::{Errno, Res};
-use crate::mm::space::Access;
+use crate::mm::memcg::{self, Charge};
+use crate::mm::space::{Access, Space};
 use crate::sched::{self, Task};
 use crate::sync::KCell;
+use crate::vfs::events::signal_waits;
 
 pub const SIGHUP: u32 = 1;
 pub const SIGINT: u32 = 2;
@@ -127,13 +129,28 @@ pub struct SigInfo {
     fields: [u64; 4],
     /// From a fault, so not even PID 1 may ignore it.
     forced: bool,
+    /// The first field begins with the number of a process, in the kernel's terms.
+    names_process: bool,
 }
 
 pub const SIGINFO_SIZE: usize = 128;
 
 impl SigInfo {
     fn new(signo: u32, code: i32, fields: [u64; 4]) -> Self {
-        SigInfo { signo, errno: 0, code, fields, forced: false }
+        SigInfo { signo, errno: 0, code, fields, forced: false, names_process: false }
+    }
+
+    fn from_process(self) -> Self {
+        SigInfo { names_process: true, ..self }
+    }
+
+    /// As `p` gets to see it.
+    fn seen_by(mut self, p: &Process) -> Self {
+        if core::mem::take(&mut self.names_process) {
+            let id = p.id.ns.number_of(self.fields[0] as u32);
+            self.fields[0] = self.fields[0] >> 32 << 32 | id as u64;
+        }
+        self
     }
 
     pub fn kernel(signo: u32) -> Self {
@@ -142,12 +159,12 @@ impl SigInfo {
 
     /// From `kill`, by the running process.
     pub fn user(signo: u32) -> Self {
-        Self::new(signo, SI_USER, [sender(), 0, 0, 0])
+        Self::new(signo, SI_USER, [sender(), 0, 0, 0]).from_process()
     }
 
     /// From `tkill` and `tgkill`.
     pub fn thread(signo: u32) -> Self {
-        Self::new(signo, SI_TKILL, [sender(), 0, 0, 0])
+        Self::new(signo, SI_TKILL, [sender(), 0, 0, 0]).from_process()
     }
 
     fn fault(signo: u32, code: i32, addr: u64) -> Self {
@@ -156,7 +173,7 @@ impl SigInfo {
 
     /// News about a child; times in 1/100 s.
     pub fn child(signo: u32, code: i32, pid: u32, uid: u32, status: i32, utime: u64, stime: u64) -> Self {
-        Self::new(signo, code, [pid as u64 | (uid as u64) << 32, status as u32 as u64, utime, stime])
+        Self::new(signo, code, [pid as u64 | (uid as u64) << 32, status as u32 as u64, utime, stime]).from_process()
     }
 
     pub fn from_bytes(b: &[u8; SIGINFO_SIZE]) -> Self {
@@ -188,11 +205,13 @@ fn sender() -> u64 {
 pub struct SigQueue {
     bits: AtomicU64,
     list: KCell<Vec<SigInfo>>,
+    /// For all but the first of each kind. Those who send many of them pay.
+    paid: KCell<Charge>,
 }
 
 impl SigQueue {
     pub const fn new() -> Self {
-        SigQueue { bits: AtomicU64::new(0), list: KCell::new(Vec::new()) }
+        SigQueue { bits: AtomicU64::new(0), list: KCell::new(Vec::new()), paid: KCell::new(Charge::NONE) }
     }
 
     pub fn bits(&self) -> u64 {
@@ -206,7 +225,8 @@ impl SigQueue {
                 if info.signo < FIRST_RT && !info.forced {
                     return Ok(());
                 }
-                if list.len() >= QUEUE_MAX {
+                let more = (list.len() + 1) * size_of::<SigInfo>();
+                if list.len() >= QUEUE_MAX || self.paid.with(|p| p.cover(more)).is_err() {
                     return Err(Errno::EAGAIN);
                 }
             }
@@ -482,8 +502,11 @@ impl SigState {
         if to.is_some_and(|t| !self.threads.iter().any(|x| Arc::ptr_eq(x, t))) {
             return Err(Errno::ESRCH); // has just left
         }
-        // PID 1 gets only what it asked for; otherwise one stray kill would take the system down.
-        let protected = p.pid == 1 && !info.forced;
+        // PID 1 gets only what it asked for; otherwise one stray kill would take the system down. That of
+        // another namespace can be killed and stopped by those who are outside.
+        let from_outside = bit(sig) & UNBLOCKABLE != 0 && sched::with_proc(|me| !p.id.ns.sees(me)).unwrap_or(true);
+        let protected = p.is_init() && !info.forced && (p.pid == 1 || !from_outside);
+        let info = info.seen_by(p);
         if sig == SIGKILL {
             if !protected {
                 self.die(p, SIGKILL as i32);
@@ -517,8 +540,9 @@ impl SigState {
             Some(t) => t.th().pending.push(info)?,
             None => p.pending.push(info)?,
         }
-        if let Some(t) = threads.iter().find(|t| t.th().takes(b)) {
-            sched::interrupt(t);
+        match threads.iter().find(|t| t.th().takes(b)) {
+            Some(t) => sched::interrupt(t),
+            None => signal_waits(),
         }
         Ok(continued)
     }
@@ -571,7 +595,29 @@ pub fn signal_pending() -> bool {
     }
     let (p, th) = (t.proc(), t.th());
     let wanted = th.awaited.load(SeqCst) | !th.blocked();
-    !th.parked.load(SeqCst) && (p.has(STOPPED) || (th.pending.bits() | p.pending.bits()) & wanted != 0)
+    let has_to_rest = || p.has(STOPPED) || is_frozen(p);
+    !th.parked.load(SeqCst) && (has_to_rest() || (th.pending.bits() | p.pending.bits()) & wanted != 0)
+}
+
+/// Does its cgroup want this process to rest? Then its threads wait at the edge of user mode, and every
+/// signal that does not end the process waits with them. docs/CONTAINERS.md, section 4.
+fn is_frozen(p: &Process) -> bool {
+    memcg::is_frozen(p.member.id())
+}
+
+/// Do all threads of this process do nothing, and will they do nothing but go back to user mode when they are
+/// let go on?
+pub fn rests(p: &Process) -> bool {
+    p.sig.with(|s| !s.threads.is_empty() && s.threads.iter().all(|t| t.th().rests.load(SeqCst)))
+}
+
+/// The cgroup of this process may have been frozen or thawed, or it may have come from another one.
+pub fn frost(p: &Process) {
+    if is_frozen(p) {
+        p.sig.with(|s| s.threads.iter().for_each(sched::interrupt));
+    } else {
+        p.resume.wake_all();
+    }
 }
 
 /// The running thread is going to die: long transfers need not finish.
@@ -585,7 +631,7 @@ pub fn fatal_pending() -> bool {
     }
     let (p, th) = (t.proc(), t.th());
     let ready = (th.pending.bits() | p.pending.bits()) & !th.blocked() & !(STOPS | IGNORED_BY_DEFAULT);
-    p.pid != 1 && (1..=64).any(|s| ready & bit(s) != 0 && p.action(s).handler == SIG_DFL)
+    !p.is_init() && (1..=64).any(|s| ready & bit(s) != 0 && p.action(s).handler == SIG_DFL)
 }
 
 /// Between the pieces of a long transfer: others may run. True if the running thread is going to
@@ -652,6 +698,19 @@ pub fn wait_for(set: u64, deadline: Option<u64>) -> Res<SigInfo> {
             _ => {}
         }
     }
+}
+
+/// Codes from 0 up, and tkill's, are the kernel's word; nobody may forge them for others.
+pub fn may_forge(i: &SigInfo, to: &Process) -> Res<()> {
+    if (i.code >= 0 || i.code == -6) && to.pid != super::current().pid { Err(Errno::EPERM) } else { Ok(()) }
+}
+
+/// Takes a signal of `set` that waits for the calling thread, for signalfd.
+pub fn fetch(set: u64) -> Option<SigInfo> {
+    let t = sched::current();
+    let (p, th) = (t.proc(), t.th());
+    let set = set & !UNBLOCKABLE;
+    p.sig.with(|_| th.pending.take(set).or_else(|| p.pending.take(set)))
 }
 
 pub fn altstack() -> AltStack {
@@ -743,9 +802,16 @@ fn settle(tf: &mut TrapFrame) -> bool {
     if p.pid == 1 && !p.has(EXECED) {
         super::become_init(p, tf);
     }
+    if p.member.id() != 0 {
+        memcg::throttle();
+    }
     loop {
         if is_doomed(&t) {
             return true;
+        }
+        if is_frozen(p) && !fatal_pending() {
+            super::rest_until(&p.resume, || !is_frozen(p) || fatal_pending());
+            continue;
         }
         if !p.has(STOPPED) && (th.pending.bits() | p.pending.bits()) & !th.blocked() == 0 {
             restart(tf, th, None);
@@ -763,7 +829,7 @@ fn settle(tf: &mut TrapFrame) -> bool {
                 if let Some(sig) = news {
                     exit::announce_stop(p, sig);
                 }
-                super::wait_killable(&p.resume, || (!th.halted.load(SeqCst)).then_some(()));
+                super::rest_until(&p.resume, || !th.halted.load(SeqCst));
             }
             Next::Handle(info, act) => {
                 restart(tf, th, Some(act.flags));
@@ -805,7 +871,8 @@ impl SigState {
                 }
                 return Next::Handle(info, act);
             }
-            if p.pid == 1 && !info.forced {
+            // SIGSTOP is only here if it came from outside.
+            if p.is_init() && !info.forced && sig != SIGSTOP {
                 continue;
             }
             if STOPS & bit(sig) != 0 {
@@ -864,7 +931,12 @@ const MC_FPSTATE: usize = MC + 23 * 8;
 const UC_MASK: usize = UC + 296;
 const INFO: usize = 312;
 const FRAME: usize = INFO + SIGINFO_SIZE;
-const FPU_SIZE: u64 = 512;
+/// As Linux does it: the registers as XSAVE has written them, 48 bytes in them that tell so, and four behind.
+const FPU_NOTE: usize = 464;
+const FPU_MAGIC: (u32, u32) = (0x4650_5853, 0x4650_5845);
+/// Flags at `UC`: there is that note, and the frame says which stack segment there was.
+const UC_FP_XSTATE: u64 = 1;
+const UC_SEGMENTS: u64 = 2 | 4;
 /// Bytes below the stack pointer that leaf functions may use.
 const RED_ZONE: u64 = 128;
 
@@ -875,6 +947,11 @@ fn context(tf: &mut TrapFrame) -> [&mut u64; 18] {
         &mut tf.rdi, &mut tf.rsi, &mut tf.rbp, &mut tf.rbx, &mut tf.rdx, &mut tf.rax, &mut tf.rcx, &mut tf.rsp,
         &mut tf.rip, &mut tf.rflags,
     ]
+}
+
+/// Stack that a handler needs at least, for programs that ask.
+pub(super) fn least_stack() -> u64 {
+    (FRAME + if Fpu::is_extended() { Fpu::SIZE + 4 } else { Fpu::OLD } + 64 + 16) as u64
 }
 
 fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInfo) -> Res<()> {
@@ -896,7 +973,8 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     } else {
         tf.rsp.wrapping_sub(RED_ZONE)
     };
-    let fp = top.checked_sub(FPU_SIZE).ok_or(Errno::EFAULT)? & !15;
+    let fpu = fpu_frame();
+    let fp = top.checked_sub(fpu.len() as u64).ok_or(Errno::EFAULT)? & !63;
     let at = (fp.checked_sub(FRAME as u64).ok_or(Errno::EFAULT)? & !15).wrapping_sub(8);
     if on_alt && !alt.contains(at) {
         return Err(Errno::EFAULT); // overflowed the alternate stack
@@ -905,6 +983,7 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     let mut f = [0u8; FRAME];
     let mut put = |off: usize, v: u64| f[off..off + 8].copy_from_slice(&v.to_le_bytes());
     put(0, act.restorer);
+    put(UC, UC_SEGMENTS | if Fpu::is_extended() { UC_FP_XSTATE } else { 0 });
     put(UC_STACK, alt.sp);
     put(UC_STACK + 8, if !alt.enabled() { 2 } else { on_alt as u64 });
     put(UC_STACK + 16, alt.size);
@@ -920,7 +999,7 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     put(MC_FPSTATE, fp);
     put(UC_MASK, old_mask);
     f[INFO..].copy_from_slice(&info.to_bytes());
-    space.copy_out(fp, &sched::fpu().0)?;
+    space.copy_out(fp, &fpu)?;
     space.copy_out(at, &f)?;
 
     let mut mask = th.blocked() | act.mask;
@@ -939,6 +1018,43 @@ fn enter_handler(t: &Arc<Task>, tf: &mut TrapFrame, act: SigAction, info: SigInf
     Ok(())
 }
 
+/// The program's registers for numbers as they go on the stack of a handler.
+fn fpu_frame() -> Vec<u8> {
+    let fpu = sched::fpu();
+    if !Fpu::is_extended() {
+        return fpu.0[..Fpu::OLD].to_vec();
+    }
+    let mut out = Vec::with_capacity(Fpu::SIZE + 4);
+    out.extend_from_slice(&fpu.0);
+    out.extend_from_slice(&FPU_MAGIC.1.to_le_bytes());
+    let note = [FPU_MAGIC.0, out.len() as u32, Fpu::PARTS, 0, Fpu::SIZE as u32];
+    for (to, word) in out[FPU_NOTE..].chunks_exact_mut(4).zip(note) {
+        to.copy_from_slice(&word.to_le_bytes());
+    }
+    // Whoever reads them there does not look at the header.
+    out[Fpu::OLD] |= 3;
+    out
+}
+
+/// Takes them back from where the frame says they are.
+fn fpu_from(space: &Space, at: u64) -> Res<Fpu> {
+    let mut fpu = Fpu::new();
+    if at == 0 {
+        return Ok(fpu);
+    }
+    space.copy_in(at, &mut fpu.0[..Fpu::OLD])?;
+    let word = |i: usize| u32::from_le_bytes(fpu.0[FPU_NOTE + i..FPU_NOTE + i + 4].try_into().unwrap());
+    let mut end = [0; 4];
+    let whole = Fpu::is_extended()
+        && (word(0), word(4), word(16)) == (FPU_MAGIC.0, Fpu::SIZE as u32 + 4, Fpu::SIZE as u32)
+        && space.copy_in(at + Fpu::SIZE as u64, &mut end).is_ok()
+        && u32::from_le_bytes(end) == FPU_MAGIC.1;
+    let valid = if whole { Fpu::SIZE } else { Fpu::OLD };
+    space.copy_in(at + Fpu::OLD as u64, &mut fpu.0[Fpu::OLD..valid])?;
+    fpu.sanitize(valid);
+    Ok(fpu)
+}
+
 /// `rt_sigreturn`: everything back to how the frame describes it.
 pub fn sigreturn(tf: &mut TrapFrame) {
     let t = sched::current();
@@ -954,12 +1070,7 @@ fn restore(t: &Arc<Task>, tf: &mut TrapFrame) -> Res<()> {
     // The handler's `ret` has taken the return address off the stack.
     space.copy_in(tf.rsp.wrapping_sub(8), &mut f)?;
     let get = |off: usize| u64::from_le_bytes(f[off..off + 8].try_into().unwrap());
-    let fp = get(MC_FPSTATE);
-    let mut fpu = Fpu::new();
-    if fp != 0 {
-        space.copy_in(fp, &mut fpu.0)?;
-        fpu.sanitize();
-    }
+    let fpu = fpu_from(&space, get(MC_FPSTATE))?;
     // Wild values are no danger: the way out forces selectors and flags to safe ones, and a rip
     // or rsp that the CPU rejects comes back as a fault of this program.
     for (i, r) in context(tf).into_iter().enumerate() {

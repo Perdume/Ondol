@@ -5,6 +5,8 @@ mod fcntl;
 mod names;
 mod stat;
 
+pub use names::{find_socket, make_socket};
+
 use crate::errno::{Errno, Res};
 use crate::mm::frame::{self, Frame};
 use crate::mm::space::Space;
@@ -20,6 +22,20 @@ const MAX_RW: u64 = 0x7fff_f000;
 
 /// Runs a file system call. None if the number is not one of them.
 pub fn call(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
+    loop {
+        match call_once(nr, a) {
+            // Nothing has happened yet.
+            Some(Err(Errno::ECOPYUP)) => {
+                if let Err(e) = vfs::provide() {
+                    return Some(Err(e));
+                }
+            }
+            r => return r,
+        }
+    }
+}
+
+fn call_once(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
     let fd = a[0] as i32;
     let cwd = AT_FDCWD;
     Some(match nr {
@@ -71,10 +87,15 @@ pub fn call(nr: u64, a: &[u64; 6]) -> Option<Res<usize>> {
         138 => stat::fstatfs(fd, a[1]),
         161 => names::chroot(a[0]),
         162 => vfs::sync_all().map(|_| 0),
-        165 => names::mount(a[1], a[2], a[3]),
+        155 => names::pivot_root(a[0], a[1]),
+        165 => names::mount(a[0], a[1], a[2], a[3], a[4]),
         166 => names::umount(a[0], a[1] as u32),
+        167 => names::swapon(a[0], a[1]),
+        168 => names::swapoff(a[0]),
         187 => readahead(fd),
         // Extended attributes: this file system has none.
+        189 => stat::set_opaque(a[0], a[1], a[2], a[3], a[4]),
+        192 => stat::get_opaque(a[0], a[1], a[2], a[3]),
         188..=199 => Err(Errno::EOPNOTSUPP),
         217 => getdents(fd, a[1], a[2] as u32, false),
         221 => fadvise(fd, a[2] as i64, a[3] as u32),
@@ -151,7 +172,7 @@ fn is_fifo(f: &Arc<dyn File>) -> Res<bool> {
 
 /// The inode of a regular file on the disk.
 fn regular(f: &Arc<dyn File>) -> Option<&Arc<Inode>> {
-    f.inode().filter(|i| i.is_reg() && i.disk().is_ok())
+    f.inode().filter(|i| i.has_data())
 }
 
 fn transfer(f: &Arc<dyn File>, u: &mut Uio, off: Option<u64>, read: bool) -> Res {
@@ -267,7 +288,7 @@ fn ioctl(fd: i32, cmd: u32, arg: u64) -> Res {
 
 fn fsync(fd: i32) -> Res {
     let f = open_file(fd)?;
-    f.inode().filter(|i| i.is_reg() || i.is_dir()).ok_or(Errno::EINVAL)?.fsync()?;
+    f.sync()?;
     Ok(0)
 }
 
@@ -375,7 +396,7 @@ fn getdents(fd: i32, va: u64, size: u32, old: bool) -> Res {
 fn copy_pages(from: &Inode, mut pos: u64, count: u64, mut write: impl FnMut(&mut Uio) -> Res) -> Res {
     let mut done = 0;
     while done < count.min(MAX_RW) && !proc::breathe() {
-        let want = (count.min(MAX_RW) - done).min(from.size().saturating_sub(pos)).min(16 * 4096);
+        let want = (count.min(MAX_RW) - done).min(from.size_from(pos)?.saturating_sub(pos)).min(16 * 4096);
         if want == 0 {
             break;
         }
@@ -472,7 +493,7 @@ fn copy_file_range(input: i32, off_in: u64, out: i32, off_out: u64, len: u64, fl
         return Err(Errno::EBADF);
     }
     let (at, put) = (position(&from, off_in)?, position(&to, off_out)?);
-    let len = len.min(MAX_RW).min(src.size().saturating_sub(at));
+    let len = len.min(MAX_RW).min(src.size_from(at)?.saturating_sub(at));
     if Arc::ptr_eq(src, dst) && at < put.saturating_add(len) && put < at.saturating_add(len) {
         return Err(Errno::EINVAL);
     }
@@ -517,7 +538,7 @@ fn with_limit(va: u64, per_second: u64, wait: impl FnOnce(Option<u64>) -> Res) -
 }
 
 /// Installs the signal mask that ppoll and pselect use while they wait.
-fn wait_mask(va: u64, size: u64) -> Res<()> {
+pub fn wait_mask(va: u64, size: u64) -> Res<()> {
     if va != 0 {
         if size != 8 {
             return Err(Errno::EINVAL);

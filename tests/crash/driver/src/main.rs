@@ -519,7 +519,7 @@ fn main() {
     turns::start(threads + 1, seed as u64);
     SLOW.store([10, 40, 400][turns::random(3) as usize], Ordering::Relaxed);
     if args[1] == "format" {
-        format::<Frame, _>(&disk, &Format { uuid: *b"crash test disk.", now: System::now(), journal: None, inodes: None })
+        format::<Frame, _>(&disk, &Format { uuid: *b"crash test disk.", now: System::now(), ..Default::default() })
             .unwrap();
         return;
     }

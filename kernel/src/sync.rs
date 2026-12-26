@@ -83,6 +83,11 @@ impl<T> KCell<T> {
         }
     }
 
+    /// Nobody else can have it.
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
     /// Lends the content to `f`, which must not sleep and must not come back to this cell.
     #[track_caller]
     #[inline]
@@ -245,6 +250,12 @@ impl WaitQueue {
     #[track_caller]
     pub const fn new() -> Self {
         WaitQueue { len: AtomicUsize::new(0), sleepers: KCell::new(VecDeque::new()) }
+    }
+
+    /// Makes room for `n` sleepers. As long as there are not more of them, getting in line does not
+    /// take memory from the heap.
+    pub fn reserve(&self, n: usize) {
+        self.sleepers.with(|q| q.reserve(n));
     }
 
     /// Sleeps until `cond` returns something. Signals have to wait. For things sure to happen

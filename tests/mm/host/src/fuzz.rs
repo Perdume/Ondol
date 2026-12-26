@@ -2,10 +2,14 @@
 //! give the same text as the C program gives on Linux.
 
 use crate::fake::errno::{Errno, Res};
+use crate::fake::drivers::Partition;
 use crate::fake::frame;
 use crate::fake::paging;
-use crate::fake::vfs::{File, Inode, MapKind};
+use crate::fake::sync;
+use crate::fake::vfs::{File, Inode, MapKind, Place};
 use crate::fake::{proc, sched};
+use crate::mm::reclaim;
+use crate::mm::swap;
 use crate::mm::space::{Access, Limits, Space};
 use crate::mm::user::Uio;
 use crate::syscall::mem;
@@ -119,15 +123,44 @@ pub struct Fuzz {
     filed: [bool; N as usize],
     next_tag: u64,
     pipe: VecDeque<u8>,
-    pub files: [Arc<Inode>; 2],
+    pub files: [Arc<Place>; 2],
     pub out: String,
     /// Look at everything after every operation.
     pub audit: bool,
+    /// Dice for swapping between the operations, if there is a swap disk.
+    pub swap: Option<u64>,
+}
+
+/// Turns on a swap disk of so many pages, and swaps something out whenever somebody sleeps.
+pub fn swap_on(pages: u64, seed: u64) -> Partition {
+    let disk = Partition::swap(pages);
+    swap::on(disk, b"/dev/vdb").unwrap();
+    let mut dice = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    sync::on_sleep(Some(Box::new(move || {
+        let r = roll(&mut dice);
+        if r % 4 == 0 {
+            reclaim::swap_out((r >> 8) as usize % 40, None);
+        }
+    })));
+    disk
+}
+pub fn swap_off(disk: &Partition) {
+    sync::on_sleep(None);
+    swap::audit::audit();
+    assert_eq!((swap::stats().used, swap::stats().cached), (0, 0), "slots are lost");
+    swap::off(disk).unwrap();
+}
+
+pub fn roll(x: &mut u64) -> u64 {
+    *x ^= *x << 13;
+    *x ^= *x >> 7;
+    *x ^= *x << 17;
+    *x >> 11
 }
 
 impl Fuzz {
     pub fn new(seed: u64) -> Fuzz {
-        let files = [(); 2].map(|()| Inode::new(MapKind::File));
+        let files = [(); 2].map(|()| Place::new(MapKind::File));
         for (i, f) in files.iter().enumerate() {
             for k in 0..8 {
                 f.write_at(k * P as u64, &[b'a' + k as u8 + 8 * i as u8; P as usize]).unwrap();
@@ -154,6 +187,7 @@ impl Fuzz {
             files,
             out: String::new(),
             audit: true,
+            swap: None,
         }
     }
     /// Everything the program had, given back; nothing may be left of it.
@@ -182,6 +216,7 @@ impl Fuzz {
             files: self.files.clone(),
             out: String::new(),
             audit: false,
+            swap: None,
         }
     }
     /// One operation in the middle of somebody else's.
@@ -194,10 +229,7 @@ impl Fuzz {
     }
 
     pub fn rnd(&mut self, n: i64) -> i64 {
-        self.rs ^= self.rs << 13;
-        self.rs ^= self.rs >> 7;
-        self.rs ^= self.rs << 17;
-        ((self.rs >> 11) % n as u64) as i64
+        (roll(&mut self.rs) % n as u64) as i64
     }
     fn fold(&mut self, v: u64) {
         for b in v.to_le_bytes() {
@@ -500,9 +532,22 @@ impl Fuzz {
         ((hash & 63) << 8) as i64
     }
 
+    /// Memory gets short now and then.
+    pub fn press(&mut self) {
+        let Some(dice) = &mut self.swap else { return };
+        let r = roll(dice);
+        if r % 3 == 0 {
+            reclaim::swap_out((r >> 8) as usize % 80, None);
+        }
+        if r % 7 == 0 {
+            swap::audit::audit();
+        }
+    }
+
     pub fn run(&mut self, ops: i64) {
         for i in 0..ops {
             self.one();
+            self.press();
             if self.audit {
                 space().audit();
                 paging::check_tlb();
@@ -518,8 +563,9 @@ impl Fuzz {
         }
     }
     /// The whole program.
-    pub fn main(seed: u64, ops: i64) -> String {
+    pub fn main(seed: u64, ops: i64, swap: Option<u64>) -> String {
         let mut z = Fuzz::new(seed);
+        z.swap = swap;
         z.run(ops);
         z.snapshot();
         let hash = z.hash;

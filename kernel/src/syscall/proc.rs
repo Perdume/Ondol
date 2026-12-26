@@ -1,5 +1,7 @@
 //! System calls about processes, threads, identities and limits.
 
+use core::sync::atomic::Ordering::Relaxed;
+
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -9,8 +11,10 @@ use crate::arch::{TrapFrame, now_ns, realtime_ns};
 use crate::errno::{Errno, Res};
 use crate::mm::space::USER_END;
 use crate::proc::signal::{SIGCHLD, SigInfo};
-use crate::proc::{self, Process, RLIM_COUNT, RLIMIT_NOFILE, Selector, Times, Waited, current, futex};
+use crate::proc::{self, Process, RLIM_COUNT, RLIMIT_NOFILE, Selector, Times, Waited, current, futex, id_of, number_of};
 use crate::sched::{self, Task};
+use crate::vfs::epoll::special;
+use crate::vfs::events::PidFd;
 
 const NS_PER_CLOCK: u64 = 10_000_000;
 
@@ -26,6 +30,10 @@ pub fn vfork(tf: &TrapFrame) -> Res<u64> {
 
 pub fn clone(tf: &TrapFrame, a: &[u64; 6]) -> Res<u64> {
     proc::clone(tf, a[0], a[1], a[2], a[3], a[4]).map(u64::from)
+}
+
+pub fn unshare(flags: u64) -> Res<u64> {
+    proc::unshare(flags).map(|()| 0)
 }
 
 pub fn execve(tf: &mut TrapFrame, a: &[u64; 6]) -> Res<u64> {
@@ -73,8 +81,8 @@ pub fn wait4(a: &[u64; 6]) -> Res<u64> {
         i32::MIN => return Err(Errno::ESRCH),
         -1 => Selector::Any,
         0 => Selector::Group(current().pgid()),
-        1.. => Selector::Pid(pid as u32),
-        _ => Selector::Group(pid.unsigned_abs()),
+        1.. => Selector::Pid(id_of(pid as u32)),
+        _ => Selector::Group(id_of(pid.unsigned_abs())),
     };
     let Some(w) = proc::wait(who, options | proc::WEXITED)? else { return Ok(0) };
     store_opt(status, &w.status.to_le_bytes())?;
@@ -92,9 +100,19 @@ pub fn waitid(a: &[u64; 6]) -> Res<u64> {
     }
     let who = match (kind as u32, id as i32) {
         (0, _) => Selector::Any,
-        (1, 1..) => Selector::Pid(id as u32),
+        (1, 1..) => Selector::Pid(id_of(id as u32)),
         (2, 0) => Selector::Group(current().pgid()),
-        (2, 1..) => Selector::Group(id as u32),
+        (2, 1..) => Selector::Group(id_of(id as u32)),
+        (3, _) => {
+            let file = current().files.with(|f| f.clone()).get(id as i32)?;
+            let fd = special::<PidFd>(&*file).ok_or(Errno::EBADF)?;
+            if file.status().nonblock() && options & proc::WNOHANG == 0 {
+                // Says EAGAIN where a caller that does not want to wait would be told nothing.
+                let w = proc::wait(Selector::Pid(fd.process.pid), options | proc::WNOHANG | proc::WNOWAIT)?;
+                w.ok_or(Errno::EAGAIN)?;
+            }
+            Selector::Pid(fd.process.pid)
+        }
         _ => return Err(Errno::EINVAL),
     };
     let w = proc::wait(who, options)?;
@@ -115,15 +133,15 @@ pub fn waitid(a: &[u64; 6]) -> Res<u64> {
 // --- numbers and groups ---------------------------------------------------------------------
 
 pub fn getpid() -> Res<u64> {
-    Ok(current().pid as u64)
+    Ok(current().id.own() as u64)
 }
 
 pub fn getppid() -> Res<u64> {
-    Ok(current().ppid() as u64)
+    Ok(number_of(current().ppid()) as u64)
 }
 
 pub fn gettid() -> Res<u64> {
-    Ok(sched::current_tid() as u64)
+    Ok(sched::current().th().own_number() as u64)
 }
 
 pub fn set_tid_address(va: u64) -> Res<u64> {
@@ -135,22 +153,23 @@ pub fn set_tid_address(va: u64) -> Res<u64> {
 fn target(pid: u64) -> Res<Arc<Process>> {
     match pid as i32 {
         0 => Ok(current()),
-        1.. => proc::find(pid as u32).ok_or(Errno::ESRCH),
+        1.. => proc::by_number(pid as u32).ok_or(Errno::ESRCH),
         _ => Err(Errno::ESRCH),
     }
 }
 
 pub fn setpgid(pid: u64, pgid: u64) -> Res<u64> {
     // Negative numbers are too large ones for it, and neither exist nor are valid.
-    proc::setpgid(pid as u32, pgid as u32).map(|()| 0)
+    let id = |n: u32| if n == 0 || n > i32::MAX as u32 { n } else { id_of(n) };
+    proc::setpgid(id(pid as u32), id(pgid as u32)).map(|()| 0)
 }
 
 pub fn getpgid(pid: u64) -> Res<u64> {
-    Ok(target(pid)?.pgid() as u64)
+    Ok(number_of(target(pid)?.pgid()) as u64)
 }
 
 pub fn getsid(pid: u64) -> Res<u64> {
-    Ok(target(pid)?.sid() as u64)
+    Ok(number_of(target(pid)?.sid()) as u64)
 }
 
 pub fn setsid() -> Res<u64> {
@@ -350,8 +369,8 @@ fn by_priority_scope(which: u64, who: u64) -> Res<Vec<Arc<Process>>> {
     let me = current();
     let list: Vec<_> = match which as u32 {
         0 if who == 0 => alloc::vec![me],
-        0 => proc::find(who).into_iter().collect(),
-        1 => proc::group(if who == 0 { me.pgid() } else { who }),
+        0 => proc::by_number(who).into_iter().collect(),
+        1 => proc::group(if who == 0 { me.pgid() } else { id_of(who) }),
         2 => {
             let uid = if who == 0 { me.cred().uid } else { who };
             proc::all().into_iter().filter(|p| p.cred().uid == uid).collect()
@@ -392,7 +411,7 @@ fn thread_exists(tid: u64) -> Res<()> {
 fn thread(tid: u64) -> Res<Arc<Task>> {
     match tid as i32 {
         0 => Ok(sched::current()),
-        1.. => proc::find_thread(tid as u32).ok_or(Errno::ESRCH),
+        1.. => proc::thread_by_number(tid as u32).ok_or(Errno::ESRCH),
         _ => Err(Errno::EINVAL),
     }
 }
@@ -484,10 +503,27 @@ pub fn futex(a: &[u64; 6]) -> Res<u64> {
 }
 
 pub fn prctl(a: &[u64; 6]) -> Res<u64> {
+    const PR_SET_PDEATHSIG: u32 = 1;
+    const PR_GET_PDEATHSIG: u32 = 2;
+    const PR_SET_NO_NEW_PRIVS: u32 = 38;
+    const PR_GET_NO_NEW_PRIVS: u32 = 39;
     const PR_SET_NAME: u32 = 15;
     const PR_GET_NAME: u32 = 16;
     let p = current();
     match a[0] as u32 {
+        PR_SET_PDEATHSIG if a[1] <= 64 => {
+            p.death_signal.store(a[1] as u32, Relaxed);
+            Ok(0)
+        }
+        PR_GET_PDEATHSIG => {
+            store(a[1], &p.death_signal.load(Relaxed).to_le_bytes())?;
+            Ok(0)
+        }
+        PR_SET_NO_NEW_PRIVS if a[1..5] == [1, 0, 0, 0] => {
+            p.no_new_rights.store(true, Relaxed);
+            Ok(0)
+        }
+        PR_GET_NO_NEW_PRIVS if a[1..5] == [0; 4] => Ok(p.no_new_rights.load(Relaxed) as u64),
         PR_SET_NAME => {
             // Up to 16 bytes, but only as far as the string goes.
             let mut name = [0; 16];
@@ -526,4 +562,17 @@ pub fn arch_prctl(code: u64, addr: u64) -> Res<u64> {
         _ => return Err(Errno::EINVAL),
     }
     Ok(0)
+}
+
+/// Nobody can be traced, as on a Linux with 3 in /proc/sys/kernel/yama/ptrace_scope: neither oneself nor others.
+pub fn ptrace(request: u64, pid: u64) -> Res<u64> {
+    const TRACEME: u64 = 0;
+    const ATTACH: u64 = 16;
+    const SEIZE: u64 = 0x4206;
+    if request == TRACEME {
+        return Err(Errno::EPERM);
+    }
+    proc::thread_by_number(pid as u32).ok_or(Errno::ESRCH)?;
+    // All other requests are for somebody who is traced already.
+    Err(if matches!(request, ATTACH | SEIZE) { Errno::EPERM } else { Errno::ESRCH })
 }

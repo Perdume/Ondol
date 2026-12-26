@@ -2,9 +2,13 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 
-use super::percpu;
+use alloc::boxed::Box;
+
+use super::{boot, percpu};
+use crate::mm::TABLES;
+use crate::mm::paging::{self, Pte};
 
 pub const KERNEL_CS: u16 = 0x10;
 pub const KERNEL_DS: u16 = 0x18;
@@ -40,8 +44,10 @@ pub struct Tables {
     tss: Tss,
 }
 
+/// One page.
 type Idt = [[u64; 2]; 256];
 
+#[repr(align(4096))]
 struct Shared<T>(UnsafeCell<T>);
 // SAFETY: `BOOT` is written during boot and then only by the boot processor, during a task switch
 // and with interrupts off. `IDT` is written once, before the other processors start.
@@ -49,6 +55,8 @@ unsafe impl<T> Sync for Shared<T> {}
 
 static BOOT: Shared<Tables> = Shared(UnsafeCell::new(Tables::new()));
 static IDT: Shared<Idt> = Shared(UnsafeCell::new([[0; 2]; 256]));
+/// Where the processors are told that it is.
+static IDT_AT: AtomicU64 = AtomicU64::new(0);
 
 impl Tables {
     pub const fn new() -> Self {
@@ -103,9 +111,25 @@ pub fn init() {
                 addr >> 32,
             ];
         }
-        let stacks = (&raw mut BOOT_STACKS).cast::<Stack>();
-        load(0, BOOT.0.get(), [1, 2, 3].map(|n| stacks.add(n) as u64));
+        IDT_AT.store(idt as u64, Ordering::Relaxed);
+        load(0, BOOT.0.get(), boot_stacks());
     }
+}
+
+fn boot_stacks() -> [u64; 3] {
+    [1, 2, 3].map(|n| (&raw mut BOOT_STACKS).cast::<Stack>().wrapping_add(n) as u64)
+}
+
+/// Lets the boot processor use tables that are not part of the kernel image, and makes the IDT appear at a
+/// place that is always the same. A program can ask a processor where these are (`sidt`, `sgdt`), unless
+/// that is new enough to refuse (UMIP), and it must not learn from this where the kernel is. Other
+/// processors start with such tables. Once there is a heap, on the boot processor.
+pub fn hide() {
+    let idt = boot::physical(IDT.0.get() as u64);
+    paging::kernel_map(TABLES, Pte::kernel_text(idt).set_executable(false)).expect("no memory for page tables");
+    IDT_AT.store(TABLES, Ordering::Relaxed);
+    // SAFETY: the tables stay for good, and nothing has been lent while there is no task.
+    unsafe { load(0, Box::into_raw(Box::new(Tables::new())), boot_stacks()) };
 }
 
 /// Makes `t` the tables of the running processor, which gets the number `id`. `stacks` are the
@@ -123,7 +147,7 @@ pub unsafe fn load(id: usize, t: *mut Tables, stacks: [u64; 3]) {
         (*t).gdt[9] = base >> 32;
 
         let gdtr = pointer(&raw const (*t).gdt as u64, size_of::<[u64; 10]>());
-        let idtr = pointer(IDT.0.get() as u64, size_of::<Idt>());
+        let idtr = pointer(IDT_AT.load(Ordering::Relaxed), size_of::<Idt>());
         asm!(
             "lgdt [{gdtr}]",
             "push {cs}",

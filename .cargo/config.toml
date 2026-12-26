@@ -1,3 +1,19 @@
-# The boot loader puts the kernel at a fixed place (docs/BOOT.md), so no position independence.
+# The kernel moves to another place at every start (docs/BOOT.md), so it is position independent, which
+# is the default for this target.
 [target.x86_64-unknown-none]
-rustflags = ["-C", "relocation-model=static", "-C", "force-frame-pointers=yes"]
+rustflags = ["-C", "force-frame-pointers=yes"]
+
+# Programs of Ondol itself (store) need nothing but the kernel.
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "relocation-model=static", "-C", "strip=symbols"]
+
+# One file that needs nothing but Windows. The linker would write the time of day into it.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "strip=symbols", "-C", "link-arg=-Wl,--no-insert-timestamp"]
+
+# Crates of others are in vendor/, unchanged. No build needs a network.
+[source.crates-io]
+replace-with = "vendored"
+
+[source.vendored]
+directory = "vendor"

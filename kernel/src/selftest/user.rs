@@ -7,8 +7,8 @@ use alloc::vec::Vec;
 use core::arch::{asm, global_asm};
 
 use super::MS;
-use crate::arch::cpu::RFLAGS_IF;
-use crate::arch::{TrapFrame, now_ns, trap};
+use crate::arch::cpu::{Fpu, RFLAGS_IF};
+use crate::arch::{TrapFrame, boot, now_ns, trap};
 use crate::mm::PAGE;
 use crate::mm::space::{Limits, Space};
 use crate::mm::vma::{Backing, MapFlags, Prot};
@@ -103,7 +103,8 @@ programs! {
     p_rsp: "mov rsp, rdi", "push rax";
     p_rsp_syscall: "mov rsp, rdi", "mov eax, 9", "syscall", "xor eax, eax", "syscall";
     p_sysenter: "sysenter";
-    p_xgetbv: "xor ecx, ecx", "xgetbv";
+    p_xgetbv: "xor ecx, ecx", "xgetbv", "mov esi, eax", "xor eax, eax", "syscall";
+    p_xsetbv: "xsetbv";
     p_flags: "push rdi", "popfq", "int3", "mov eax, 7", "syscall", "pushfq", "pop rsi", "int3";
     p_iopl: "push 0x3202", "popfq", "pushfq", "pop rsi", "cli";
     // Every register keeps its value across traps, system calls and other programs' turns.
@@ -204,19 +205,27 @@ pub fn exceptions() {
     expect!(p_kernel_ds => GP, 0x18, 5);
     // Invalid in long mode for AMD, without a target for Intel.
     assert!([6, GP].contains(&run!(p_sysenter)[0].vec));
-    expect!(p_xgetbv => 6, 0, 2);
+    // Programs may ask which registers the kernel keeps for them, but not change that.
+    if Fpu::is_extended() {
+        let parts = expect!(p_xgetbv => SYSCALL, 0, 11)[0].tf.rsi;
+        assert!(parts & !(Fpu::PARTS as u64) == 0 && parts & 3 == 3, "XCR0 is {parts:#x}");
+        expect!(p_xsetbv => GP, 0, 0);
+    } else {
+        expect!(p_xgetbv => 6, 0, 2);
+        expect!(p_xsetbv => 6, 0, 0);
+    }
 }
 
 pub fn bad_addresses() {
-    const KERNEL: u64 = 0xffff_ffff_8020_0000;
+    let kernel = boot::start();
     const DIRECT: u64 = 0xffff_8000_0020_0000;
     const HOLE: u64 = 0x1234_5678_0000_0000;
     // Error code bits: 1 present, 2 write, 4 user, 16 instruction.
     let fault = |s: Vec<Seen>, va: u64| assert!(s[0].cr2 == va);
     fault(expect!(p_read, rdi = 0 => PF, 4, 0), 0);
-    fault(expect!(p_read, rdi = KERNEL => PF, 5, 0), KERNEL);
+    fault(expect!(p_read, rdi = kernel => PF, 5, 0), kernel);
     fault(expect!(p_read, rdi = DIRECT => PF, 5, 0), DIRECT);
-    fault(expect!(p_write, rdi = KERNEL => PF, 7, 0), KERNEL);
+    fault(expect!(p_write, rdi = kernel => PF, 7, 0), kernel);
     fault(expect!(p_write, rdi = READ_ONLY + 8 => PF, 7, 0), READ_ONLY + 8);
     fault(expect!(p_write, rdi = CODE => PF, 7, 0), CODE);
     // Not a canonical address: #GP, or #SS through the stack registers, on a real CPU. QEMU's
@@ -230,7 +239,7 @@ pub fn bad_addresses() {
     let s = run!(p_rsp, rdi = HOLE);
     assert!((s[0].vec, s[0].err) == (SS, 0) || s[0].vec == PF && s[0].cr2 == HOLE - 8);
     assert!(hole(run!(p_jump, rdi = HOLE), GP) != 0);
-    for (to, err) in [(DATA, 0x15), (KERNEL, 0x15), (0x7000_0000, 0x14)] {
+    for (to, err) in [(DATA, 0x15), (kernel, 0x15), (0x7000_0000, 0x14)] {
         let s = run!(p_jump, rdi = to);
         assert!((s[0].vec, s[0].err, s[0].cr2, s[0].tf.rip) == (PF, err, to, to), "jump to {to:#x}: {:#x}", s[0].err);
     }

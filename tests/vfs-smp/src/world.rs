@@ -15,6 +15,14 @@ pub mod arch {
     pub fn fill_random(to: &mut [u8]) {
         to.fill(4);
     }
+    pub fn rand_u64() -> u64 {
+        4
+    }
+    pub mod time {
+        pub fn tsc_khz() -> u64 {
+            1_000_000
+        }
+    }
     pub mod percpu {
         use std::cell::Cell;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,6 +67,19 @@ pub mod arch {
     }
 }
 
+pub mod cmdline {
+    pub fn text() -> &'static [u8] {
+        b""
+    }
+}
+
+pub mod launcher {
+    use crate::errno::{Errno, Res};
+    pub fn command(_: &str) -> Res<()> {
+        Err(Errno::ENODEV)
+    }
+}
+
 pub mod panic {
     pub fn is_dying() -> bool {
         false
@@ -71,6 +92,7 @@ pub mod sched {
     use crate::mm::space::Space;
     use crate::proc::Process;
     use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};
 
     pub static POLL: crate::sync::WaitQueue = crate::sync::WaitQueue::new();
@@ -113,6 +135,13 @@ pub mod sched {
         pub fn poke(&self) {
             self.s.lock().unwrap().signal = true;
         }
+        pub fn tid(&self) -> u32 {
+            self.tid
+        }
+        /// Only for the shared folder of the host, which is not here.
+        pub fn began(&self) -> u64 {
+            0
+        }
         pub fn is_kernel(&self) -> bool {
             self.process.is_none()
         }
@@ -128,6 +157,11 @@ pub mod sched {
         let t = Arc::new(Task { tid, process, s: Mutex::default() });
         ME.with(|m| *m.borrow_mut() = Some(t.clone()));
         t
+    }
+    /// The CPU has nothing to do any more. A thread that ends would let go of its task when somebody else may be
+    /// that CPU already.
+    pub fn no_task() {
+        drop(ME.with(|m| m.borrow_mut().take()));
     }
     pub fn current() -> Arc<Task> {
         ME.with(|m| m.borrow().clone().unwrap())
@@ -160,13 +194,22 @@ pub mod sched {
             std::thread::yield_now();
         }
     }
+    pub fn breathe() -> bool {
+        false
+    }
+    /// None for a task of the kernel.
+    pub fn with_proc<R>(f: impl FnOnce(&Arc<Process>) -> R) -> Option<R> {
+        current().process.as_ref().map(f)
+    }
     pub fn sleep_until(deadline: u64) {
         std::thread::sleep(std::time::Duration::from_nanos(deadline.saturating_sub(now_ns())));
     }
     pub fn spawn_kernel(f: fn() -> !) {
+        static CPU: AtomicUsize = AtomicUsize::new(crate::arch::percpu::MAX_CPUS);
+        let cpu = CPU.fetch_sub(1, Relaxed) - 1;
         std::thread::spawn(move || {
-            crate::arch::percpu::become_cpu(15);
-            become_task(1 << 24, None);
+            crate::arch::percpu::become_cpu(cpu);
+            become_task(1 << 24 | cpu as u32, None);
             f()
         });
     }
@@ -196,12 +239,100 @@ pub mod sched {
 pub mod proc {
     use crate::mm::space::Space;
     use crate::sync::KCell;
-    use crate::vfs::{FdTable, FsCtx, Inode};
+    use crate::vfs::{FdTable, FsCtx, Place};
     use std::sync::Arc;
 
     pub mod signal {
+        pub const SIGILL: u32 = 4;
+        pub const SIGBUS: u32 = 7;
+        pub const SIGFPE: u32 = 8;
+        pub const SIGKILL: u32 = 9;
+        pub const SIGSEGV: u32 = 11;
         pub const SIGPIPE: u32 = 13;
+        pub const SIGCHLD: u32 = 17;
+        pub const SIGINFO_SIZE: usize = 128;
+        pub struct SigInfo;
+        impl SigInfo {
+            pub fn to_bytes(&self) -> [u8; SIGINFO_SIZE] {
+                [0; SIGINFO_SIZE]
+            }
+            pub fn user(_: u32) -> SigInfo {
+                SigInfo
+            }
+        }
+        pub fn fetch(_: u64) -> Option<SigInfo> {
+            None
+        }
+        pub fn pending_set() -> u64 {
+            0
+        }
+        pub fn rests(_: &super::Process) -> bool {
+            false
+        }
+        pub fn frost(_: &super::Process) {}
+        pub fn send_many(_: SigInfo, _: impl Fn(&super::Process) -> bool, _: impl Fn(&super::Process) -> bool) -> crate::errno::Res<()> {
+            Err(crate::errno::Errno::ESRCH)
+        }
     }
+    /// Everybody is in the first one of each kind.
+    pub mod ns {
+        use super::Process;
+        use crate::mm::memcg::{self, Cgroup};
+        use crate::net::NetNs;
+        use std::sync::{Arc, OnceLock};
+        pub struct PidNs {
+            pub number: u64,
+            pub view: u32,
+        }
+        #[rustfmt::skip]
+        impl PidNs {
+            pub fn first() -> Arc<PidNs> {
+                static FIRST: OnceLock<Arc<PidNs>> = OnceLock::new();
+                FIRST.get_or_init(|| Arc::new(PidNs { number: 1, view: 0 })).clone()
+            }
+            pub fn is_first(&self) -> bool { true }
+            pub fn who(&self, number: u32) -> Option<u32> { Some(number) }
+            pub fn number_of(&self, id: u32) -> u32 { id }
+            pub fn sees(&self, _: &Process) -> bool { true }
+            pub fn numbers_below(&self, _: &PidNs, id: u32) -> Vec<u32> { vec![id] }
+        }
+        pub fn of_view(view: u32) -> Option<Arc<PidNs>> {
+            (view == 0).then(PidNs::first)
+        }
+        pub fn fresh_number() -> u64 {
+            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            static NEXT: AtomicU64 = AtomicU64::new(10);
+            NEXT.fetch_add(1, Relaxed)
+        }
+        pub struct Pid {
+            pub ns: Arc<PidNs>,
+        }
+        pub struct Uts {
+            pub number: u64,
+        }
+        impl Uts {
+            pub fn host(&self) -> String {
+                String::from("test")
+            }
+        }
+        pub struct GroupNs {
+            pub number: u64,
+            pub top: Arc<Cgroup>,
+        }
+        pub struct Spaces {
+            pub uts: Arc<Uts>,
+            pub net: Arc<NetNs>,
+            pub groups: Arc<GroupNs>,
+            pub pid_for_children: Arc<PidNs>,
+        }
+        impl Spaces {
+            pub fn first() -> Spaces {
+                Spaces { uts: Arc::new(Uts { number: 2 }), net: Arc::new(NetNs { number: 3 }), groups: Arc::new(GroupNs { number: 4, top: memcg::root() }), pid_for_children: PidNs::first() }
+            }
+        }
+    }
+    pub use ns::PidNs;
+    pub const PID_MAX: u32 = 32768;
 
     #[derive(Clone)]
     pub struct Cred {
@@ -243,13 +374,17 @@ pub mod proc {
         pub files: KCell<Arc<FdTable>>,
         pub fs: KCell<Arc<KCell<FsCtx>>>,
         pub space: Arc<Space>,
+        pub oom_adj: std::sync::atomic::AtomicI32,
+        pub no_new_rights: std::sync::atomic::AtomicBool,
+        pub id: ns::Pid,
+        pub member: crate::mm::memcg::Member,
     }
     static ALL: KCell<Vec<Arc<Process>>> = KCell::new(Vec::new());
 
     #[rustfmt::skip]
     impl Process {
         pub fn new(pid: u32, files: Arc<FdTable>, ctx: FsCtx) -> Arc<Process> {
-            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new() });
+            let p = Arc::new(Process { pid, files: KCell::new(files), fs: KCell::new(Arc::new(KCell::new(ctx))), space: Space::new(), oom_adj: Default::default(), no_new_rights: Default::default(), id: ns::Pid { ns: PidNs::first() }, member: Default::default() });
             ALL.with(|a| a.push(p.clone()));
             p
         }
@@ -269,13 +404,17 @@ pub mod proc {
         pub fn rlimit(&self, which: u32) -> (u64, u64) {
             if which == 7 { (1024, 1024) } else { (u64::MAX, u64::MAX) }
         }
-        pub fn exe(&self) -> Option<Arc<Inode>> { None }
+        pub fn auxv(&self) -> Vec<u8> { Vec::new() }
+        pub fn exe(&self) -> Option<Arc<Place>> { None }
         pub fn cmdline(&self) -> Vec<u8> { Vec::new() }
         pub fn environ(&self) -> Vec<u8> { Vec::new() }
         pub fn comm(&self) -> Vec<u8> { b"test".to_vec() }
         pub fn threads(&self) -> Vec<u32> { vec![self.pid] }
         pub fn cpu_of(&self, _: u32) -> usize { 0 }
         pub fn space(&self) -> Option<Arc<Space>> { Some(self.space.clone()) }
+        pub fn is_zombie(&self) -> bool { false }
+        pub fn is_dying(&self) -> bool { false }
+        pub fn set_comm(&self, _: &[u8]) {}
         pub fn state_char(&self) -> char { 'R' }
         pub fn sig_masks(&self) -> SigMasks { SigMasks::default() }
         pub fn times(&self) -> Times { Times::default() }
@@ -283,15 +422,29 @@ pub mod proc {
         pub fn pgid(&self) -> u32 { 1 }
         pub fn sid(&self) -> u32 { 1 }
         pub fn tty_nr(&self) -> i32 { 0 }
-        pub fn tpgid(&self) -> i32 { -1 }
+        pub fn tpgid(&self) -> Option<u32> { None }
         pub fn nice(&self) -> i32 { 0 }
         pub fn start_ns(&self) -> u64 { 0 }
+        pub fn spaces(&self) -> ns::Spaces { ns::Spaces::first() }
+        pub fn change_spaces(&self, f: impl FnOnce(&mut ns::Spaces)) { f(&mut self.spaces()) }
     }
     pub fn current() -> Arc<Process> {
         crate::sched::current().proc().clone()
     }
     pub fn find(pid: u32) -> Option<Arc<Process>> {
         ALL.with(|a| a.iter().find(|p| p.pid == pid).cloned())
+    }
+    pub fn all() -> Vec<Arc<Process>> {
+        ALL.with(|a| a.clone())
+    }
+    pub fn number_of(id: u32) -> u32 {
+        id
+    }
+    pub fn rules_machine() -> bool {
+        true
+    }
+    pub fn oom_kills() -> u64 {
+        0
     }
     pub fn pid_list() -> Vec<u32> {
         ALL.with(|a| a.iter().map(|p| p.pid).collect())
@@ -316,8 +469,21 @@ pub mod tty {
     pub fn open(_: u32, _: u32, _: u32) -> Res<Arc<dyn File>> {
         Err(Errno::ENXIO)
     }
+    pub mod pty {
+        pub const MAJOR: u32 = 136;
+        pub fn owner(_: u32) -> Option<(u32, u32)> {
+            None
+        }
+        pub fn number(_: u32) -> Option<()> {
+            None
+        }
+        pub fn list() -> Vec<u32> {
+            Vec::new()
+        }
+    }
 }
 pub mod pipe {
+    pub const MOST: usize = 1 << 20;
     use crate::errno::{Errno, Res};
     use crate::vfs::File;
     use std::sync::Arc;
@@ -328,35 +494,144 @@ pub mod pipe {
     }
 }
 
-/// A disk in memory.
+/// No network, but /proc tells about one.
+pub mod net {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    pub enum NetFile {
+        Dev,
+    }
+    impl NetFile {
+        pub const ALL: &'static [(&'static str, NetFile)] = &[("dev", NetFile::Dev)];
+    }
+    pub struct NetNs {
+        pub number: u64,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+    pub enum IfaceFile {
+        Mtu,
+    }
+    impl IfaceFile {
+        pub const ALL: &'static [(&'static str, IfaceFile)] = &[("mtu", IfaceFile::Mtu)];
+    }
+    pub fn ifaces(_: &NetNs) -> Vec<(u32, String)> {
+        vec![(1, String::from("lo"))]
+    }
+    pub fn iface_text(_: &NetNs, index: u32, _: IfaceFile) -> Option<String> {
+        (index == 1).then(|| String::from("65536\n"))
+    }
+    pub fn current_ns() -> std::sync::Arc<NetNs> {
+        crate::proc::current().spaces().net
+    }
+    pub fn text(_: &NetNs, _: NetFile) -> String {
+        String::new()
+    }
+    #[derive(Default)]
+    pub struct UnixSlot;
+    pub const LARGEST_BUFFER: usize = 1;
+    pub const MOST_WAITING: usize = 1;
+    pub const PORTS: (u32, u32) = (32768, 60999);
+    pub const PIECES: usize = 1;
+    pub const MOST_INCOMPLETE: usize = 1;
+    pub const PIECES_WAIT: u64 = 1;
+    pub const MOST_HALF: usize = 1;
+    pub fn most_pages() -> usize {
+        1
+    }
+}
+pub mod misc {
+    use crate::errno::Res;
+    pub fn host() -> String {
+        String::new()
+    }
+    pub fn domain() -> String {
+        String::new()
+    }
+    pub fn set_domain(_: &str) -> Res<()> {
+        Ok(())
+    }
+    pub fn set_host(_: &str) -> Res<()> {
+        Ok(())
+    }
+}
+
+/// Two disks in memory: the one with the system, which has a partition, and one without anything on it.
 pub mod drivers {
     use crate::mm::Frame;
     use ondol_fs::{Disk, Io};
+    use std::fmt;
     use std::sync::Mutex;
 
+    pub const MAJOR: u32 = 254;
     pub const BLOCKS: usize = 32768;
-    static DISK: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    static DISKS: [Mutex<Vec<u8>>; 2] = [const { Mutex::new(Vec::new()) }; 2];
 
     pub fn power_on() {
-        *DISK.lock().unwrap() = vec![0; BLOCKS * 4096];
+        for d in &DISKS {
+            *d.lock().unwrap() = vec![0; BLOCKS * 4096];
+        }
     }
-    pub struct Partition;
-    pub fn root_disk() -> Partition {
-        Partition
+    /// A channel to the host. There is none.
+    pub enum Port {}
+    #[rustfmt::skip]
+    impl Port {
+        pub fn open(&self) { match *self {} }
+        pub fn is_connected(&self) -> bool { match *self {} }
+        pub fn has_data(&self, _: bool) -> bool { match *self {} }
+        pub fn has_room(&self, _: bool) -> bool { match *self {} }
+        pub fn news(&self) -> u64 { match *self {} }
+        pub fn wait_for_data(&self, _: bool) -> bool { match *self {} }
+        pub fn wait_for_room(&self, _: bool) -> bool { match *self {} }
+        pub fn take(&self, _: usize, _: &mut dyn FnMut(&[u8])) -> usize { match *self {} }
+        pub fn put(&self, _: usize, _: &mut dyn FnMut(&mut [u8])) -> usize { match *self {} }
+    }
+    pub fn port(_: &str) -> Option<&'static Port> {
+        None
+    }
+    #[derive(Clone, Copy, Debug)]
+    pub struct Partition {
+        pub minor: u32,
+    }
+    impl fmt::Display for Partition {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str(["vda1", "vdb"][self.disk() as usize])
+        }
+    }
+    impl Partition {
+        pub fn disk(&self) -> u32 {
+            self.minor / 16
+        }
+        pub fn is_read_only(&self) -> bool {
+            false
+        }
+        pub fn overlaps(&self, o: &Partition) -> bool {
+            self.minor == o.minor
+        }
+        fn bytes(&self) -> std::sync::MutexGuard<'static, Vec<u8>> {
+            DISKS[self.disk() as usize].lock().unwrap()
+        }
+    }
+    pub fn all_disks() -> impl Iterator<Item = Partition> {
+        [1, 16].into_iter().map(|minor| Partition { minor })
+    }
+    pub fn disk(minor: u32) -> Option<Partition> {
+        all_disks().find(|p| p.minor == minor)
+    }
+    pub fn root_disk() -> (Partition, bool) {
+        (Partition { minor: 1 }, false)
     }
     impl Disk<Frame> for Partition {
         fn blocks(&self) -> u64 {
             BLOCKS as u64
         }
         fn read(&self, at: u64, pages: &[Frame]) -> Result<(), Io> {
-            let d = DISK.lock().unwrap();
+            let d = self.bytes();
             for (p, k) in pages.iter().zip(at as usize..) {
                 p.store(0, &d[k * 4096..][..4096]);
             }
             Ok(())
         }
         fn write(&self, pages: &[(u64, Frame)]) -> Result<(), Io> {
-            let mut d = DISK.lock().unwrap();
+            let mut d = self.bytes();
             for (k, p) in pages {
                 p.load(0, &mut d[*k as usize * 4096..][..4096]);
             }
