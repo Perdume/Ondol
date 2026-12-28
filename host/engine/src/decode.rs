@@ -773,8 +773,8 @@ impl Inst {
             0x10 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2a | 0x2b | 0x37..=0x41 | 0xdb..=0xdf if self.p66 => self.media(16, true),
             0x17 if self.p66 => Info { kills: ALL, changes: ALL, ..self.media(16, true) },
             0x20..=0x25 | 0x30..=0x35 if self.p66 => self.media([8, 4, 2, 8, 4, 8][(self.op & 15) as usize], false),
-            // SHA-NI memory operands do not require 16-byte alignment.
-            0xc8..=0xcd => self.media(16, false),
+            // SHA-NI memory operands require 16-byte alignment on Intel, but not on AMD.
+            0xc8..=0xcd => self.media(16, !features().amd),
             0xf0 | 0xf1 if self.rep == 0xf2 => {
                 let size = if self.op == 0xf0 { 1 } else { v };
                 Info {
@@ -794,8 +794,8 @@ impl Inst {
         let out = |size| Info { reg_use: Use::Read, rm: Kind::General(4), rm_use: Use::Write, ..self.media(size, false) };
         match self.op {
             0x0f => self.packed(),
-            // SHA1RNDS4 memory operand does not require 16-byte alignment.
-            0xcc => self.media(16, false),
+            // SHA1RNDS4 memory operand requires 16-byte alignment on Intel, but not on AMD.
+            0xcc => self.media(16, !features().amd),
             _ if !self.p66 => Info { act: Act::Undefined, ..Default::default() },
             0x0a => self.media(4, false),
             0x0b => self.media(8, false),
