@@ -151,6 +151,7 @@ pub const fn condition(cc: u8) -> u8 {
 /// What this processor has of what not every one has.
 #[derive(Clone, Copy)]
 struct Features {
+    amd: bool,
     sse3: bool,
     ssse3: bool,
     sse41: bool,
@@ -167,10 +168,13 @@ struct Features {
 fn features() -> Features {
     static ONCE: OnceLock<Features> = OnceLock::new();
     *ONCE.get_or_init(|| {
+        let top = __cpuid(0);
         let c = __cpuid(1).ecx;
-        let b = if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+        let b = if top.eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
         let has = |word: u32, bit: u32| word >> bit & 1 != 0;
         Features {
+            // "AuthenticAMD"
+            amd: (top.ebx, top.edx, top.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163),
             sse3: has(c, 0),
             pclmul: has(c, 1),
             ssse3: has(c, 9),
@@ -499,7 +503,8 @@ impl Inst {
             0x8d if !self.is_reg => act(Lea),
             0x8e => act(StepAway),
             0x8f if sub == 0 => act(PopRm),
-            0x90 if self.rep == 0xf3 || self.rm == 0 => act(Nop), // `pause` is one, too
+            // `f3 90` is `pause`, but with REX.B (`rm == 8`) AMD executes `xchg r8, rax` while Intel treats it as `pause`.
+            0x90 if self.rm == 0 || (self.rep == 0xf3 && !features().amd) => act(Nop),
             0x90..=0x97 => act(XchgAx),
             0x98 | 0x99 => act(Verbatim),
             0x9b => act(Verbatim),
