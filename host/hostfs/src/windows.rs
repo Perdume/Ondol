@@ -145,7 +145,11 @@ struct Handle(OwnedHandle);
 /// Opens a name in a folder, or the same thing once more if the name is empty.
 fn open(folder: Option<&Handle>, name: &[u16], access: i32, how: i32, options: i32) -> Result<Handle> {
     let bytes = u16::try_from(size_of_val(name)).map_err(|_| ENAMETOOLONG)?;
-    let mut name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
+    let mut name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: if name.is_empty() { null_mut() } else { name.as_ptr().cast_mut() },
+    };
     let mut what = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
         RootDirectory: folder.map_or(null_mut(), |f| f.0.as_raw_handle()),
@@ -155,10 +159,13 @@ fn open(folder: Option<&Handle>, name: &[u16], access: i32, how: i32, options: i
         ..Default::default()
     };
     let (mut h, mut done) = (null_mut(), IO_STATUS_BLOCK::default());
-    let options = options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_NO_RECALL;
+    let is_dir = options & FILE_DIRECTORY_FILE != 0;
+    // MS-FSA / NTFS rejects FILE_OPEN_NO_RECALL combined with FILE_DIRECTORY_FILE (STATUS_INVALID_PARAMETER).
+    let options = options | FILE_SYNCHRONOUS_IO_NONALERT | if is_dir { 0 } else { FILE_OPEN_NO_RECALL };
+    let attrs = if is_dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
     // SAFETY: everything that is pointed to lives until the call is over, and nothing goes on after it.
     let s = unsafe {
-        NtCreateFile(&mut h, (access | SYNCHRONIZE) as u32, &mut what, &mut done, null_mut(), FILE_ATTRIBUTE_NORMAL as u32, SHARE_ALL as u32, how as u32, options as u32, null_mut(), 0)
+        NtCreateFile(&mut h, (access | SYNCHRONIZE) as u32, &mut what, &mut done, null_mut(), attrs as u32, SHARE_ALL as u32, how as u32, options as u32, null_mut(), 0)
     };
     status(s)?;
     // SAFETY: it is new, and nobody else knows it.
@@ -390,7 +397,18 @@ pub struct Root(Arc<Share>);
 
 impl Root {
     pub fn open(folder: &Path) -> io::Result<(Root, Node)> {
-        let code = |e: Errno| if e == Errno::ENOTDIR { io::ErrorKind::NotADirectory.into() } else { io::Error::last_os_error() };
+        // NtCreateFile and Handle::kind return Errno directly without setting Win32 LastError.
+        let code = |e: Errno| match e {
+            ENOENT => io::ErrorKind::NotFound.into(),
+            Errno::EACCES => io::ErrorKind::PermissionDenied.into(),
+            Errno::EEXIST => io::ErrorKind::AlreadyExists.into(),
+            Errno::ENOTDIR => io::ErrorKind::NotADirectory.into(),
+            Errno::EISDIR => io::ErrorKind::IsADirectory.into(),
+            Errno::EINVAL => io::ErrorKind::InvalidInput.into(),
+            EBUSY => io::ErrorKind::ResourceBusy.into(),
+            EOPNOTSUPP => io::ErrorKind::Unsupported.into(),
+            _ => io::Error::other(format!("hostfs error {}", e.0)),
+        };
         // The way in which the kernel writes the path. Links in it are the choice of whoever shares the folder.
         let path: Vec<u16> = std::path::absolute(folder)?.as_os_str().encode_wide().collect();
         let text = |s: &str| s.encode_utf16().collect::<Vec<_>>();
