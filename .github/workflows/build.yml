@@ -263,3 +263,56 @@ jobs:
             throw 'quarantine PDF verification failed'
           }
           Write-Host 'REAL WINDOWS SMOKE TEST PASSED!'
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-and-test-linux, test-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download portable bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -lh release-assets
+          env -C release-assets sha256sum ondol-linux-portable.tar.gz ondol-win64-portable.zip > release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS.txt
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$REPO" \
+              release-assets/ondol-win64-portable.zip \
+              release-assets/ondol-linux-portable.tar.gz \
+              release-assets/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" -R "$REPO" \
+              --title "Ondol ${TAG} (Portable — Linux & Windows)" \
+              --notes "$(cat <<'EOF'
+          ## Ondol 포터블 릴리즈
+
+          ### 포함 파일
+          - **`ondol-win64-portable.zip`**: Windows 64비트 포터블 번들 (`ondol.exe`, 내장 JIT 엔진 포함, 별도 DLL/설치 불필요)
+          - **`ondol-linux-portable.tar.gz`**: Linux x86_64 정적 포터블 번들 (`ondol`, 외부 라이브러리 불필요)
+          - **`SHA256SUMS.txt`**: 무결성 확인용 SHA-256 체크섬
+
+          ### 주요 기능 및 수정 사항
+          - **저사양 PC 지원**: 호스트 CPU ≤ 2개 / RAM ≤ 4 GiB 자동 감지, `--low-spec`, `--memory`, `--cpus`, `ONDOL_LOW_SPEC=1`, `drop --ui --no-warm` / `--timeout`, JIT 코드 캐시 축소(12~48 MiB)
+          - **음소거 옵션 (`--mute` / `--quiet`, `ONDOL_MUTE=1` / `ONDOL_QUIET=1`)**: CLI 안내·상태 stderr 출력 숨김 및 터미널 비프음(`\x07`) 차단
+          - **Windows / Linux 버그 수정**: Windows ASLR(`HIGH_ENTROPY_VA`) 크래시 해소, Windows NTFS `--mount` (`NtCreateFile`), Linux OverlayFS `--mount` (`statx`), AMD/Intel x86-64 JIT 호환성 수정
+          EOF
+          )" \
+              --generate-notes \
+              release-assets/ondol-win64-portable.zip \
+              release-assets/ondol-linux-portable.tar.gz \
+              release-assets/SHA256SUMS.txt
+          fi
+
