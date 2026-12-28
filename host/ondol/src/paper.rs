@@ -171,7 +171,8 @@ fn adler(data: &[u8]) -> (u32, u32) {
 /// zlib stream, which is made in several parts at once.
 fn pack<const C: usize>(page: &Page) -> Vec<u8> {
     let (width, height) = (page.width as usize, page.height as usize);
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(height.div_ceil(64));
+    let max_threads = if crate::machine::is_low_spec() { 1 } else { 8 };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(max_threads).min(height.div_ceil(64)).max(1);
     let each = height.div_ceil(threads);
     let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
         let all: Vec<_> = (0..height).step_by(each).map(|from| s.spawn(move || band::<C>(page, width, from, (from + each).min(height)))).collect();

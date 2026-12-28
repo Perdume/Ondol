@@ -28,6 +28,19 @@ use args::{Args, Command};
 use folder::Folder;
 use json::Json;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_muted() -> bool {
+    MUTED.load(Ordering::Relaxed)
+}
+
+fn env_muted() -> bool {
+    ["ONDOL_MUTE", "ONDOL_QUIET"].iter().any(|k| {
+        std::env::var(k).ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    })
+}
 
 /// Why a command has not done what it was asked for, for a person.
 pub enum Fail {
@@ -45,7 +58,9 @@ impl From<String> for Fail {
 
 /// To the person who has typed the command.
 pub fn say(text: &str) {
-    eprintln!("ondol: {text}");
+    if !is_muted() {
+        eprintln!("ondol: {text}");
+    }
 }
 
 fn main() -> ExitCode {
@@ -59,12 +74,12 @@ fn main() -> ExitCode {
     match args::parse(args).and_then(run) {
         Ok(code) => ExitCode::from(code),
         Err(Fail::Usage(why)) => {
-            say(&why);
+            eprintln!("ondol: {why}");
             eprintln!("쓰는 법은 `ondol help`에 있습니다.");
             ExitCode::from(2)
         }
         Err(Fail::Trouble(why)) => {
-            say(&why);
+            eprintln!("ondol: {why}");
             ExitCode::from(1)
         }
     }
@@ -78,6 +93,7 @@ fn window_if_clicked(args: Vec<std::ffi::OsString>) -> std::vec::IntoIter<std::f
 }
 
 fn run(a: Args) -> Result<u8, Fail> {
+    MUTED.store(a.mute || env_muted(), Ordering::Relaxed);
     let folder = Folder::here()?;
     let name = &a.instance;
     let code = match a.command {
@@ -134,12 +150,12 @@ fn run(a: Args) -> Result<u8, Fail> {
             quarantine::quarantine(&folder, &quarantine::Order { file: &file, out: &out, pdf, time }, json)
         }
         #[cfg(windows)]
-        Command::DropWindow => {
-            viewer::run(&folder).map_err(|e| format!("창을 열 수 없습니다: {e}"))?;
+        Command::DropWindow { seconds, warm } => {
+            viewer::run(&folder, seconds, warm).map_err(|e| format!("창을 열 수 없습니다: {e}"))?;
             0
         }
         #[cfg(not(windows))]
-        Command::DropWindow => return Err(Fail::Usage("창은 Windows에만 있습니다. 여기서는 `ondol quarantine 파일 --out 사본.pdf`를 써 주세요.".into())),
+        Command::DropWindow { .. } => return Err(Fail::Usage("창은 Windows에만 있습니다. 여기서는 `ondol quarantine 파일 --out 사본.pdf`를 써 주세요.".into())),
         Command::DropServer => {
             warm::serve(&folder)?;
             0

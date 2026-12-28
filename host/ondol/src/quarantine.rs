@@ -339,7 +339,9 @@ fn explain(order: &Order, told: &Told, r: &Result<(), Fail>) {
         [first, ..] => say(&format!("{file}: 안전한 사본을 만들었습니다. {}부터 {}개", first.display(), told.out.len())),
     }
     told.notes().iter().for_each(|n| say(n));
-    told.entries().for_each(|e| eprintln!("  {e}"));
+    if !crate::is_muted() {
+        told.entries().for_each(|e| eprintln!("  {e}"));
+    }
 }
 
 fn as_json(told: &Told, result: &'static str, reason: Option<&'static str>, total: Duration) -> Json {

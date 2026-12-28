@@ -151,6 +151,7 @@ pub const fn condition(cc: u8) -> u8 {
 /// What this processor has of what not every one has.
 #[derive(Clone, Copy)]
 struct Features {
+    amd: bool,
     sse3: bool,
     ssse3: bool,
     sse41: bool,
@@ -167,10 +168,13 @@ struct Features {
 fn features() -> Features {
     static ONCE: OnceLock<Features> = OnceLock::new();
     *ONCE.get_or_init(|| {
+        let top = __cpuid(0);
         let c = __cpuid(1).ecx;
-        let b = if __cpuid(0).eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+        let b = if top.eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
         let has = |word: u32, bit: u32| word >> bit & 1 != 0;
         Features {
+            // "AuthenticAMD"
+            amd: (top.ebx, top.edx, top.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163),
             sse3: has(c, 0),
             pclmul: has(c, 1),
             ssse3: has(c, 9),
@@ -480,7 +484,7 @@ impl Inst {
             0x58..=0x5f => act(Pop),
             0x63 => Info { reg: Kind::General(v), reg_use: Use::Write, ..one(4, Use::Read) },
             0x68 | 0x6a => act(PushImm),
-            0x69 | 0x6b => flags(two(v, Use::Write, Use::Read), 0, ALL, ALL),
+            0x69 | 0x6b => flags(two(v, Use::Write, Use::Read), 0, CF | OF, ALL),
             0x70..=0x7f => flags(act(JumpIf(self.op & 15)), condition(self.op & 15), 0, 0),
             0x80 | 0x81 | 0x83 => {
                 let size = if self.op == 0x80 { 1 } else { v };
@@ -499,7 +503,8 @@ impl Inst {
             0x8d if !self.is_reg => act(Lea),
             0x8e => act(StepAway),
             0x8f if sub == 0 => act(PopRm),
-            0x90 if self.rep == 0xf3 || self.rm == 0 => act(Nop), // `pause` is one, too
+            // `f3 90` is `pause`, but with REX.B (`rm == 8`) AMD executes `xchg r8, rax` while Intel treats it as `pause`.
+            0x90 if self.rm == 0 || (self.rep == 0xf3 && !features().amd) => act(Nop),
             0x90..=0x97 => act(XchgAx),
             0x98 | 0x99 => act(Verbatim),
             0x9b => act(Verbatim),
@@ -525,7 +530,8 @@ impl Inst {
                     // For more than one bit nobody promises anything about OF, and processors differ.
                     (Some(1), 0..=3) => flags(i, carry, CF | OF, ALL),
                     (_, 0..=3) => flags(i, carry, CF, ALL),
-                    _ => flags(i, 0, ALL, ALL),
+                    (Some(1), _) => flags(i, 0, CF | PF | ZF | SF | OF, ALL),
+                    _ => flags(i, 0, CF | PF | ZF | SF, ALL),
                 }
             }
             0xc2 | 0xc3 => act(Return),
@@ -552,8 +558,10 @@ impl Inst {
                     0 | 1 => flags(one(size, Use::Read), 0, ALL, ALL),
                     2 => one(size, Use::Both),
                     3 => flags(one(size, Use::Both), 0, ALL, ALL),
-                    4 | 5 => flags(one(size, Use::Read), 0, ALL, ALL),
-                    _ => Info { act: Divide, ..flags(one(size, Use::Read), 0, ALL, ALL) },
+                    // Only CF and OF are defined for MUL/IMUL; AMD leaves SF/ZF/AF/PF intact.
+                    4 | 5 => flags(one(size, Use::Read), 0, CF | OF, ALL),
+                    // All arithmetic flags are undefined for DIV/IDIV; AMD leaves them intact.
+                    _ => Info { act: Divide, ..flags(one(size, Use::Read), 0, 0, ALL) },
                 }
             }
             0xfe | 0xff if sub < 2 => {
@@ -647,7 +655,9 @@ impl Inst {
             0x01 if self.is_reg && sub == 1 && self.rm & 7 == 2 => act(ClearAc),
             0x00 | 0x01 | 0x05 | 0x06 | 0x07 | 0x08 | 0x09 | 0x20..=0x23 | 0x30 => flags(act(StepAway), ALL, 0, 0),
             0x0b | 0xb9 | 0xff => act(StepAway),
-            0x0d | 0x18..=0x1f => act(Nop),
+            // 0F 0D (PREFETCH/PREFETCHW) with a register operand raises #UD on AMD processors.
+            0x0d if !self.is_reg => act(Nop),
+            0x18..=0x1f => act(Nop),
             0x10 => match self.rep {
                 0 => self.media(16, false),
                 _ => self.float(),
@@ -708,7 +718,7 @@ impl Inst {
                 flags(Info { reg: Kind::None, ..i }, 0, CF, ALL)
             }
             0xa4 | 0xac if self.imm as u8 & if v == 8 { 63 } else { 31 } != 0 => {
-                flags(two(v, Use::Read, Use::Both), 0, ALL, ALL)
+                flags(two(v, Use::Read, Use::Both), 0, CF | PF | ZF | SF, ALL)
             }
             0xa4 | 0xa5 | 0xac | 0xad => flags(two(v, Use::Read, Use::Both), 0, 0, ALL),
             0xae if self.is_reg && self.rep == 0 && sub >= 5 => act(Verbatim),
@@ -719,7 +729,7 @@ impl Inst {
                 7 => act(Nop),
                 _ => act(Undefined),
             },
-            0xaf => flags(two(v, Use::Both, Use::Read), 0, ALL, ALL),
+            0xaf => flags(two(v, Use::Both, Use::Read), 0, CF | OF, ALL),
             0xb0 => flags(two(1, Use::Read, Use::Both), 0, ALL, ALL),
             0xb1 => flags(two(v, Use::Read, Use::Both), 0, ALL, ALL),
             0xb6 | 0xb7 | 0xbe | 0xbf => {
@@ -727,8 +737,8 @@ impl Inst {
                 Info { reg: Kind::General(v), rm: Kind::General(size), size, ..two(v, Use::Write, Use::Read) }
             }
             0xb8 if self.rep == 0xf3 => flags(two(v, Use::Write, Use::Read), 0, ALL, ALL),
-            // Without a bit to be found `bsf` and `bsr` leave the register alone.
-            0xbc | 0xbd => flags(two(v, Use::Both, Use::Read), 0, ALL, ALL),
+            // Without a bit to be found `bsf` and `bsr` leave the register alone; only ZF is defined.
+            0xbc | 0xbd => flags(two(v, Use::Both, Use::Read), 0, ZF, ALL),
             0xc0 => flags(two(1, Use::Both, Use::Both), 0, ALL, ALL),
             0xc1 => flags(two(v, Use::Both, Use::Both), 0, ALL, ALL),
             0xc2 => self.float(),
@@ -763,7 +773,8 @@ impl Inst {
             0x10 | 0x14 | 0x15 | 0x28 | 0x29 | 0x2a | 0x2b | 0x37..=0x41 | 0xdb..=0xdf if self.p66 => self.media(16, true),
             0x17 if self.p66 => Info { kills: ALL, changes: ALL, ..self.media(16, true) },
             0x20..=0x25 | 0x30..=0x35 if self.p66 => self.media([8, 4, 2, 8, 4, 8][(self.op & 15) as usize], false),
-            0xc8..=0xcd => self.media(16, true),
+            // SHA-NI memory operands require 16-byte alignment on Intel, but not on AMD.
+            0xc8..=0xcd => self.media(16, !features().amd),
             0xf0 | 0xf1 if self.rep == 0xf2 => {
                 let size = if self.op == 0xf0 { 1 } else { v };
                 Info {
@@ -783,7 +794,8 @@ impl Inst {
         let out = |size| Info { reg_use: Use::Read, rm: Kind::General(4), rm_use: Use::Write, ..self.media(size, false) };
         match self.op {
             0x0f => self.packed(),
-            0xcc => self.media(16, true),
+            // SHA1RNDS4 memory operand requires 16-byte alignment on Intel, but not on AMD.
+            0xcc => self.media(16, !features().amd),
             _ if !self.p66 => Info { act: Act::Undefined, ..Default::default() },
             0x0a => self.media(4, false),
             0x0b => self.media(8, false),

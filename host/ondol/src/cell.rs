@@ -14,10 +14,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The guest gives 96 MiB of it to the program that opens the file. The rest is for the system, and for what that
-/// program is made of.
-const MEMORY_MIB: u32 = 176;
-const PROCESSORS: u32 = 2;
 /// Until the guest is ready. Without virtualization, on a busy computer, it may take a while.
 pub const BOOT: Duration = Duration::from_secs(45);
 const PORT: &str = "ondol.ch2";
@@ -80,12 +76,13 @@ fn last_words(m: &Running) -> String {
 
 /// A new machine, once it is ready. The thread that has started it has to stay.
 pub fn boot(folder: &Folder, engine: &Engine, time: Duration) -> Result<Running, NotReady> {
+    let (memory_mib, processors) = crate::machine::quarantine_resources();
     let m = Machine {
         folder: folder.root().into(),
         kernel: folder::KERNEL.into(),
         line: "init=/sbin/ondold ondol.root=vda1 ondol.launcher ondol.mode=quarantine".into(),
-        memory_mib: MEMORY_MIB,
-        processors: PROCESSORS,
+        memory_mib,
+        processors,
         disks: vec![Disk { file: folder::SYSTEM.into(), writable: false }],
         ports: vec![PORT],
         net: Net::None,

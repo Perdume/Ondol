@@ -15,9 +15,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-/// For what a machine does with one file.
-const TIME: Duration = Duration::from_secs(10);
-
 const WELCOME: &str = "수상한 파일을 여기에 끌어다 놓으세요.\n\n\
 인터넷이 없는 격리실에서 열고, 눈에 보이는 모습만 담은 안전한 사본을 만듭니다. 원본은 그대로 둡니다.\n\n\
 PDF, JPEG, PNG, WebP, ZIP을 볼 수 있습니다. 탐색기에서 파일을 복사한 뒤 여기서 Ctrl+V를 눌러도 됩니다. \
@@ -78,23 +75,30 @@ struct Shown {
 }
 
 /// Runs until the window is closed.
-pub fn run(folder: &Folder) -> io::Result<()> {
+pub fn run(folder: &Folder, seconds: Option<u32>, warm: bool) -> io::Result<()> {
     let desk = Arc::new(Desk::default());
     if ondol_sys::is_raised() {
         desk.change(|v| *v = View { title: Title::Raised, text: RAISED.into(), ..View::default() });
         return ondol_window::run(desk, |_| {});
     }
-    desk.change(|v| v.text = WELCOME.into());
-    let (warmer, office) = (Warmer::new(), Arc::new(Office::default()));
+    let timeout = Duration::from_secs(seconds.map_or(if crate::machine::is_low_spec() { 20 } else { 10 }, u64::from));
+    desk.change(|v| {
+        v.text = WELCOME.into();
+        if !warm {
+            v.title = Title::Waiting;
+        }
+    });
+    let warmer = warm.then(Warmer::new);
+    let office = Arc::new(Office::default());
     let (send, all_gone) = mpsc::channel::<()>();
-    {
-        let (warmer, folder, send) = (warmer.clone(), folder.clone(), send.clone());
-        thread::spawn(move || {
-            warmer.keep_trying(&folder);
-            drop(send);
-        });
-    }
-    {
+    if let Some(warmer) = &warmer {
+        {
+            let (warmer, folder, send) = (warmer.clone(), folder.clone(), send.clone());
+            thread::spawn(move || {
+                warmer.keep_trying(&folder);
+                drop(send);
+            });
+        }
         let (warmer, desk) = (warmer.clone(), desk.clone());
         thread::spawn(move || {
             let r = warmer.first();
@@ -110,9 +114,9 @@ pub fn run(folder: &Folder) -> io::Result<()> {
         });
     }
     {
-        let (warmer, desk, office) = (warmer.clone(), desk.clone(), office.clone());
+        let (warmer, folder, desk, office) = (warmer.clone(), folder.clone(), desk.clone(), office.clone());
         thread::spawn(move || {
-            work(&warmer, &desk, &office);
+            work(warmer.as_deref(), &folder, &desk, &office, timeout);
             drop(send);
         });
     }
@@ -130,13 +134,15 @@ pub fn run(folder: &Folder) -> io::Result<()> {
         }
     });
     office.order(|o| o.ending = true);
-    warmer.end();
+    if let Some(warmer) = &warmer {
+        warmer.end();
+    }
     // Windows ends what is left of the machines with this process. Something may still wait for a file on a network.
     let _ = all_gone.recv_timeout(Duration::from_secs(5));
     r
 }
 
-fn work(warmer: &Warmer, desk: &Desk, office: &Office) {
+fn work(warmer: Option<&Warmer>, folder: &Folder, desk: &Desk, office: &Office, timeout: Duration) {
     let mut shown: Option<Shown> = None;
     loop {
         let mut o = office.lock();
@@ -148,7 +154,7 @@ fn work(warmer: &Warmer, desk: &Desk, office: &Office) {
         }
         if let Some((path, others)) = o.next.take() {
             drop(o);
-            shown = open(warmer, desk, office, path, others);
+            shown = open(warmer, folder, desk, office, path, others, timeout);
             continue;
         }
         o.save = false;
@@ -181,7 +187,7 @@ fn put(desk: &Desk, title: Title, text: String) {
     desk.change(|v| *v = View { title, text, file: v.file + 1, ..View::default() });
 }
 
-fn open(warmer: &Warmer, desk: &Desk, office: &Office, path: PathBuf, others: usize) -> Option<Shown> {
+fn open(warmer: Option<&Warmer>, folder: &Folder, desk: &Desk, office: &Office, path: PathBuf, others: usize, timeout: Duration) -> Option<Shown> {
     if path.as_os_str().is_empty() {
         put(desk, Title::Refused("파일이 아닌 것".into()), NOTHING.into());
         return None;
@@ -190,7 +196,7 @@ fn open(warmer: &Warmer, desk: &Desk, office: &Office, path: PathBuf, others: us
     put(desk, Title::Opening(name.clone()), "격리실에서 열고 있습니다.".into());
     let mut told = Told::default();
     let mut shown = Shown { path, sheets: Vec::new(), is_picture: false };
-    let r = look(warmer, desk, office, &name, &mut told, &mut shown);
+    let r = look(warmer, folder, desk, office, &name, &mut told, &mut shown, timeout);
     if office.lock().is_enough() {
         return None;
     }
@@ -227,17 +233,33 @@ fn open(warmer: &Warmer, desk: &Desk, office: &Office, path: PathBuf, others: us
 }
 
 /// Has a machine open the file. Pages are shown as they come.
-fn look(warmer: &Warmer, desk: &Desk, office: &Office, name: &str, told: &mut Told, shown: &mut Shown) -> Result<(), Fail> {
+fn look(warmer: Option<&Warmer>, folder: &Folder, desk: &Desk, office: &Office, name: &str, told: &mut Told, shown: &mut Shown, timeout: Duration) -> Result<(), Fail> {
     let data = quarantine::read_file(&shown.path)?;
     let hint = quarantine::hint(&shown.path);
-    let Some(m) = warmer.wait(|| office.lock().is_enough()).map_err(Fail::Trouble)? else { return Ok(()) };
+    let m = match warmer {
+        Some(warmer) => {
+            let Some(m) = warmer.wait(|| office.lock().is_enough()).map_err(Fail::Trouble)? else { return Ok(()) };
+            m
+        }
+        None => {
+            let missing = folder.missing();
+            if !missing.is_empty() {
+                return Err(Fail::Trouble(missing.join(" ")));
+            }
+            let engine = crate::choice::choose(folder).map_err(Fail::Trouble)?.engine;
+            crate::cell::boot(folder, &engine, crate::cell::BOOT).map_err(|e| match e {
+                crate::cell::NotReady::Failed(why) => Fail::Trouble(why),
+                crate::cell::NotReady::Strange(_) => Fail::Blocked(quarantine::Why::Protocol),
+            })?
+        }
+    };
     let cell = Cell::own(m);
     let mut o = office.lock();
     if !o.is_enough() {
         o.line = Some(cell.line());
     }
     drop(o);
-    let r = quarantine::talk(cell, hint, data, TIME, told, |part| {
+    let r = quarantine::talk(cell, hint, data, timeout, told, |part| {
         let leaf = match part {
             Part::Start { kind, pages } => {
                 shown.is_picture = pages == 1 && matches!(kind.as_str(), "jpeg" | "png" | "webp");
@@ -258,7 +280,9 @@ fn look(warmer: &Warmer, desk: &Desk, office: &Office, name: &str, told: &mut To
         Ok(())
     });
     office.lock().line = None;
-    warmer.is_gone();
+    if let Some(warmer) = warmer {
+        warmer.is_gone();
+    }
     r
 }
 

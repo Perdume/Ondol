@@ -47,6 +47,10 @@ pub struct Node {
     /// Only names the file.
     file: Arc<File>,
     id: Id,
+    /// Mount ID from `statx(STATX_MNT_ID)` when supported (Linux 5.8+).
+    /// On OverlayFS, directories and regular files in the same mount have different `st_dev` values,
+    /// whereas `stx_mnt_id` matches within a mount and differs across sub-mounts (including bind mounts).
+    mnt_id: Option<u64>,
     kind: Kind,
     /// The contents, while the guest is busy with them.
     open: Option<(Access, File)>,
@@ -54,6 +58,26 @@ pub struct Node {
 
 fn to(fd: RawFd) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{fd}"))
+}
+
+/// Returns the mount ID of an open descriptor (including `O_PATH`), or `None` on kernels without `STATX_MNT_ID`.
+fn mount_id(fd: RawFd) -> Option<u64> {
+    const SYS_STATX: c_long = 332;
+    const AT_NO_AUTOMOUNT: c_int = 0x0800;
+    const AT_EMPTY_PATH: c_int = 0x1000;
+    const STATX_MNT_ID: c_uint = 0x1000;
+    // `struct statx` is 256 bytes, 8-byte aligned; `stx_mask` is u32 at 0x00 and `stx_mnt_id` is u64 at 0x90 (word 18).
+    let mut buf = [0u64; 32];
+    let empty: c_char = 0;
+    // SAFETY: `buf` is 256 bytes, aligned to 8 bytes, and `empty` is a NUL-terminated string.
+    let r = unsafe {
+        syscall(SYS_STATX, fd as c_long, (&raw const empty) as c_long, (AT_EMPTY_PATH | AT_NO_AUTOMOUNT) as c_long, STATX_MNT_ID as c_long, buf.as_mut_ptr() as c_long)
+    };
+    if r != 0 {
+        return None;
+    }
+    let mask = buf[0] as u32;
+    (mask & STATX_MNT_ID != 0).then_some(buf[18])
 }
 
 /// Does not touch the file: a pipe would wait for its other end. (The standard library cannot do this: with musl it
@@ -84,7 +108,8 @@ impl Root {
         // Everything here goes through it.
         fs::read_link(to(root.as_raw_fd()))?;
         let m = root.metadata()?;
-        let node = Node { root: root.clone(), file: root.clone(), id: (m.dev(), m.ino()), kind: Kind::Folder, open: None };
+        let mnt_id = mount_id(root.as_raw_fd());
+        let node = Node { root: root.clone(), file: root.clone(), id: (m.dev(), m.ino()), mnt_id, kind: Kind::Folder, open: None };
         Ok((Root(root), node))
     }
 
@@ -129,7 +154,7 @@ impl Node {
 
     /// The same folder once more.
     pub fn twin(&self) -> Result<Node> {
-        Ok(Node { root: self.root.clone(), file: self.file.clone(), id: self.id, kind: self.kind, open: None })
+        Ok(Node { root: self.root.clone(), file: self.file.clone(), id: self.id, mnt_id: self.mnt_id, kind: self.kind, open: None })
     }
 
     /// Where a name in this folder is. ESTALE if somebody has moved the folder out of the shared one.
@@ -153,11 +178,16 @@ impl Node {
         let file = name_only(&self.at(name)?, O_NOFOLLOW)?;
         let m = file.metadata()?;
         let kind = kind_of(&m)?;
+        let mnt_id = mount_id(file.as_raw_fd());
         // Something else is mounted there, maybe a /proc.
-        if m.dev() != self.id.0 {
+        let same_mount = match (self.mnt_id, mnt_id) {
+            (Some(parent), Some(child)) => parent == child,
+            _ => m.dev() == self.id.0,
+        };
+        if !same_mount {
             return Err(Errno::EACCES);
         }
-        Ok(Node { root: self.root.clone(), file: Arc::new(file), id: (m.dev(), m.ino()), kind, open: None })
+        Ok(Node { root: self.root.clone(), file: Arc::new(file), id: (m.dev(), m.ino()), mnt_id, kind, open: None })
     }
 
     pub fn create(&self, name: &[u8], kind: Kind) -> Result<Node> {
@@ -290,5 +320,30 @@ impl Node {
         let mode = self.file.metadata()?.permissions().mode() & 0o7777;
         let mode = if on { mode | (mode & 0o444) >> 2 } else { mode & !0o111 };
         Ok(fs::set_permissions(to(self.file.as_raw_fd()), Permissions::from_mode(mode))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_allows_same_mount_and_blocks_submount() {
+        let dir = std::env::temp_dir().join(format!("ondol-hostfs-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hello.txt");
+        fs::write(&file, b"ok").unwrap();
+
+        let (_root, top) = Root::open(&dir).unwrap();
+        let mut node = top.lookup(b"hello.txt").expect("same-mount file must be accessible even on OverlayFS");
+        let mut buf = [0u8; 2];
+        assert_eq!(node.read(0, &mut buf).unwrap(), 2);
+        assert_eq!(&buf, b"ok");
+        let _ = fs::remove_dir_all(&dir);
+
+        // Crossing into /proc from / must still be denied.
+        let (_slash_root, slash) = Root::open(Path::new("/")).unwrap();
+        assert_eq!(slash.lookup(b"proc").err(), Some(Errno::EACCES));
     }
 }

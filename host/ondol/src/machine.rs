@@ -120,3 +120,43 @@ impl Engine {
         }
     }
 }
+
+/// Environment variable that forces (`1`/`true`/`yes`/`on`) or disables (`0`/`false`/`no`/`off`) low-spec defaults.
+pub const LOW_SPEC_VAR: &str = "ONDOL_LOW_SPEC";
+/// Hosts at or below these thresholds automatically use lightweight defaults so low-RAM / 1–2 core PCs stay responsive.
+const LOW_SPEC_RAM_MIB: u64 = 4096;
+const ULTRA_LOW_RAM_MIB: u64 = 2048;
+const LOW_SPEC_CPUS: u32 = 2;
+
+pub fn host_cpus() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+}
+
+/// True when `ONDOL_LOW_SPEC` asks for it or the host itself has <= 2 logical CPUs or <= 4 GiB RAM.
+pub fn is_low_spec() -> bool {
+    if let Ok(v) = std::env::var(LOW_SPEC_VAR) {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return true,
+            "0" | "false" | "no" | "off" => return false,
+            _ => {}
+        }
+    }
+    host_cpus() <= LOW_SPEC_CPUS || ondol_sys::total_memory_mib().is_some_and(|mib| mib <= LOW_SPEC_RAM_MIB)
+}
+
+/// `(memory_mib, processors)` for a normal instance, honoring explicit CLI flags first and low-spec defaults otherwise.
+pub fn instance_resources(memory: Option<u32>, cpus: Option<u32>, low_spec: bool) -> (u32, u32) {
+    let light = low_spec || is_low_spec();
+    let default_mem = if light {
+        if ondol_sys::total_memory_mib().is_some_and(|mib| mib <= ULTRA_LOW_RAM_MIB) { 64 } else { 96 }
+    } else {
+        192
+    };
+    let default_cpus = if light { 1 } else { 2 };
+    (memory.unwrap_or(default_mem), cpus.unwrap_or(default_cpus))
+}
+
+/// `(memory_mib, processors)` for a quarantine cell. Keeps enough headroom for the 96 MiB guest cgroup + tmpfs.
+pub fn quarantine_resources() -> (u32, u32) {
+    if is_low_spec() { (144, 1) } else { (176, 2) }
+}
