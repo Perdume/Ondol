@@ -174,6 +174,10 @@ jobs:
           import ctypes, sys
           from ctypes import wintypes
           k32 = ctypes.windll.kernel32
+          k32.GetFinalPathNameByHandleW.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+          k32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+          k32.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+          k32.ReadProcessMemory.restype = wintypes.BOOL
           class STARTUPINFOW(ctypes.Structure):
               _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD), ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", ctypes.c_void_p), ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE)]
           class PROCESS_INFORMATION(ctypes.Structure):
@@ -181,7 +185,7 @@ jobs:
           class EXCEPTION_RECORD(ctypes.Structure):
               _fields_ = [("ExceptionCode", wintypes.DWORD), ("ExceptionFlags", wintypes.DWORD), ("ExceptionRecord", ctypes.c_void_p), ("ExceptionAddress", ctypes.c_void_p), ("NumberParameters", wintypes.DWORD), ("ExceptionInformation", ctypes.c_uint64 * 15)]
           class DEBUG_EVENT(ctypes.Structure):
-              _fields_ = [("dwDebugEventCode", wintypes.DWORD), ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD), ("u", ctypes.c_byte * 176)]
+              _fields_ = [("dwDebugEventCode", wintypes.DWORD), ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD), ("_pad", wintypes.DWORD), ("u", ctypes.c_byte * 176)]
           si = STARTUPINFOW(); si.cb = ctypes.sizeof(si)
           pi = PROCESS_INFORMATION()
           cmd = f'"{sys.argv[1]}" {sys.argv[2]}'
@@ -199,7 +203,7 @@ jobs:
                   print(f"MAIN IMAGE BASE: {base_addr:#x}")
               elif code == 6:
                   dll_base = ctypes.c_uint64.from_buffer(ev.u, 8).value
-                  hfile = ctypes.c_void_p.from_buffer(ev.u, 0).value
+                  hfile = ctypes.c_uint64.from_buffer(ev.u, 0).value
                   buf = ctypes.create_unicode_buffer(512)
                   n = k32.GetFinalPathNameByHandleW(hfile, buf, 512, 0) if hfile else 0
                   mods.append((dll_base, buf.value[:n]))
@@ -216,7 +220,7 @@ jobs:
                           owner = f"{best[1]}+{addr - best[0]:#x}"
                   code_bytes = (ctypes.c_ubyte * 16)()
                   read = ctypes.c_size_t()
-                  k32.ReadProcessMemory(pi.hProcess, ctypes.c_void_p(addr), code_bytes, 16, ctypes.byref(read))
+                  k32.ReadProcessMemory(pi.hProcess, addr, code_bytes, 16, ctypes.byref(read))
                   hex_b = " ".join(f"{b:02x}" for b in code_bytes[:read.value])
                   info = [hex(er.ExceptionInformation[i]) for i in range(min(er.NumberParameters, 4))]
                   print(f"EXCEPTION code={er.ExceptionCode:#x} first={first} addr={addr:#x} ({owner}) info={info} bytes=[{hex_b}]")
