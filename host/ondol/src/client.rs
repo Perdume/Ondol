@@ -68,6 +68,15 @@ impl Connection {
         if options.net == Net::User {
             args.extend(["--net".into(), "user".into()]);
         }
+        if let Some(mem) = options.memory_mib {
+            args.extend(["--memory".into(), mem.to_string().into()]);
+        }
+        if let Some(cpus) = options.cpus {
+            args.extend(["--cpus".into(), cpus.to_string().into()]);
+        }
+        if options.low_spec {
+            args.push("--low-spec".into());
+        }
         let mut result = Err("켜진 기계가 다시 사라졌습니다.".into());
         ondol_sys::wait_until(PATIENCE, || {
             let was_there = match start(&args) {
@@ -127,7 +136,7 @@ impl Connection {
 fn start(args: &[OsString]) -> Result<bool, String> {
     let failed = |e: io::Error| format!("기계를 맡을 프로세스를 띄울 수 없습니다: {e}");
     let mut answer = Vec::new();
-    BufReader::new(ondol_sys::start_background(args, &["PATH", choice::VARIABLE]).map_err(failed)?).read_until(ANSWER_END, &mut answer).map_err(failed)?;
+    BufReader::new(ondol_sys::start_background(args, &["PATH", choice::VARIABLE, crate::machine::LOW_SPEC_VAR]).map_err(failed)?).read_until(ANSWER_END, &mut answer).map_err(failed)?;
     answer.pop_if(|c| *c == ANSWER_END);
     match &*String::from_utf8_lossy(&answer) {
         STARTED => Ok(false),
@@ -148,8 +157,8 @@ pub fn strange() -> String {
 pub fn up(folder: &Folder, instance: &str, options: &Options) -> Result<(), String> {
     let (c, was_there) = Connection::get(folder, instance, options)?;
     c.ask_to_do(WAIT, Enc::frame())?;
-    if was_there && (options.share.is_some() || options.net != Net::None) {
-        say("이미 켜져 있던 기계입니다. --mount와 --net은 `ondol down` 뒤에 다시 켤 때 쓰입니다.");
+    if was_there && (options.share.is_some() || options.net != Net::None || options.memory_mib.is_some() || options.cpus.is_some() || options.low_spec) {
+        say("이미 켜져 있던 기계입니다. --mount, --net, --memory, --cpus, --low-spec은 `ondol down` 뒤에 다시 켤 때 쓰입니다.");
     }
     Ok(())
 }

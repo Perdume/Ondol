@@ -40,6 +40,10 @@ pub fn doctor(folder: &Folder, json: bool) -> u8 {
     if let Some(q) = &qemu {
         say(&format!("QEMU {}: {}", version.as_deref().unwrap_or("?"), q.path.display()));
     }
+    let (mem, cpus) = crate::machine::instance_resources(None, None, false);
+    let ram = ondol_sys::total_memory_mib().map_or_else(|| "알 수 없음".into(), |m| format!("{m} MiB"));
+    let profile = if crate::machine::is_low_spec() { "저사양 경량" } else { "기본" };
+    say(&format!("자원: 호스트 CPU {}개, 메모리 {ram} → {profile} 설정 (기계당 CPU {cpus}개, 메모리 {mem} MiB)", crate::machine::host_cpus()));
     problems.iter().for_each(|p| say(&format!("문제: {p}")));
     if problems.is_empty() {
         say("빠진 것이 없습니다.");

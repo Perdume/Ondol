@@ -22,8 +22,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const MEMORY_MIB: u32 = 192;
-const PROCESSORS: u32 = 2;
 /// From the start of the machine until it listens. Without virtualization, on a busy computer, it may take a while.
 const BOOT: Duration = Duration::from_secs(60);
 /// From the wish to turn it off until it is killed.
@@ -164,8 +162,9 @@ impl Daemon {
         if options.net == crate::machine::Net::User {
             line += " ondol.net=user";
         }
+        let (memory_mib, processors) = crate::machine::instance_resources(options.memory_mib, options.cpus, options.low_spec);
         let disks = vec![Disk { file: folder::SYSTEM.into(), writable: false }, Disk { file: folder::disk(instance), writable: true }];
-        let m = Machine { folder: folder.root().into(), kernel: folder::KERNEL.into(), line, memory_mib: MEMORY_MIB, processors: PROCESSORS, disks, ports, net: options.net };
+        let m = Machine { folder: folder.root().into(), kernel: folder::KERNEL.into(), line, memory_mib, processors, disks, ports, net: options.net };
         let mut machine = engine.start(&m).map_err(|e| format!("기계를 띄울 수 없습니다: {e}"))?;
         if let Some(files) = files {
             let port = machine.ports.pop().expect("there is one for every name");

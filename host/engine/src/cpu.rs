@@ -187,8 +187,19 @@ pub struct Cpu {
     pending: Option<(u64, usize)>,
 }
 
-/// Room for the translated code of one processor.
-const CODE: usize = 48 << 20;
+/// Room for the translated code of one processor, scaled to guest memory so low-spec hosts
+/// (especially Windows, where `VirtualAlloc` commits upfront) do not reserve 48 MiB per vCPU unnecessarily.
+fn code_size(guest_memory: u64) -> usize {
+    if guest_memory <= 96 << 20 {
+        12 << 20
+    } else if guest_memory <= 192 << 20 {
+        16 << 20
+    } else if guest_memory <= 512 << 20 {
+        24 << 20
+    } else {
+        48 << 20
+    }
+}
 
 pub fn canonical(va: u64) -> bool {
     (va as i64) << 16 >> 16 == va as i64
@@ -196,7 +207,7 @@ pub fn canonical(va: u64) -> bool {
 
 impl Cpu {
     pub fn new(vm: Arc<Vm>, id: usize) -> std::io::Result<Box<Cpu>> {
-        let code = os::Pages::new(CODE, true)?;
+        let code = os::Pages::new(code_size(vm.memory.len()), true)?;
         // SAFETY: only this processor uses it, and `code` stays as long.
         let mut asm = unsafe { Asm::new(code.start(), code.len()) };
         let common = Common::write(&mut asm);

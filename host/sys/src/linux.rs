@@ -693,3 +693,15 @@ pub fn listen_for_events(mut tell: impl FnMut(Event) + Send + 'static) -> io::Re
     })?;
     Ok(())
 }
+
+/// Total physical memory of this computer in MiB, from `/proc/meminfo`.
+pub fn total_memory_mib() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return (kb > 0).then_some(kb >> 10);
+        }
+    }
+    None
+}

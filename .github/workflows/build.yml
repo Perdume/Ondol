@@ -1,0 +1,215 @@
+name: Build & Test Portable Bundles
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test-linux:
+    name: Build Linux & Windows Bundles (Ubuntu)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64
+
+      - name: Setup Rust toolchain and targets
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          VER=$(rustc --version | awk '{print $2}')
+          echo "Installed rustc $VER"
+          python3 -c "import sys; v=tuple(int(x) for x in '$VER'.split('-')[0].split('.')[:2]); sys.exit(0 if v >= (1, 97) else 1)" || {
+            echo "stable < 1.97, switching to nightly"
+            rustup toolchain install nightly --profile minimal
+            rustup default nightly
+          }
+          rustup target add x86_64-unknown-none x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+          rustc --version
+          cargo --version
+
+      - name: Verify lockfiles
+        run: |
+          for f in LOCKFILE*.sha256; do
+            echo "Checking $f"
+            sha256sum -c "$f" --quiet
+          done
+
+      - name: Run unit tests
+        run: |
+          cargo test --offline -p ondol -p ondol-engine -p ondol-hostfs -p ondol-proto -p ondol-sys -p ondol-ab -p ondol-cdr -p ondol-image
+
+      - name: Build Linux and Windows portable bundles
+        run: |
+          ./mkdist
+          tar -C dist -czf dist/ondol-linux-portable.tar.gz ondol-linux
+          ls -lh dist dist/ondol-linux dist/ondol-win64
+
+      - name: Smoke test Linux portable bundle (normal, low-spec, mount, quarantine)
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil, struct, subprocess, tempfile, time, zlib
+
+          base = tempfile.mkdtemp(prefix="ondol-ci-")
+          try:
+              bdir = os.path.join(base, "ondol")
+              shutil.copytree("dist/ondol-linux", bdir)
+              share = os.path.join(base, "share")
+              out_dir = os.path.join(base, "out")
+              os.makedirs(share); os.makedirs(out_dir)
+              open(os.path.join(share, "host.txt"), "w").write("ci-host-data\n")
+
+              def run(extra_env, *args):
+                  env = {"PATH": "/usr/bin:/bin", "HOME": base, "TMPDIR": base, "TERM": "xterm", **extra_env}
+                  t0 = time.monotonic()
+                  r = subprocess.run([os.path.join(bdir, "ondol"), *args], env=env, capture_output=True, text=True, timeout=60)
+                  dt = (time.monotonic() - t0) * 1000
+                  if r.returncode != 0:
+                      raise RuntimeError(f"ondol {args} failed ({r.returncode}): out={r.stdout!r} err={r.stderr!r}")
+                  return r, dt
+
+              r, _ = run({}, "doctor")
+              print("doctor:", r.stderr.strip())
+
+              _, dt = run({}, "up", "--low-spec", "--mount", share)
+              r, _ = run({}, "run", "--", "sh", "-c", "nproc && cat /mnt/host/host.txt && echo ci-guest > /mnt/host/guest.txt")
+              print(f"low-spec + mount ({dt:.0f} ms):", r.stdout.strip().splitlines())
+              assert r.stdout.splitlines()[0].strip() == "1"
+              assert open(os.path.join(share, "guest.txt")).read().strip() == "ci-guest"
+              run({}, "down")
+
+              _, dt = run({}, "up", "--instance", "tiny", "--memory", "48", "--cpus", "1")
+              r, _ = run({}, "run", "--instance", "tiny", "--", "python3", "-c", "import sqlite3; print('ok', 6*7)")
+              assert r.stdout.strip() == "ok 42"
+              run({}, "run", "--instance", "tiny", "--", "sh", "-c", "echo v1 > /data/f")
+              run({}, "snap", "--instance", "tiny", "s1")
+              run({}, "run", "--instance", "tiny", "--", "sh", "-c", "echo v2 > /data/f")
+              run({}, "rewind", "--instance", "tiny", "s1")
+              r, _ = run({}, "run", "--instance", "tiny", "--", "cat", "/data/f")
+              assert r.stdout.strip() == "v1"
+              run({}, "down", "--instance", "tiny")
+
+              def chunk(t, d):
+                  return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+              raw = b"".join(b"\x00" + b"\xff\x00\x00" * 8 for _ in range(8))
+              png = (b"\x89PNG\r\n\x1a\n"
+                     + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+                     + chunk(b"tEXt", b"Comment\x00CI_SECRET")
+                     + chunk(b"IDAT", zlib.compress(raw))
+                     + chunk(b"IEND", b""))
+              in_png = os.path.join(base, "in.png")
+              out_pdf = os.path.join(out_dir, "safe.pdf")
+              open(in_png, "wb").write(png)
+              r, dt = run({"ONDOL_LOW_SPEC": "1"}, "quarantine", in_png, "--out", out_pdf, "--json")
+              pdf = open(out_pdf, "rb").read()
+              print(f"quarantine ({dt:.0f} ms):", r.stdout.strip())
+              assert pdf.startswith(b"%PDF-") and b"CI_SECRET" not in pdf
+          finally:
+              shutil.rmtree(base, ignore_errors=True)
+          PY
+
+      - name: Upload Linux portable bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ondol-linux-portable
+          path: dist/ondol-linux-portable.tar.gz
+          if-no-files-found: error
+
+      - name: Upload Windows portable bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ondol-win64-portable
+          path: dist/ondol-win64-portable.zip
+          if-no-files-found: error
+
+  test-windows:
+    name: Smoke Test Portable Bundle on Real Windows
+    needs: build-and-test-linux
+    runs-on: windows-latest
+    steps:
+      - name: Download Windows portable bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: ondol-win64-portable
+          path: bundle
+
+      - name: Extract and test ondol.exe on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'ondol-win-test'
+          $app  = Join-Path $work 'ondol-win64'
+          $share = Join-Path $work 'share'
+          $outDir = Join-Path $work 'out'
+          New-Item -ItemType Directory -Force -Path $app, $share, $outDir | Out-Null
+          Expand-Archive -Path 'bundle/ondol-win64-portable.zip' -DestinationPath $app -Force
+          Set-Content -Path (Join-Path $share 'from_win.txt') -Value 'real-windows-host' -NoNewline
+
+          $ondol = Join-Path $app 'ondol.exe'
+
+          Write-Host '=== 1. doctor ==='
+          & $ondol doctor
+          if ($LASTEXITCODE -ne 0) { throw "doctor failed ($LASTEXITCODE)" }
+
+          Write-Host '=== 2. up --low-spec --mount + run + snap/rewind ==='
+          & $ondol up --low-spec --mount $share
+          if ($LASTEXITCODE -ne 0) { throw "up failed ($LASTEXITCODE)" }
+          & $ondol status --json
+          if ($LASTEXITCODE -ne 0) { throw "status failed ($LASTEXITCODE)" }
+
+          $uname = & $ondol run -- uname -a
+          if ($LASTEXITCODE -ne 0) { throw "uname failed ($LASTEXITCODE)" }
+          Write-Host "uname: $uname"
+
+          $py = & $ondol run -- python3 -c "import sqlite3; print('win-py', 6*7)"
+          if ($LASTEXITCODE -ne 0 -or ($py -join '') -notmatch 'win-py 42') { throw "python3 failed: $py" }
+          Write-Host "python3: $py"
+
+          $mnt = & $ondol run -- sh -c "nproc && cat /mnt/host/from_win.txt && echo guest-reply > /mnt/host/from_guest.txt"
+          if ($LASTEXITCODE -ne 0) { throw "mount test failed ($LASTEXITCODE)" }
+          Write-Host "mount output: $($mnt -join ' | ')"
+          if ((Get-Content (Join-Path $share 'from_guest.txt') -Raw).Trim() -ne 'guest-reply') {
+            throw 'guest write to /mnt/host missing'
+          }
+
+          & $ondol run -- sh -c "echo snap1 > /data/s.txt"
+          & $ondol snap s1
+          & $ondol run -- sh -c "echo snap2 > /data/s.txt"
+          & $ondol rewind s1
+          $restored = (& $ondol run -- cat /data/s.txt) -join ''
+          if ($restored.Trim() -ne 'snap1') { throw "rewind mismatch: $restored" }
+          & $ondol down
+
+          Write-Host '=== 3. quarantine (ONDOL_LOW_SPEC=1) ==='
+          $inPng = Join-Path $work 'in.png'
+          $outPdf = Join-Path $outDir 'safe.pdf'
+          python -c @"
+          import struct, zlib
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          raw = b''.join(b'\x00' + b'\x00\x00\xff' * 8 for _ in range(8))
+          png = (b'\x89PNG\r\n\x1a\n'
+                 + chunk(b'IHDR', struct.pack('>IIBBBBB', 8, 8, 8, 2, 0, 0, 0))
+                 + chunk(b'tEXt', b'Comment\x00WIN_CI_SECRET')
+                 + chunk(b'IDAT', zlib.compress(raw))
+                 + chunk(b'IEND', b''))
+          open(r'$inPng', 'wb').write(png)
+          "@
+          $env:ONDOL_LOW_SPEC = '1'
+          $qOut = & $ondol quarantine $inPng --out $outPdf --json
+          if ($LASTEXITCODE -ne 0) { throw "quarantine failed ($LASTEXITCODE)" }
+          Write-Host "quarantine: $qOut"
+          $bytes = [IO.File]::ReadAllBytes($outPdf)
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if (-not $text.StartsWith('%PDF-') -or $text.Contains('WIN_CI_SECRET')) {
+            throw 'quarantine PDF verification failed'
+          }
+          Write-Host 'REAL WINDOWS SMOKE TEST PASSED!'

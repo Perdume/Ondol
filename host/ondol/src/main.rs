@@ -134,12 +134,12 @@ fn run(a: Args) -> Result<u8, Fail> {
             quarantine::quarantine(&folder, &quarantine::Order { file: &file, out: &out, pdf, time }, json)
         }
         #[cfg(windows)]
-        Command::DropWindow => {
-            viewer::run(&folder).map_err(|e| format!("창을 열 수 없습니다: {e}"))?;
+        Command::DropWindow { seconds, warm } => {
+            viewer::run(&folder, seconds, warm).map_err(|e| format!("창을 열 수 없습니다: {e}"))?;
             0
         }
         #[cfg(not(windows))]
-        Command::DropWindow => return Err(Fail::Usage("창은 Windows에만 있습니다. 여기서는 `ondol quarantine 파일 --out 사본.pdf`를 써 주세요.".into())),
+        Command::DropWindow { .. } => return Err(Fail::Usage("창은 Windows에만 있습니다. 여기서는 `ondol quarantine 파일 --out 사본.pdf`를 써 주세요.".into())),
         Command::DropServer => {
             warm::serve(&folder)?;
             0

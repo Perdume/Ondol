@@ -49,6 +49,39 @@ pub fn most_files() -> usize {
     1 << 16
 }
 
+/// Total physical memory of this computer in MiB, if Windows tells us.
+pub fn total_memory_mib() -> Option<u64> {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        len: u32,
+        memory_load: u32,
+        total_phys: u64,
+        avail_phys: u64,
+        total_page_file: u64,
+        avail_page_file: u64,
+        total_virtual: u64,
+        avail_virtual: u64,
+        avail_extended_virtual: u64,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatusEx) -> BOOL;
+    }
+    let mut s = MemoryStatusEx {
+        len: size_of::<MemoryStatusEx>() as u32,
+        memory_load: 0,
+        total_phys: 0,
+        avail_phys: 0,
+        total_page_file: 0,
+        avail_page_file: 0,
+        total_virtual: 0,
+        avail_virtual: 0,
+        avail_extended_virtual: 0,
+    };
+    // SAFETY: `s.len` matches `size_of::<MemoryStatusEx>()`, and `s` is valid for writes.
+    (unsafe { GlobalMemoryStatusEx(&raw mut s) } != 0 && s.total_phys > 0).then_some(s.total_phys >> 20)
+}
+
 fn check(ok: BOOL) -> io::Result<()> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
