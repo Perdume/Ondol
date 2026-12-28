@@ -45,7 +45,9 @@ jobs:
 
       - name: Run unit tests
         run: |
-          cargo test --offline -p ondol -p ondol-engine -p ondol-hostfs -p ondol-proto -p ondol-sys -p ondol-ab -p ondol-cdr -p ondol-image
+          lscpu | grep -E 'Vendor ID|Model name|Flags' || true
+          cargo test --offline -p ondol -p ondol-hostfs -p ondol-proto -p ondol-sys -p ondol-ab -p ondol-cdr -p ondol-image
+          cargo test --offline -p ondol-engine -- --nocapture
 
       - name: Cache dist build artifacts
         uses: actions/cache@v4
