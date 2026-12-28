@@ -145,13 +145,24 @@ impl Session {
     /// From the program to here, until it has ended. Gives its exit code.
     fn print(&self) -> Result<u8, String> {
         let (mut output, mut errors) = (Output::normal(), Output::error());
+        let muted = crate::is_muted();
+        let (mut out_bell, mut err_bell) = (BellFilter::default(), BellFilter::default());
+        let mut scratch = Vec::new();
         loop {
             let (h, body) = self.c.receive()?;
             let number = || Dec::new(&body).u32().map_err(|_| strange());
             match h.kind {
                 tell::OUT | tell::ERR => {
-                    let to = if h.kind == tell::OUT { &mut output } else { &mut errors };
-                    if let Err(e) = to.write_all(&body) {
+                    let (to, filter) = if h.kind == tell::OUT { (&mut output, &mut out_bell) } else { (&mut errors, &mut err_bell) };
+                    let written = if muted {
+                        match filter.filter(&body, &mut scratch) {
+                            Some(filtered) => to.write_all(filtered),
+                            None => to.write_all(&body),
+                        }
+                    } else {
+                        to.write_all(&body)
+                    };
+                    if let Err(e) = written {
                         if e.kind() != io::ErrorKind::BrokenPipe {
                             say(&format!("출력을 쓸 수 없습니다: {e}"));
                         }
@@ -170,5 +181,112 @@ impl Session {
                 _ => return Err(strange()),
             }
         }
+    }
+}
+
+/// Strips standalone terminal BEL (`\x07`) bytes while converting OSC BEL terminators (`ESC ] ... BEL`)
+/// into ECMA-48 String Terminator (`ESC \`) so terminal titles do not break or beep.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum BellState {
+    #[default]
+    Normal,
+    Esc,
+    Osc,
+    OscEsc,
+}
+
+#[derive(Default)]
+struct BellFilter {
+    state: BellState,
+}
+
+impl BellFilter {
+    /// Returns `None` when `input` can be forwarded unmodified.
+    fn filter<'a>(&mut self, input: &[u8], out: &'a mut Vec<u8>) -> Option<&'a [u8]> {
+        if self.state == BellState::Normal && !input.iter().any(|&b| b == 0x07 || b == 0x1b) {
+            return None;
+        }
+        out.clear();
+        out.reserve(input.len());
+        for &b in input {
+            match self.state {
+                BellState::Normal => match b {
+                    0x07 => {}
+                    0x1b => {
+                        out.push(b);
+                        self.state = BellState::Esc;
+                    }
+                    _ => out.push(b),
+                },
+                BellState::Esc => match b {
+                    b']' => {
+                        out.push(b);
+                        self.state = BellState::Osc;
+                    }
+                    0x07 => {
+                        self.state = BellState::Normal;
+                    }
+                    0x1b => out.push(b),
+                    _ => {
+                        out.push(b);
+                        self.state = BellState::Normal;
+                    }
+                },
+                BellState::Osc => match b {
+                    0x07 => {
+                        out.extend_from_slice(b"\x1b\\");
+                        self.state = BellState::Normal;
+                    }
+                    0x1b => {
+                        out.push(b);
+                        self.state = BellState::OscEsc;
+                    }
+                    _ => out.push(b),
+                },
+                BellState::OscEsc => match b {
+                    b'\\' => {
+                        out.push(b);
+                        self.state = BellState::Normal;
+                    }
+                    0x1b => out.push(b),
+                    _ => {
+                        out.push(b);
+                        self.state = BellState::Osc;
+                    }
+                },
+            }
+        }
+        Some(out.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BellFilter;
+
+    fn run_chunks(chunks: &[&[u8]]) -> Vec<u8> {
+        let mut f = BellFilter::default();
+        let mut scratch = Vec::new();
+        let mut all = Vec::new();
+        for c in chunks {
+            match f.filter(c, &mut scratch) {
+                Some(s) => all.extend_from_slice(s),
+                None => all.extend_from_slice(c),
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn bell_filter_strips_standalone_bel() {
+        assert_eq!(run_chunks(&[b"hello\x07world\x07!"]), b"helloworld!");
+        assert_eq!(run_chunks(&[b"plain text"]), b"plain text");
+    }
+
+    #[test]
+    fn bell_filter_converts_osc_bel_to_st_across_chunks() {
+        assert_eq!(run_chunks(&[b"\x1b]0;ondol\x07hi\x07"]), b"\x1b]0;ondol\x1b\\hi");
+        assert_eq!(run_chunks(&[b"\x1b", b"]0;title", b"\x07ok"]), b"\x1b]0;title\x1b\\ok");
+        assert_eq!(run_chunks(&[b"\x1b]0;already\x1b\\x\x07"]), b"\x1b]0;already\x1b\\x");
     }
 }

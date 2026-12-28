@@ -108,12 +108,16 @@ jobs:
 
               r, _ = run({}, "doctor")
               print("doctor:", r.stderr.strip())
+              r_mute, _ = run({}, "doctor", "--mute")
+              assert r_mute.stderr.strip() == "", f"expected empty stderr with --mute, got {r_mute.stderr!r}"
 
               _, dt = run({}, "up", "--low-spec", "--mount", share)
               r, _ = run({}, "run", "--", "sh", "-c", "nproc && cat /mnt/host/host.txt && echo ci-guest > /mnt/host/guest.txt")
               print(f"low-spec + mount ({dt:.0f} ms):", r.stdout.strip().splitlines())
               assert r.stdout.splitlines()[0].strip() == "1"
               assert open(os.path.join(share, "guest.txt")).read().strip() == "ci-guest"
+              r_bell, _ = run({}, "run", "--mute", "--", "sh", "-c", "printf 'a\\007b'")
+              assert r_bell.stdout == "ab", f"expected BEL stripped, got {r_bell.stdout!r}"
               run({}, "down")
 
               _, dt = run({}, "up", "--instance", "tiny", "--memory", "48", "--cpus", "1")
@@ -191,11 +195,13 @@ jobs:
           & $ondol --version
           if ($LASTEXITCODE -ne 0) { throw "version failed ($LASTEXITCODE)" }
 
-          Write-Host '=== 1. doctor ==='
+          Write-Host '=== 1. doctor (+ --mute) ==='
           & $ondol doctor
           if ($LASTEXITCODE -ne 0) { throw "doctor failed ($LASTEXITCODE)" }
+          $muteDoc = (& $ondol doctor --mute 2>&1) -join ''
+          if ($LASTEXITCODE -ne 0 -or $muteDoc.Trim() -ne '') { throw "doctor --mute failed: $muteDoc" }
 
-          Write-Host '=== 2. up --low-spec --mount + run + snap/rewind ==='
+          Write-Host '=== 2. up --low-spec --mount + run + --mute BEL + snap/rewind ==='
           & $ondol up --low-spec --mount $share
           if ($LASTEXITCODE -ne 0) { throw "up failed ($LASTEXITCODE)" }
           & $ondol status --json
@@ -208,6 +214,9 @@ jobs:
           $py = & $ondol run -- python3 -c "import sqlite3; print('win-py', 6*7)"
           if ($LASTEXITCODE -ne 0 -or ($py -join '') -notmatch 'win-py 42') { throw "python3 failed: $py" }
           Write-Host "python3: $py"
+
+          $bell = (& $ondol run --mute -- sh -c "printf 'x\007y'") -join ''
+          if ($LASTEXITCODE -ne 0 -or $bell -ne 'xy') { throw "mute BEL filter failed: $bell" }
 
           $mnt = & $ondol run -- sh -c "nproc && cat /mnt/host/from_win.txt && echo guest-reply > /mnt/host/from_guest.txt"
           if ($LASTEXITCODE -ne 0) { throw "mount test failed ($LASTEXITCODE)" }

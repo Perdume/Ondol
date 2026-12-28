@@ -32,7 +32,7 @@ Ondol: 폴더 하나에 든 작은 컴퓨터
   ondol install [--dir 폴더]      관리자 권한 없이 `ondol` 명령을 등록합니다.
   ondol uninstall                 등록한 것을 되돌립니다. 자료는 그대로 둡니다.
 
-어느 명령에나 `--instance 이름`을 붙여 다른 기계를 쓸 수 있습니다. 안 적으면 main입니다.
+어느 명령에나 `--instance 이름`(기본: main)과 `--mute`(`--quiet`, `ONDOL_MUTE=1`: 안내 출력·터미널 비프음 끄기)를 붙일 수 있습니다.
 ";
 
 #[derive(Default)]
@@ -76,6 +76,7 @@ pub enum Command {
 
 pub struct Args {
     pub instance: String,
+    pub mute: bool,
     pub command: Command,
 }
 
@@ -83,8 +84,10 @@ pub struct Args {
 pub const SERVE: &str = "--serve-instance";
 
 /// Options, and whether they take a value.
-const OPTIONS: [(&str, bool); 15] = [
+const OPTIONS: [(&str, bool); 17] = [
     ("--instance", true),
+    ("--mute", false),
+    ("--quiet", false),
     ("--mount", true),
     ("--net", true),
     ("--memory", true),
@@ -133,13 +136,26 @@ impl Given {
                 // Everything behind `run` belongs to its command, also what looks like an option of ours.
                 let runs = words.is_empty() && a == "run";
                 words.push(a);
-                if runs && let Some(next) = args.next() {
-                    if next == "--instance" {
-                        let Some(name) = args.next() else { return usage("--instance 뒤에 이름이 없습니다.") };
-                        options.push(("--instance", name));
-                        args.next().filter(|a| a != "--").into_iter().for_each(|a| words.push(a));
-                    } else if next != "--" {
-                        words.push(next);
+                if runs {
+                    while let Some(next) = args.next() {
+                        if next == "--instance" {
+                            if options.iter().any(|(n, _)| *n == "--instance") {
+                                return usage("--instance을(를) 두 번 적었습니다.");
+                            }
+                            let Some(name) = args.next() else { return usage("--instance 뒤에 이름이 없습니다.") };
+                            options.push(("--instance", name));
+                        } else if next == "--mute" || next == "--quiet" {
+                            let flag = if next == "--mute" { "--mute" } else { "--quiet" };
+                            if options.iter().any(|(n, _)| *n == flag) {
+                                return usage(format!("{flag}을(를) 두 번 적었습니다."));
+                            }
+                            options.push((flag, OsString::new()));
+                        } else if next == "--" {
+                            break;
+                        } else {
+                            words.push(next);
+                            break;
+                        }
                     }
                     let rest = words.drain(1..).chain(args).collect();
                     return Ok(Given { options, words: words.into_iter(), rest: Some(rest) });
@@ -249,6 +265,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, Fail> {
     let Some(instance) = instance.ok().filter(|n| is_instance(n)) else {
         return usage("인스턴스의 이름은 영어 소문자, 숫자, `-`로 32자까지입니다.");
     };
+    let mute = g.flag("--mute") | g.flag("--quiet");
     let what = g.word("무엇을 할지")?;
     let command = match what.to_str().unwrap_or_default() {
         "help" | "--help" => Command::Help,
@@ -285,7 +302,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, Fail> {
     if let Some(w) = g.words.next().or(g.rest.and_then(|r| r.into_iter().next())) {
         return usage(format!("`{what}`에 {}은(는) 필요 없습니다.", w.to_string_lossy()));
     }
-    Ok(Args { instance, command })
+    Ok(Args { instance, mute, command })
 }
 
 #[cfg(test)]
@@ -299,28 +316,37 @@ mod tests {
     #[test]
     fn what_belongs_to_the_command_of_run_is_not_looked_at() {
         for line in [&["run", "--", "ls", "--json", "--"][..], &["run", "ls", "--json", "--"], &["--instance", "main", "run", "ls", "--json", "--"]] {
-            let Some(Args { instance, command: Command::Run { args } }) = read(line) else { panic!("{line:?}") };
-            assert_eq!((&*instance, args), ("main", vec!["ls".into(), "--json".into(), "--".into()]));
+            let Some(Args { instance, mute, command: Command::Run { args } }) = read(line) else { panic!("{line:?}") };
+            assert_eq!((&*instance, mute, args), ("main", false, vec!["ls".into(), "--json".into(), "--".into()]));
         }
         for line in [&["run", "--instance", "x", "--", "ls"][..], &["run", "--instance", "x", "ls"], &["--instance", "x", "run", "--", "ls"]] {
-            let Some(Args { instance, command: Command::Run { args } }) = read(line) else { panic!("{line:?}") };
-            assert_eq!((&*instance, args), ("x", vec!["ls".into()]));
+            let Some(Args { instance, mute, command: Command::Run { args } }) = read(line) else { panic!("{line:?}") };
+            assert_eq!((&*instance, mute, args), ("x", false, vec!["ls".into()]));
         }
-        for line in [&["run"][..], &["run", "--"], &["run", "--instance", "x"], &["run", "--instance"]] {
+        for line in [
+            &["--mute", "run", "--", "ls", "--mute"][..],
+            &["run", "--mute", "--", "ls", "--mute"],
+            &["run", "--quiet", "ls", "--mute"],
+            &["run", "--instance", "main", "--mute", "--", "ls", "--mute"],
+        ] {
+            let Some(Args { instance, mute, command: Command::Run { args } }) = read(line) else { panic!("{line:?}") };
+            assert_eq!((&*instance, mute, args), ("main", true, vec!["ls".into(), "--mute".into()]));
+        }
+        for line in [&["run"][..], &["run", "--"], &["run", "--instance", "x"], &["run", "--instance"], &["run", "--mute"], &["run", "--mute", "--"]] {
             assert!(read(line).is_none(), "{line:?}");
         }
     }
 
     #[test]
     fn mistakes_are_seen() {
-        for line in ["", "frobnicate", "snap", "snap a b", "snap 처음", "up --net wifi", "up --mount", "up --memory 16", "up --memory 9999", "up --cpus 0", "up --cpus 32", "up x", "up --json", "down --net user", "down --low-spec", "status --json --json", "install --in-place --dir x", "up -- x", "quarantine a", "quarantine --out x.pdf", "quarantine a --out x.exe", "quarantine a --out pdf",
+        for line in ["", "frobnicate", "snap", "snap a b", "snap 처음", "up --net wifi", "up --mount", "up --memory 16", "up --memory 9999", "up --cpus 0", "up --cpus 32", "up x", "up --json", "down --net user", "down --low-spec", "status --json --json", "status --mute --mute", "install --in-place --dir x", "up -- x", "quarantine a", "quarantine --out x.pdf", "quarantine a --out x.exe", "quarantine a --out pdf",
             "quarantine a --out x.pdf --timeout 0", "quarantine a --out x.pdf --timeout 1.5", "quarantine a --out x.pdf --net user", "drop", "drop --ui --serve", "drop --serve --json", "drop --serve --no-warm", "drop x --status"] {
             assert!(read(&line.split_whitespace().collect::<Vec<_>>()).is_none(), "{line}");
         }
         for name in ["..", "a/b", "", "A", "a b", "-x", "con", "lpt1", "base", &"x".repeat(33)] {
             assert!(read(&["up", "--instance", name]).is_none(), "{name}");
         }
-        for line in ["up --net user --mount x --instance com10", "up --low-spec", "up --memory 64 --cpus 1", "snap v1.0", "install --dir x", "help", "--version", "status", "quarantine a --out x.PDF --timeout 30 --json", "quarantine --out .x.png a", "drop --ui", "drop --ui --no-warm --timeout 25", "drop --serve", "drop --status --json"] {
+        for line in ["up --net user --mount x --instance com10", "up --low-spec --mute", "up --memory 64 --cpus 1 --quiet", "snap v1.0", "install --dir x", "help", "--version", "status --mute", "doctor --quiet", "quarantine a --out x.PDF --timeout 30 --json --mute", "quarantine --out .x.png a", "drop --ui --mute", "drop --ui --no-warm --timeout 25", "drop --serve --quiet", "drop --status --json"] {
             assert!(read(&line.split_whitespace().collect::<Vec<_>>()).is_some(), "{line}");
         }
     }
