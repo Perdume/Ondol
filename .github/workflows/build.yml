@@ -47,6 +47,16 @@ jobs:
         run: |
           cargo test --offline -p ondol -p ondol-engine -p ondol-hostfs -p ondol-proto -p ondol-sys -p ondol-ab -p ondol-cdr -p ondol-image
 
+      - name: Cache dist build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/dist
+            target/dist-cache
+          key: ondol-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'mkdist', 'host/**', 'kernel/**', 'fs/**', 'proto/**', 'cdr/**', 'ondold/**', 'image/**', 'ab/**', 'calls/**') }}
+          restore-keys: |
+            ondol-dist-${{ runner.os }}-
+
       - name: Build Linux and Windows portable bundles
         run: |
           ./mkdist
@@ -145,6 +155,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          Write-Host "OS: $([Environment]::OSVersion.VersionString) Build=$([Environment]::OSVersion.Version.Build)"
+          Write-Host "WinHvPlatform.dll exists: $(Test-Path 'C:\Windows\System32\WinHvPlatform.dll')"
           $work = Join-Path $env:RUNNER_TEMP 'ondol-win-test'
           $app  = Join-Path $work 'ondol-win64'
           $share = Join-Path $work 'share'
@@ -155,13 +167,25 @@ jobs:
 
           $ondol = Join-Path $app 'ondol.exe'
 
+          function DumpCrash {
+            Start-Sleep -Seconds 2
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 3 -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host "=== Event 1000 ==="; Write-Host $_.Message }
+          }
+
+          Write-Host '=== 0. --version ==='
+          & $ondol --version
+          Write-Host "version exit: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "version failed ($LASTEXITCODE)" }
+
           Write-Host '=== 1. doctor ==='
           & $ondol doctor
-          if ($LASTEXITCODE -ne 0) { throw "doctor failed ($LASTEXITCODE)" }
+          Write-Host "doctor exit: $LASTEXITCODE"
+          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "doctor failed ($LASTEXITCODE)" }
 
           Write-Host '=== 2. up --low-spec --mount + run + snap/rewind ==='
           & $ondol up --low-spec --mount $share
-          if ($LASTEXITCODE -ne 0) { throw "up failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "up failed ($LASTEXITCODE)" }
           & $ondol status --json
           if ($LASTEXITCODE -ne 0) { throw "status failed ($LASTEXITCODE)" }
 
@@ -205,7 +229,7 @@ jobs:
           "@
           $env:ONDOL_LOW_SPEC = '1'
           $qOut = & $ondol quarantine $inPng --out $outPdf --json
-          if ($LASTEXITCODE -ne 0) { throw "quarantine failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "quarantine failed ($LASTEXITCODE)" }
           Write-Host "quarantine: $qOut"
           $bytes = [IO.File]::ReadAllBytes($outPdf)
           $text = [Text.Encoding]::ASCII.GetString($bytes)
