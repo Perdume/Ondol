@@ -23,15 +23,10 @@ jobs:
 
       - name: Setup Rust toolchain and targets
         run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          VER=$(rustc --version | awk '{print $2}')
-          echo "Installed rustc $VER"
-          python3 -c "import sys; v=tuple(int(x) for x in '$VER'.split('-')[0].split('.')[:2]); sys.exit(0 if v >= (1, 97) else 1)" || {
-            echo "stable < 1.97, switching to nightly"
-            rustup toolchain install nightly --profile minimal
-            rustup default nightly
-          }
+          # Pin 1.100.1: rustc 1.101.0 + Ubuntu 24.04 GNU ld 2.41 emits corrupt 32-bit HIGHLOW
+          # base relocations on x86_64-pc-windows-gnu TLS offsets, crashing under Windows HIGH_ENTROPY_VA.
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup default 1.100.1
           rustup target add x86_64-unknown-none x86_64-unknown-linux-musl x86_64-pc-windows-gnu
           rustc --version
           cargo --version
@@ -55,15 +50,38 @@ jobs:
           path: |
             target/dist
             target/dist-cache
-          key: ondol-dist-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'mkdist', 'host/**', 'kernel/**', 'fs/**', 'proto/**', 'cdr/**', 'ondold/**', 'image/**', 'ab/**', 'calls/**') }}
+          key: ondol-dist-1.100.1-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'mkdist', 'host/**', 'kernel/**', 'fs/**', 'proto/**', 'cdr/**', 'ondold/**', 'image/**', 'ab/**', 'calls/**') }}
           restore-keys: |
-            ondol-dist-${{ runner.os }}-
+            ondol-dist-1.100.1-${{ runner.os }}-
 
       - name: Build Linux and Windows portable bundles
         run: |
           ./mkdist
           tar -C dist -czf dist/ondol-linux-portable.tar.gz ondol-linux
           ls -lh dist dist/ondol-linux dist/ondol-win64
+          python3 - <<'PY'
+          import struct
+          data = open("dist/ondol-win64/ondol.exe", "rb").read()
+          pe = struct.unpack_from("<I", data, 0x3c)[0]
+          nsec = struct.unpack_from("<H", data, pe + 6)[0]
+          opt = struct.unpack_from("<H", data, pe + 20)[0]
+          rel_rva, rel_sz = struct.unpack_from("<II", data, pe + 24 + 112 + 5 * 8)
+          highlow = 0
+          for i in range(nsec):
+              s = pe + 24 + opt + i * 40
+              vsz, va, _, ra = struct.unpack_from("<IIII", data, s + 8)
+              if va <= rel_rva < va + vsz:
+                  p, end = ra + (rel_rva - va), ra + (rel_rva - va) + rel_sz
+                  while p + 8 <= end:
+                      _, sz = struct.unpack_from("<II", data, p)
+                      if sz == 0: break
+                      for e in range((sz - 8) // 2):
+                          if (struct.unpack_from("<H", data, p + 8 + e * 2)[0] >> 12) == 3:
+                              highlow += 1
+                      p += sz
+          print(f"ondol.exe HIGHLOW (32-bit) relocations: {highlow}")
+          assert highlow == 0, f"Found {highlow} 32-bit HIGHLOW relocations in 64-bit PE (breaks HIGH_ENTROPY_VA)"
+          PY
 
       - name: Smoke test Linux portable bundle (normal, low-spec, mount, quarantine)
         run: |
