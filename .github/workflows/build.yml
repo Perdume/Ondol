@@ -167,25 +167,82 @@ jobs:
 
           $ondol = Join-Path $app 'ondol.exe'
 
-          function DumpCrash {
-            Start-Sleep -Seconds 2
-            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000} -MaxEvents 3 -ErrorAction SilentlyContinue |
-              ForEach-Object { Write-Host "=== Event 1000 ==="; Write-Host $_.Message }
+          function DumpCrash([string]$arg) {
+            python -c @'
+          import ctypes, sys
+          from ctypes import wintypes
+          k32 = ctypes.windll.kernel32
+          class STARTUPINFOW(ctypes.Structure):
+              _fields_ = [("cb", wintypes.DWORD), ("lpReserved", wintypes.LPWSTR), ("lpDesktop", wintypes.LPWSTR), ("lpTitle", wintypes.LPWSTR), ("dwX", wintypes.DWORD), ("dwY", wintypes.DWORD), ("dwXSize", wintypes.DWORD), ("dwYSize", wintypes.DWORD), ("dwXCountChars", wintypes.DWORD), ("dwYCountChars", wintypes.DWORD), ("dwFillAttribute", wintypes.DWORD), ("dwFlags", wintypes.DWORD), ("wShowWindow", wintypes.WORD), ("cbReserved2", wintypes.WORD), ("lpReserved2", ctypes.c_void_p), ("hStdInput", wintypes.HANDLE), ("hStdOutput", wintypes.HANDLE), ("hStdError", wintypes.HANDLE)]
+          class PROCESS_INFORMATION(ctypes.Structure):
+              _fields_ = [("hProcess", wintypes.HANDLE), ("hThread", wintypes.HANDLE), ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD)]
+          class EXCEPTION_RECORD(ctypes.Structure):
+              _fields_ = [("ExceptionCode", wintypes.DWORD), ("ExceptionFlags", wintypes.DWORD), ("ExceptionRecord", ctypes.c_void_p), ("ExceptionAddress", ctypes.c_void_p), ("NumberParameters", wintypes.DWORD), ("ExceptionInformation", ctypes.c_uint64 * 15)]
+          class DEBUG_EVENT(ctypes.Structure):
+              _fields_ = [("dwDebugEventCode", wintypes.DWORD), ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD), ("u", ctypes.c_byte * 176)]
+          si = STARTUPINFOW(); si.cb = ctypes.sizeof(si)
+          pi = PROCESS_INFORMATION()
+          cmd = f'"{sys.argv[1]}" {sys.argv[2]}'
+          ok = k32.CreateProcessW(None, ctypes.create_unicode_buffer(cmd), None, None, False, 2, None, None, ctypes.byref(si), ctypes.byref(pi))
+          print("CreateProcessW:", ok, "err:", k32.GetLastError(), "pid:", pi.dwProcessId)
+          if not ok: sys.exit(0)
+          base_addr = 0
+          mods = []
+          ev = DEBUG_EVENT()
+          while k32.WaitForDebugEvent(ctypes.byref(ev), 5000):
+              code = ev.dwDebugEventCode
+              cont = 0x00010002
+              if code == 3:
+                  base_addr = ctypes.c_uint64.from_buffer(ev.u, 24).value
+                  print(f"MAIN IMAGE BASE: {base_addr:#x}")
+              elif code == 6:
+                  dll_base = ctypes.c_uint64.from_buffer(ev.u, 8).value
+                  hfile = ctypes.c_void_p.from_buffer(ev.u, 0).value
+                  buf = ctypes.create_unicode_buffer(512)
+                  n = k32.GetFinalPathNameByHandleW(hfile, buf, 512, 0) if hfile else 0
+                  mods.append((dll_base, buf.value[:n]))
+              elif code == 1:
+                  er = EXCEPTION_RECORD.from_buffer_copy(ev.u)
+                  first = ctypes.c_uint32.from_buffer(ev.u, ctypes.sizeof(EXCEPTION_RECORD)).value
+                  addr = er.ExceptionAddress or 0
+                  owner = "unknown"
+                  if base_addr and 0 <= addr - base_addr < 0x200000:
+                      owner = f"ondol.exe+{addr - base_addr:#x}"
+                  else:
+                      best = max((m for m in mods if m[0] <= addr), default=None, key=lambda m: m[0])
+                      if best:
+                          owner = f"{best[1]}+{addr - best[0]:#x}"
+                  code_bytes = (ctypes.c_ubyte * 16)()
+                  read = ctypes.c_size_t()
+                  k32.ReadProcessMemory(pi.hProcess, ctypes.c_void_p(addr), code_bytes, 16, ctypes.byref(read))
+                  hex_b = " ".join(f"{b:02x}" for b in code_bytes[:read.value])
+                  info = [hex(er.ExceptionInformation[i]) for i in range(min(er.NumberParameters, 4))]
+                  print(f"EXCEPTION code={er.ExceptionCode:#x} first={first} addr={addr:#x} ({owner}) info={info} bytes=[{hex_b}]")
+                  if er.ExceptionCode != 0x80000003:
+                      cont = 0x80010001
+                      if not first:
+                          break
+              elif code == 5:
+                  print("EXIT_PROCESS:", ctypes.c_uint32.from_buffer(ev.u, 0).value)
+                  break
+              k32.ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, cont)
+          k32.TerminateProcess(pi.hProcess, 1)
+          '@ "$ondol" "$arg"
           }
 
           Write-Host '=== 0. --version ==='
           & $ondol --version
           Write-Host "version exit: $LASTEXITCODE"
-          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "version failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { DumpCrash '--version'; throw "version failed ($LASTEXITCODE)" }
 
           Write-Host '=== 1. doctor ==='
           & $ondol doctor
           Write-Host "doctor exit: $LASTEXITCODE"
-          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "doctor failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { DumpCrash 'doctor'; throw "doctor failed ($LASTEXITCODE)" }
 
           Write-Host '=== 2. up --low-spec --mount + run + snap/rewind ==='
           & $ondol up --low-spec --mount $share
-          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "up failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { DumpCrash 'up'; throw "up failed ($LASTEXITCODE)" }
           & $ondol status --json
           if ($LASTEXITCODE -ne 0) { throw "status failed ($LASTEXITCODE)" }
 
@@ -229,7 +286,7 @@ jobs:
           "@
           $env:ONDOL_LOW_SPEC = '1'
           $qOut = & $ondol quarantine $inPng --out $outPdf --json
-          if ($LASTEXITCODE -ne 0) { DumpCrash; throw "quarantine failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { DumpCrash 'quarantine'; throw "quarantine failed ($LASTEXITCODE)" }
           Write-Host "quarantine: $qOut"
           $bytes = [IO.File]::ReadAllBytes($outPdf)
           $text = [Text.Encoding]::ASCII.GetString($bytes)
